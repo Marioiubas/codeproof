@@ -380,6 +380,9 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
         .filter(|l| l.contains("successfully verified harnesses"))
         .filter_map(|l| count_before(l, "total"))
         .sum();
+    // Each crate of a workspace has such a line of its own.
+    let last = |what: &str| text.rfind(what);
+    let complete = last("successfully verified harnesses") > last("Checking harness ");
     // Kani also lists, once for the crate, the constructs it cannot model.
     // That takes nothing back: a harness that reaches one fails.
     if let Some(l) = broken_run(text, &[]) {
@@ -401,11 +404,9 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
             &mut checks,
             &format!("the summary counts {announced} harness(es), the log shows {shown}"),
         );
-    } else if !text.contains("successfully verified harnesses")
-        && let Some(first) = checks.first_mut()
-    {
+    } else if !complete && let Some(first) = checks.first_mut() {
         first.reasons.push(format!(
-            "{}the log has no `Complete - …` line, so a harness that was still to run when it ends is not known: give all that Kani printed",
+            "{}the log has no `Complete - …` line after its last harness, so a harness that was still to run when it ends is not known: give all that Kani printed",
             crate::limitations::MARK
         ));
     }

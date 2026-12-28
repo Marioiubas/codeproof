@@ -7,7 +7,8 @@
 //! attempt succeeds. It fails when an attempt ran to completion and did not
 //! succeed. It is inconclusive when an attempt timed out or could not
 //! start. Each attempt is judged on its own output alone, and one that timed
-//! out is stopped with everything it started. What a probe that ended leaves
+//! out is stopped with all that is still in its process group (not a daemon
+//! that made one of its own). What a probe that ended leaves
 //! running goes on, since a later one may need it (`port-forward &`). Probes
 //! are commands run with the caller's permissions, like the project's test
 //! command; they are not sandboxed.
@@ -157,6 +158,8 @@ fn attempt(p: &Probe, dir: &Path) -> Attempt {
 
 pub fn run_probes(file: &ProbeFile, digest: &str, path: &Path) -> Result<AcceptanceReport> {
     let dir = tempfile::tempdir()?;
+    let _cleanup =
+        crate::interrupt::register(crate::interrupt::Cleanup::Tree(dir.path().to_path_buf()));
     let mut checks = Vec::new();
     for p in &file.probes {
         let mut ok = 0usize;

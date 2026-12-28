@@ -604,6 +604,13 @@ fn withhold_for_summary(reports: &[&Value], kind: EvidenceKind, checks: &mut Vec
     let mut failed = false;
     for rep in reports {
         let results = rep.get("results").and_then(Value::as_array);
+        let summary = rep.get("summary").filter(|s| !s.is_null());
+        if summary.is_some_and(|s| !s.is_object()) {
+            missing.push(
+                "`summary` of the report has no counts, so it is not known whether results are missing"
+                    .into(),
+            );
+        }
         for what in ["fail", "warn", "error"] {
             let listed = results.into_iter().flatten();
             let listed = listed.filter(|r| r.get("result").and_then(Value::as_str) == Some(what));

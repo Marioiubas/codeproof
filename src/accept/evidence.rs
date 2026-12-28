@@ -12,10 +12,12 @@ use crate::model::{
 };
 use anyhow::{Context, Result};
 use jiff::Timestamp;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::LazyLock;
 
 pub const ACCEPTANCE_SCHEMA_VERSION: &str = "1.1.0";
 
@@ -527,20 +529,67 @@ fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}'
         | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
-        | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
         | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}'
-        | '\u{FEFF}' | '\u{FFA0}' | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{1BCA0}'..='\u{1BCA3}'
         | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// Letters and marks of the scripts that a joiner is part of the spelling of:
+/// `علی‌رضا`, `ශ්‍රී`.
+static JOINING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^[[\p{L}\p{M}]&&[\p{Arabic}\p{Syriac}\p{Nko}\p{Mandaic}\p{Mongolian}\p{Devanagari}\p{Bengali}\p{Gurmukhi}\p{Gujarati}\p{Oriya}\p{Tamil}\p{Telugu}\p{Kannada}\p{Malayalam}\p{Sinhala}\p{Myanmar}\p{Khmer}\p{Tibetan}\x{64B}-\x{655}\x{670}]]$",
+    )
+    .expect("a valid pattern")
+});
+static PICTURE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\p{Extended_Pictographic}$").expect("a valid pattern"));
+static MARK_OR_SPACE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[\p{M}\p{Z}\p{C}]$").expect("a valid pattern"));
+
+/// Whether the character at `i`, which is not shown itself, belongs there: it
+/// is how the name is written, and changes how what is beside it looks.
+fn belongs(name: &[char], i: usize) -> bool {
+    let is = |re: &Regex, c: Option<&char>| c.is_some_and(|c| re.is_match(&c.to_string()));
+    let before = i.checked_sub(1).and_then(|b| name.get(b));
+    let after = name.get(i + 1);
+    match name[i] {
+        // Malayalam also ends a word with one, behind the sign that takes the
+        // vowel away.
+        '\u{200D}' if before == Some(&'\u{0D4D}') => true,
+        '\u{200C}' | '\u{200D}' | '\u{180E}' if is(&JOINING, before) => is(&JOINING, after),
+        '\u{200D}' => {
+            let colour = |c: &&char| !matches!(**c, '\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}');
+            is(&PICTURE, name[..i].iter().rev().take(3).find(colour)) && is(&PICTURE, after)
+        }
+        '\u{180B}'..='\u{180D}' | '\u{180F}' => is(&JOINING, before),
+        // No letter of ASCII has another form.
+        '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}' => before.is_some_and(|c| {
+            !c.is_ascii_alphabetic() && !is_invisible(*c) && !is(&MARK_OR_SPACE, before)
+        }),
+        _ => false,
+    }
 }
 
 /// Why `name` does not say who approved something: nobody can read it, or it
 /// does not read as it is written (it turns the text around it).
 pub fn unreadable_name(name: &str) -> Option<String> {
-    let hidden = |c: &char| c.is_control() || is_invisible(*c);
-    if let Some(c) = name.chars().find(hidden) {
+    let all: Vec<char> = name.chars().collect();
+    let hidden = |i: &usize| {
+        let c = all[*i];
+        (c.is_control() || is_invisible(c)) && !belongs(&all, *i)
+    };
+    if let Some(i) = (0..all.len()).find(hidden) {
+        let what = match all[i] {
+            '\u{200E}' => ", a left-to-right mark",
+            '\u{200F}' => ", a right-to-left mark",
+            _ => "",
+        };
         return Some(format!(
-            "has a character that is not shown or changes how the text reads (U+{:04X})",
-            c as u32
+            "has a character that is not shown or changes how the text reads (U+{:04X}{what}, character {} of the name): take it out",
+            all[i] as u32,
+            i + 1
         ));
     }
     (!name.chars().any(char::is_alphanumeric)).then(|| "has no letter or digit".into())
