@@ -130,7 +130,7 @@ still pass, or have a note only. Each such limit is named under
 | Tables, tasks and valid tests | 2 | 2 | 9 |
 | The joined branch | 3 | 2, and 2 that rc.10 has too | 14 |
 
-None of them left the branches.
+None of them left the branches; one more was found in the pull request, below.
 
 **The two that only the joined branch showed** are older and were missed by the
 audit, so its count of eight is a lower bound for rc.10. A member of a workspace
@@ -148,6 +148,14 @@ run for that language, now shows that a test may have run. A last review of that
 rule found no high, and one regression with Go's fuzz targets, which is fixed.
 Its own correction was checked with the reviewers' scripts, by its author.
 
+
+**What only CI on Windows showed,** in the pull request. A writer that waits for
+the transparency log kept others from reading the lock file while it looked at
+it; an older release that cannot read its file leaves it for good. One of the
+fixes above had brought that in. And a result whose path is written `C:/…` was
+not found for its test, which is in rc.10 too. Both are fixed, and were seen to
+fail and then pass under Wine. Neither was reviewed again. Three expectations of
+new tests did not hold on Windows and were corrected.
 
 **What was thrown away.** Two first versions were taken back. One followed the
 whole test command like a shell, in 2,700 lines, and each review found another

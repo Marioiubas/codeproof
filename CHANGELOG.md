@@ -51,6 +51,7 @@ These can change a verdict or an exit code.
 - **`go test | go-junit-report -set-exit-code`** was refused although all was well.
 - **Coloured `cargo test`** with equal test names was inconclusive.
 - **A lock file of the log that a crash left empty or cut off** is taken over after 5 seconds if its writer is certainly gone.
+- **On Windows, results whose path is written with `/`** (`C:/work/tests/a.py`) were not found for their tests: a pass gave no evidence.
 - **Time that grew with the square** of the size: chained names, nested tagged subtests, long call chains, and Kotlin and Go tests with many locals.
 - Percentages such as 99.95 in messages, and the name of a report that is missing from a fleet.
 
