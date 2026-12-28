@@ -1074,6 +1074,50 @@ pub fn redact_secrets(input: &str) -> String {
     out
 }
 
+/// [`redact_secrets`] for a command as it is shown: also what it gives a
+/// variable or an option whose name says that it is a secret, `DB_PASSWORD=…`,
+/// `--token …`. That is no more than a name, so it is not done to other texts.
+/// What is run, and what a digest or a key is made of, is the command itself.
+pub fn redact_command(input: &str) -> String {
+    static GIVEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"([A-Za-z_][A-Za-z0-9_-]*)(=|[ \t]+)((?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s;&|"'\\)`])+)"#,
+        )
+        .expect("a valid pattern")
+    });
+    let input = redact_secrets(input);
+    let mut out = String::with_capacity(input.len());
+    let mut from = 0;
+    while let Some(c) = GIVEN.captures_at(&input, from) {
+        let (name, value) = (c.get(1).expect("a group"), c.get(3).expect("a group"));
+        let upper = name.as_str().to_ascii_uppercase().replace('-', "_");
+        let is_option = input[..name.start()].ends_with('-');
+        // `--token x`, but not `echo TOKEN x`; `--no-auth x` gives nothing.
+        let named = match (&c[2] == "=", is_option) {
+            (true, false) => is_sensitive_env_name(&upper),
+            (by_sign, _) => {
+                let words = ["PASSWORD", "PASSWD", "SECRET", "TOKEN", "API_KEY", "APIKEY"];
+                (by_sign || is_option) && words.iter().any(|w| upper.ends_with(w))
+            }
+        };
+        let plain = value.as_str().trim_matches(['"', '\'']);
+        let says_nothing = plain.len() < 2
+            || plain.starts_with(['$', '-', '%'])
+            || matches!(plain, "true" | "false" | "[REDACTED_SECRET]");
+        if named && !says_nothing {
+            out.push_str(&input[from..value.start()]);
+            out.push_str("[REDACTED_SECRET]");
+            from = value.end();
+        } else {
+            // The value can have such a name itself: `sh -c 'TOKEN=…'`.
+            out.push_str(&input[from..value.start()]);
+            from = value.start();
+        }
+    }
+    out.push_str(&input[from..]);
+    out
+}
+
 /// The value of a header that carries a credential, with the scheme before
 /// it kept (`Authorization: Basic …`), and a bearer token anywhere.
 fn redact_authorization(input: &str) -> String {

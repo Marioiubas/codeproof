@@ -144,7 +144,7 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
             checks.push(DoctorCheck {
                 name: "test_command".to_string(),
                 ok: true,
-                detail: format!("Configured/detected: `{cmd}`"),
+                detail: format!("Configured/detected: `{}`", crate::exec::redact_command(&cmd)),
             });
             checks.push(per_test_evidence_check(&cmd, results_configured));
         }

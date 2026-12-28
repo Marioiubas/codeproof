@@ -6,7 +6,9 @@ use crate::artifact::{
 };
 use crate::config::{CodeProofConfig, RequirementSpec};
 use crate::contracts::{ContractRunConfig, run_requirement_contracts};
-use crate::exec::{ContainerIsolationConfig, ContainerRuntime, ExecutionPolicy, redact_secrets};
+use crate::exec::{
+    ContainerIsolationConfig, ContainerRuntime, ExecutionPolicy, redact_command, redact_secrets,
+};
 use crate::git_diff::{DiffScope, compute_diff_scope};
 use crate::language::Language;
 use crate::metrics::compute_quality_metrics;
@@ -449,9 +451,13 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         config.thresholds.min_evidence_level,
         config.project.test_command.as_deref(),
     );
-    // The results are matched by now: the report needs no names in full.
-    if let Some(observed) = test_run.as_mut().and_then(|t| t.observed_tests.as_mut()) {
-        observed.redact();
+    // The results are matched by now: the report needs no names in full, and
+    // nothing is judged by the command any more.
+    if let Some(run) = test_run.as_mut() {
+        run.command = redact_command(&run.command);
+        if let Some(observed) = &mut run.observed_tests {
+            observed.redact();
+        }
     }
 
     let (threshold_failures, inconclusive_gates) = evaluate_thresholds(

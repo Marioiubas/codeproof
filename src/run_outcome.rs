@@ -1296,7 +1296,7 @@ pub(crate) fn judge(
 
 /// The command of a run, for a report.
 fn shown(run: &Run) -> String {
-    crate::term::sanitize(&crate::exec::redact_secrets(&run.text))
+    crate::term::sanitize(&crate::exec::redact_command(&run.text))
 }
 
 fn why_unread(fate: &Fate) -> String {
