@@ -134,7 +134,7 @@ What else rests on requirements goes by the same rule:
 
 - `software.verification` is the verdict that all requirements are met. A rule about it relies on each requirement that no rule is about, and so does `require_all_checks_pass`. They are unresolved until those tests were seen to run, or a rule about `requirement.*` states the level that is enough.
 - `tests.suite` says that the suite passed and nothing of requirements. It counts, and where no rule asks for the requirements, the decision has a warning that names those whose tests were not seen to run.
-- `remote.tests` of `codeproof remote` says how the test command ended on the worker, and nothing of a single test. It counts, and every decision that has such a report warns of it (1.0.0-rc.12).
+- `remote.tests` of `codeproof remote` says how the test command ended on the worker, and nothing of a single test. It counts, and a decision that rests on a report of this kind that passed warns of it (1.0.0-rc.12).
 
 A requirement is not refused when one of its behavioural contracts held in the run (`--run-contracts`), when it is `confirmed`, or when the evidence is formal or statistical. Mutants that were killed are not enough without a runner that names its tests: they show that some test failed, and the report does not say which. The default gate and `verify` do not change: to have `verify` ask for a level, set `[thresholds] min_evidence_level`. Under strict acceptance, a policy layer cannot state a level below `tested` where the layers above it are silent ([OPERATIONS.md](OPERATIONS.md#which-layer-wins)).
 

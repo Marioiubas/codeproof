@@ -18,8 +18,9 @@ struct Dir(tempfile::TempDir);
 
 const TOML: &str = "[[requirements]]\nid = \"R-1\"\ntitle = \"adds\"\nfiles = [\"a.py\"]\ntests = [\"test_add\"]\n";
 
-/// Prints what the file for its last word has, or else that for its name.
-const PROGRAM: &str = "#!/bin/sh\nfor a; do :; done\ncat \"$0.$a.out\" 2>/dev/null || cat \"$0.out\" 2>/dev/null\nexit 0\n";
+/// Prints what the file for its last word has, or else that for its name; and
+/// what there is for the other stream.
+const PROGRAM: &str = "#!/bin/sh\nfor a; do :; done\n[ ! -f \"$0.err\" ] || cat \"$0.err\" >&2\ncat \"$0.$a.out\" 2>/dev/null || cat \"$0.out\" 2>/dev/null\nexit 0\n";
 
 impl Dir {
     fn new(command: &str, more: &[(&str, &str)]) -> Self {
@@ -67,7 +68,7 @@ impl Dir {
 
 /// The names of the programs that stand in for runners.
 const PROGRAMS: &[&str] = &[
-    "pytest", "python3", "bun", "mocha", "deno", "make", "coverage", "jest", "ruby",
+    "pytest", "python3", "bun", "mocha", "deno", "make", "coverage", "jest", "ruby", "node",
 ];
 
 /// The verdict of a run of `command` in which each program prints what `out`
@@ -78,7 +79,9 @@ fn verdict(command: &str, more: &[(&str, &str)], out: &[(&str, &str)]) -> (Strin
         d.write(&format!("bin/{name}"), PROGRAM);
     }
     for (name, text) in out {
-        d.write(&format!("bin/{name}.out"), text);
+        // `python3.err` is for the other stream.
+        let end = if name.ends_with(".err") { "" } else { ".out" };
+        d.write(&format!("bin/{name}{end}"), text);
     }
     let r = d.report();
     (r["verdict"].as_str().unwrap().to_string(), r.to_string())
@@ -215,7 +218,10 @@ fn a_run_of_pytest_that_ended_is_not_taken_for_one_that_did_not() {
             "k.                              [100%]\n1 passed, 1 known issue in 0.02s\n",
         ),
         ("pytest", sugar),
-        ("pytest -q", "\nResults (0.05s):\n       2 passed\n"),
+        (
+            "pytest -q",
+            &format!("{DOTS}\nResults (0.05s):\n       2 passed\n"),
+        ),
         ("pytest --tap-stream", "ok 1 test_a.py::test_add\n1..1\n"),
         // Points of another program: the runner is not named, or it ended.
         ("make test", "........\nok\n"),
@@ -346,6 +352,247 @@ fn points_and_names_of_failures_tell_of_every_runner_that_a_run_did_not_end() {
         let (got, report) = verdict(command, &[], &out);
         if got != "inconclusive" {
             wrong.push(format!("{command:?} {out:?}: {got} {report}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Runs each command with what its programs print, and says which verdicts are
+/// not as they should be.
+fn check(cases: &[(&str, &[(&str, &str)], &str)]) {
+    let mut wrong = Vec::new();
+    for (command, out, want) in cases {
+        let (got, report) = verdict(command, &[], out);
+        if got != *want {
+            wrong.push(format!("{command:?} {out:?}: {got} {report}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+const NO: &str = "inconclusive";
+const RAN: &str = "----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK\n";
+
+// Every redirect and every pipe was taken for one that takes the sum away: with
+// `2>/dev/null`, `| grep -v x` or `> log && cat log` a run that crashed passed.
+// @req(CP-79)
+#[test]
+fn a_sum_is_looked_for_where_the_runner_prints_it() {
+    let ok = &format!("{DOTS}{SUM}");
+    let green: &[_] = &[("pytest", ok.as_str())];
+    let red: &[_] = &[("pytest", "..F")];
+    let dots: &[_] = &[("pytest", "..")];
+    let none: &[_] = &[];
+    let two: &[_] = &[("pytest.a", "..F"), ("pytest.b", ok)];
+    let ut: &[_] = &[("python3.err", RAN)];
+    let crash: &[_] = &[("python3.err", "..")];
+    check(&[
+        ("pytest -q 2>/dev/null", red, NO),
+        ("pytest -q 2>/dev/null", dots, NO),
+        ("pytest -q 2>/dev/null", none, NO),
+        ("pytest -q 2>&1 >o.log", red, "pass"),
+        ("{ pytest -q; } 2>err.log", none, NO),
+        ("pytest -q 2>/dev/null", green, "pass"),
+        ("pytest -q a 2>/dev/null && pytest -q b", two, NO),
+        ("pytest -q a >/dev/null && pytest -q b", two, "pass"),
+        // A filter may leave the sum out, and adds no points.
+        ("bash -c 'set -o pipefail; pytest -q | grep -v W'", red, NO),
+        ("bash -c 'set -o pipefail; pytest -q | grep -v W'", dots, NO),
+        (
+            "bash -c 'set -o pipefail; pytest -q | grep -v W'",
+            green,
+            "pass",
+        ),
+        (
+            "bash -c 'set -o pipefail; pytest -q | grep -v passed'",
+            green,
+            "pass",
+        ),
+        // Shown behind it, or only named.
+        ("pytest -q > o.log && cat o.log", red, NO),
+        ("pytest -q > o.log && cat o.log", none, NO),
+        ("pytest -q > o.log; r=$?; tail -5 o.log; exit $r", dots, NO),
+        ("pytest -q > o.log && cat o.log", green, "pass"),
+        ("pytest -q > o.log && grep -c passed o.log", green, "pass"),
+        ("pytest -q > o.log && cat o.log | wc -l", green, "pass"),
+        ("pytest -q > o.log", red, "pass"),
+        // unittest prints it to the other one.
+        ("python3 -m unittest > o.log", crash, NO),
+        ("python3 -m unittest > o.log", ut, "pass"),
+        ("python3 -m unittest 2>/dev/null", ut, "pass"),
+        ("python3 -m unittest > o.log 2>&1", ut, "pass"),
+        // Of its sum, the last line is `OK`.
+        (
+            "bash -c 'set -o pipefail; python3 -m unittest 2>&1 | tail -1'",
+            ut,
+            "pass",
+        ),
+        (
+            "bash -c 'set -o pipefail; python3 -m unittest 2>&1 | tail -1'",
+            crash,
+            NO,
+        ),
+        ("python3 -m unittest -q && echo OK", none, NO),
+    ]);
+}
+
+// Any `3 files checked in 0.12s` was the end of a run of pytest, and the bar of
+// any program the points of one that did not end.
+// @req(CP-79)
+#[test]
+fn what_another_program_counts_is_not_of_pytest() {
+    let ok = &format!("{DOTS}{SUM}");
+    let bar = "..........[30%]\n......... [30%]\n.................. [ 60%]\n";
+    let lint = "3 files checked in 0.12s\n12 fixtures loaded in 0.03s\n";
+    let with = |first: &str, last: &str| format!("{first}{last}");
+    let count = |at: &str| format!("..................................... [{at}/200]\n");
+    let node = "\u{2139} tests 1\n\u{2139} pass 1\n\u{2139} fail 0\n";
+    let ruby = &with(bar, "1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\n");
+    // In the part that is left out.
+    let log = "a long line of a log\n".repeat(30_000);
+    let cut = &format!("{log}{}{log}", count(" 69"));
+    let results = "\nResults (0.05s):\n       2 passed\n";
+    let mut cases = Vec::new();
+    let mut add = |command, name, out: String, want| cases.push((command, name, out, want));
+    add("pytest -q", "pytest", with(lint, "..F"), NO);
+    add("pytest -q", "pytest", with(lint, ""), NO);
+    add("pytest -q", "pytest", with("..F\n", lint), NO);
+    add("pytest -q", "pytest", with("..\n", lint), NO);
+    add("pytest -q", "pytest", with(lint, ok), "pass");
+    add("pytest -q", "pytest", with(ok, lint), "pass");
+    add("pytest -q", "pytest", results.into(), NO);
+    add("pytest -q", "pytest", "3 deselected in 0.00s\n".into(), NO);
+    // Behind the sum, letters are of another program, and before it, too.
+    let make = |out: &str| format!("pytest -q\n{out}");
+    add("make test", "make", make(&with(ok, "E\n..F..\n")), "pass");
+    add("make test", "make", make(&with(ok, bar)), "pass");
+    add("make test", "make", with(ok, bar), "pass");
+    add("make test", "make", with(bar, &make(ok)), "pass");
+    let next = |out: &str| make(&format!("{ok}pytest -q b\n{out}"));
+    add("make test", "make", next("..F"), NO);
+    add("make test", "make", next(MANY), NO);
+    add("make test", "make", next(ok), "pass");
+    add("ruby a_test.rb", "ruby", ruby.clone(), "pass");
+    add("node a.test.js", "node", with(bar, node), "pass");
+    add("python3 test_a.py", "python3", with(bar, RAN), "pass");
+    // Points that go up to 100 % are all; what a test printed can be behind.
+    add("pytest -qq -rA", "pytest", with(DOTS, "F\n"), "pass");
+    add("pytest -qq -rA", "pytest", with(".F", ""), NO);
+    // The same with a count, also where the output is too long to be kept.
+    let some = with(&count(" 69"), &count("138"));
+    add("make test", "make", with(&some, &count("200")), "pass");
+    add("make test", "make", some, NO);
+    add("make test", "make", cut.clone(), NO);
+    let mut wrong = Vec::new();
+    for (command, name, out, want) in &cases {
+        let (got, report) = verdict(command, &[], &[(*name, out.as_str())]);
+        if got != *want {
+            let out: String = out.chars().take(300).collect();
+            wrong.push(format!("{command:?} {out:?}: {got} {report}"));
+        }
+    }
+    let (_, report) = verdict("pytest -q", &[], &[("pytest", &with(DOTS, results))]);
+    if report.contains("printed no sum") {
+        wrong.push(format!("pytest-sugar: {report}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// Where it cannot be told how much pytest prints, that was taken for all, and a
+// healthy run with `-qq` was refused.
+// @req(CP-79)
+#[test]
+fn a_verbosity_that_is_not_known_is_taken_for_the_least() {
+    let qq = "[pytest]\naddopts = -qq\n";
+    let toml = "[tool.pytest.ini_options]\naddopts = \"-qq\"\n";
+    let big = &format!("[pytest]\naddopts = -qq\n{}", "# x\n".repeat(300_000));
+    let mut wrong = Vec::new();
+    let mut expect = |command: &str, more: &[(&str, &str)], out: &str, want: &str| {
+        let programs = ["pytest", "python3"].map(|name| (name, out));
+        let (got, report) = verdict(command, more, &programs);
+        if got != want || want == "pass" && !report.contains("by its exit code alone") {
+            wrong.push(format!("{command:?} {out:?}: {got} {report}"));
+        }
+    };
+    let ini: &[_] = &[("pytest.ini", qq)];
+    for (i, (command, more)) in [
+        ("cd \"$PWD\" && pytest", ini),
+        ("O=-qq; pytest $O", &[]),
+        ("pytest ${O:--qq}", &[]),
+        ("pytest -$O", &[]),
+        ("pytest @args.txt", &[("args.txt", "-qq\n")]),
+        ("PYTEST_ADDOPTS=-qq; export PYTEST_ADDOPTS; pytest", &[]),
+        ("export PYTEST_ADDOPTS=-v; PYTEST_ADDOPTS=-qq; pytest", &[]),
+        ("X=-qq; PYTEST_ADDOPTS=$X pytest", &[]),
+        ("set -a; PYTEST_ADDOPTS=-qq; pytest", &[]),
+        ("bash -c 'declare -x PYTEST_ADDOPTS=-qq; pytest'", &[]),
+        ("pytest -c \"$PWD/x.ini\"", &[("x.ini", qq)]),
+        ("pytest", &[("pytest.ini", big)]),
+        // These are read.
+        ("pytest -cx.ini", &[("x.ini", qq)]),
+        ("pytest -c x.toml", &[("x.toml", toml)]),
+        ("pytest --config-file x.toml", &[("x.toml", toml)]),
+        ("python3 -mpytest -qq", &[]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        expect(command, more, DOTS, "pass");
+        expect(command, more, [".F", MANY][i % 2], NO);
+    }
+    // What cannot stand for an option hides nothing, nor does what is read.
+    let q: &[_] = &[("x.toml", "[tool.pytest]\naddopts = [\"-q\"]\n")];
+    for (command, more) in [
+        ("pytest -q -k \"$NAME\"", &[][..]),
+        ("pytest -q --junitxml=$OUT/r.xml", &[]),
+        ("O=1 pytest -q", &[]),
+        ("export PYTEST_ADDOPTS=-qq; PYTEST_ADDOPTS=-q; pytest", &[]),
+        ("pytest -cx.toml", q),
+        ("python3 -mpytest", &[]),
+        ("python3 -munittest", &[]),
+    ] {
+        expect(command, more, "", NO);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // That of CodeProof itself is not handed on, so it takes no sum away.
+    let pytest = format!("#!/bin/sh\n[ -n \"$PYTEST_ADDOPTS\" ] || printf '%s' '{DOTS}{SUM}'\n");
+    let d = Dir::new("pytest", &[("bin/pytest", &pytest)]);
+    let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        .args(["verify", ".", "--format", "json"])
+        .env("PYTEST_ADDOPTS", "-qq")
+        .env("CODEPROOF_CACHE_DIR", d.0.path().join("cache"))
+        .current_dir(d.path(""))
+        .output()
+        .unwrap();
+    let r: Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{o:?}"));
+    assert_eq!(r["verdict"], "pass", "{r}");
+}
+
+// Of the forms in which a command is shown before it runs, only the plainest
+// was known for a start of pytest.
+// @req(CP-79)
+#[test]
+fn a_command_that_is_shown_tells_that_pytest_was_started() {
+    let mut wrong = Vec::new();
+    for (shown, is_it) in [
+        ("cd . && pytest -q", true),
+        ("PYTHONPATH=. pytest -q", true),
+        ("poetry run pytest -q", true),
+        ("uv run --frozen pytest -q", true),
+        ("python3 -B -m pytest -q", true),
+        ("python3 -mpytest -q", true),
+        ("pytest -q | cat", true),
+        ("+ pytest -q", true),
+        ("py: commands[0]> pytest -q", true),
+        ("nox > pytest -q", true),
+        ("(cd svc; pytest)", true),
+        ("pip install pytest", false),
+        ("collecting pytest", false),
+        ("grep pytest log", false),
+    ] {
+        let (got, report) = verdict("make test", &[], &[("make", &format!("{shown}\n..F"))]);
+        if (got == NO) != is_it {
+            wrong.push(format!("{shown:?}: {got} {report}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -554,7 +801,8 @@ fn a_mutant_is_killed_by_a_test_that_failed_or_an_error() {
         };
         d.write(
             "run.sh",
-            &format!("grep -q 'return a + b' calc.py || {{ {red}\nexit 1; }}\ngrep -q 'return a < b' calc.py || {{ {ends}; }}\n{sum}\nexit 0\n"),
+            // The first line says nothing, as it is there each time.
+            &format!("echo 'error: no cache server, going on without'\ngrep -q 'return a + b' calc.py || {{ {red}\nexit 1; }}\ngrep -q 'return a < b' calc.py || {{ {ends}; }}\n{sum}\nexit 0\n"),
         );
         d.write(
             "codeproof.toml",
@@ -603,6 +851,43 @@ fn a_mutant_is_killed_by_a_test_that_failed_or_an_error() {
             "killed",
         ),
         ("kill -ABRT $$", false, "killed"),
+        (
+            "echo 'make: *** [Makefile:2: test] Segmentation fault (core dumped)' >&2; exit 2",
+            false,
+            "killed",
+        ),
+        (
+            "echo 'make: *** [test] Error 134' >&2; exit 2",
+            false,
+            "killed",
+        ),
+        // A checker before the tests: as with a compiler, no test is asked.
+        (
+            "echo 'calc.py:6: error: Unsupported operand types  [operator]'; exit 1",
+            false,
+            "refused",
+        ),
+        (
+            "echo '  /x/calc.py:6:12 - error: Operator \"-\" not supported'; exit 1",
+            false,
+            "refused",
+        ),
+        (
+            "echo 'F841 Local variable'; echo ' --> calc.py:6:5'; echo 'Found 1 error.'; exit 1",
+            false,
+            "refused",
+        ),
+        (
+            "echo '✖ 1 problem (1 error, 0 warnings)'; exit 1",
+            false,
+            "refused",
+        ),
+        // It says so of a run that failed, too.
+        (
+            "echo 'calc.py:6: error: x'; echo '1 failed in 0.01s'; exit 1",
+            false,
+            "killed",
+        ),
         ("exit 134", false, "killed"),
         ("true", false, "survived"),
         // A runner that never says more than its exit code.
@@ -618,6 +903,10 @@ fn a_mutant_is_killed_by_a_test_that_failed_or_an_error() {
         let (is_it, verdict) = match want {
             "killed" => (m.0 > 1 && m.1 == 0 && m.2 == 0, "pass"),
             "survived" => (m.1 > 0 && m.2 == 0, "fail"),
+            "refused" => (
+                m.0 > 0 && m.1 == 0 && m.2 == 0 && count(&r, "compile_errors") > 0,
+                "pass",
+            ),
             _ => (m.0 > 0 && m.1 == 0 && m.2 > 0, "inconclusive"),
         };
         let told = want != "unexplained" || r.to_string().contains("not confirmed as killed");
