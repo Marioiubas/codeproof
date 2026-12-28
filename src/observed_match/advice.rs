@@ -1,7 +1,7 @@
 //! What to do when a run does not name each test, and which tests such a run
 //! can have run beside one that does.
 
-use super::outside::Outside;
+use super::outside::{Outside, languages};
 use super::skips::{self, CanSkip, Skipped};
 use super::{Matches, language, match_results_about};
 use crate::analyzer::subtests::Focus;
@@ -72,11 +72,17 @@ pub(crate) fn is_unlisted(
     if runners.outside.is_outside(lang) {
         return false;
     }
+    // Nothing in the command can have run it: the sum is that of an old log.
+    let can = |by: &By| matches!(languages(*by), of if of.is_empty() || of.contains(&lang));
+    if runners.all && !runners.of.iter().any(can) {
+        return false;
+    }
     let mut in_file = obs.formats.iter();
     let in_file = in_file.any(|f| crate::results_import::is_file_format(f));
     // unittest and Minitest run only what is in a class.
     let of_unittest = lang == Language::Python && skips.finished.by_unittest;
-    let in_class = !test.scope.is_empty();
+    // With `-v` it lists them.
+    let in_class = !test.scope.is_empty() && (!skips.verbose || is_named(skips, test));
     if in_file {
         // Unless it is that of another one, the file is of that very run.
         let both = runners.has(By::Pytest) && runners.has(By::Unittest);

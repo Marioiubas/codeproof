@@ -419,10 +419,13 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
                 crate::observed_match::listed_beside(&root, command, s, &tests, &focuses)
             }),
             hides_go: test_run.as_ref().is_some_and(|t| {
-                let mut runs = t.failures.started.runs.iter();
-                runs.any(|r| {
-                    r.by == crate::run_outcome::By::Go && r.fate != crate::exit_path::Fate::Own
-                })
+                use crate::{exit_path::Fate, run_outcome::By};
+                let runs = t.failures.started.runs.iter().filter(|r| r.by == By::Go);
+                // A converter writes all of a single run to the results.
+                let mut read = t.observed_tests.iter().flat_map(|o| &o.formats);
+                let is_read = read.any(|f| crate::results_import::is_file_format(f));
+                let is_read = is_read && runs.clone().count() == 1;
+                !is_read && runs.clone().any(|r| r.away && r.fate != Fate::Own)
             }),
             also,
             failed,
@@ -2501,7 +2504,7 @@ fn go_left_out(active: &[&&TestCase], missing: &[String]) -> String {
     let extra = extras.into_iter().find(|name| missing.contains(name));
     extra.map_or_else(String::new, |name| {
         format!(
-            ". `-run` and `-skip` of `go test` choose fuzz targets and examples by name, too: `-run ^Test` leaves {name} out. Run them without, or map a test as well"
+            ". `-run` and `-skip` of `go test` choose fuzz targets and examples by name, too: `-run ^Test` leaves {name} out. Run them without, or map a test as well, in a run whose exit code counts"
         )
     })
 }

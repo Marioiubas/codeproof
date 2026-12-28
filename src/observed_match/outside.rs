@@ -183,6 +183,12 @@ impl Outside {
         runs.peek().is_some()
             && runs.all(|s| {
                 let beside = |d: &PathBuf| !root.starts_with(d) && !d.starts_with(root);
+                // A workspace can have the project as a member (`"../a"`).
+                let has_members = |d: &PathBuf| {
+                    std::fs::read_to_string(d.join("Cargo.toml"))
+                        .is_ok_and(|s| s.contains("[workspace]"))
+                };
+                let beside = |d: &PathBuf| beside(d) && !has_members(d);
                 s.is_whole && s.dir.as_ref().is_some_and(beside)
             })
     }

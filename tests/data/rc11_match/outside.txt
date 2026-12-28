@@ -2546,6 +2546,39 @@ running 1 test
 test tests::adds ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== H1: Cargo in a workspace beside that has the project as a member
+in a
+command cd ../b && cargo test
+ran @A-1
+@@@ file a/Cargo.toml
+[package]
+name = "x"
+version = "0.1.0"
+edition = "2021"
+workspace = "../b"
+@@@ file a/src/lib.rs
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+#[cfg(test)]
+mod tests {
+    // @req(A-1)
+    #[test]
+    fn adds() {
+        assert_eq!(super::add(1, 2), 3);
+    }
+}
+@@@ file b/Cargo.toml
+[workspace]
+members = ["../a"]
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/x-0123456789abcdef)
+
+running 1 test
+test tests::adds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 === H1: Cargo in this crate, control
 in a
 command cargo test

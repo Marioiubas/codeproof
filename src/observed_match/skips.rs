@@ -335,7 +335,8 @@ fn read_into(text: &str, out: &mut RunSkips) {
     static RSPEC_AT: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s+# (?:\./)?(\S+\.rb):(\d+)$"));
     static PYTEST_AT: LazyLock<Regex> =
         LazyLock::new(|| regex(r"^SKIPPED \[(\d+)\] (\S.*?\.py)(?::(\d+))?: "));
-    let number = |s: &str| s.parse::<usize>().unwrap_or(0);
+    // They are added up.
+    let number = |s: &str| s.parse::<u32>().map_or(0, |n| n as usize);
     let mut run = Run::default();
     // Its line has the name alone, so a docstring comes next: that of a test,
     // or that of a subtest.

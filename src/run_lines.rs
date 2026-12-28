@@ -353,7 +353,11 @@ pub(crate) fn without_sum(
 ) -> Option<(By, Line)> {
     // A run that said it had no test ended, too.
     let empty: usize = streams.iter().map(|s| s.empty).sum();
-    let sums = |by: By| ended(0, by) + ended(1, by) + empty;
+    let empty = |by: By| match by {
+        By::Vitest | By::Phpunit | By::Jest => empty,
+        _ => 0,
+    };
+    let sums = |by: By| ended(0, by) + ended(1, by) + empty(by);
     let is_done = |by: By| {
         let of = || runs.iter().filter(|r| r.by == by);
         let started = taken(of().filter(|r| !r.again && !is_told_none(r)));

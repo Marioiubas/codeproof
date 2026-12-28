@@ -1432,6 +1432,13 @@ fn what_comes_behind_the_last_sum_is_no_run_without_an_end() {
         ("python3 -m unittest a 2>&1", &late_red, "", true),
         ("python3 -m unittest a 2>&1", "...\n..", "", false),
         ("python3 -m unittest a && cat b", unit, line, true),
+        // Not unittest says this.
+        (
+            "cat b && python3 -m unittest a",
+            line,
+            "No tests found\n",
+            false,
+        ),
         (
             "python3 -m unittest a && python3 -m unittest b",
             unit,

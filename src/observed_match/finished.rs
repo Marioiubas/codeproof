@@ -61,7 +61,12 @@ pub(super) fn read_into(text: &str, out: &mut Finished) {
         m.and_then(|m| m.as_str().parse::<usize>().ok())
             .unwrap_or(0)
     };
+    static LISTED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:Test|Benchmark|Example|Fuzz)\w*$").expect("a valid pattern")
+    });
     let mut ran = 0;
+    // `go test -list` ends with `ok`, too.
+    let mut is_list = false;
     for line in text.lines().map(str::trim_end).filter(|l| !l.is_empty()) {
         // No sum is that long.
         if line.len() > 300 {
@@ -75,7 +80,7 @@ pub(super) fn read_into(text: &str, out: &mut Finished) {
             // `skipped=1, expected failures=2`: none of these passed.
             let not = c.get(1).map_or("", |m| m.as_str()).split(", ");
             let not = not.filter_map(|part| part.split_once('=')?.1.parse::<usize>().ok());
-            out.by_unittest |= ran > not.sum();
+            out.by_unittest |= ran > not.fold(0, usize::saturating_add);
         }
         ran = 0;
         for (of, sum) in SUMS.iter() {
@@ -87,9 +92,10 @@ pub(super) fn read_into(text: &str, out: &mut Finished) {
                 (None, all) => number(all).saturating_sub(number(c.name("not"))),
                 (n, _) => number(n),
             };
-            if passed > 0 {
+            if passed > 0 && !(is_list && of.contains(&Language::Go)) {
                 out.of.extend(of.iter().copied());
             }
         }
+        is_list = LISTED.is_match(line);
     }
 }

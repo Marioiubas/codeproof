@@ -940,6 +940,7 @@ fn a_runner_that_is_only_mentioned_has_not_run() {
             "#!/bin/sh\njs() { jest; }\npytest -v\nexit 0\njest\n",
         ),
         ("b/b.test.js", "test('other', () => {});\n"),
+        ("a/old.log", jest),
     ];
     for (command, level) in [
         ("sh ci.sh py", "none"),
@@ -954,6 +955,8 @@ fn a_runner_that_is_only_mentioned_has_not_run() {
         // Its sum says that it ran, and not which tests.
         ("jest && pytest -v", "traced"),
         ("sh ci.sh js && pytest -v", "traced"),
+        // An old log is no run.
+        ("cat old.log && pytest -v", "none"),
     ] {
         let r = with_tools("a", &files, command, "", &tools);
         assert_eq!(r[0]["evidence_level"], level, "{command}: {}", r[0]);
@@ -968,19 +971,83 @@ fn a_runner_that_is_only_mentioned_has_not_run() {
 fn a_fuzz_target_beside_a_test_needs_the_exit_code_of_its_run() {
     let go = "package p\n\nimport \"testing\"\n\n// @req(A-1)\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal()\n\t}\n}\n\n// @req(A-1)\nfunc FuzzAdd(f *testing.F) {\n\tf.Fuzz(func(t *testing.T, a int) {\n\t\tif Add(a, 0) != a {\n\t\t\tt.Fatal()\n\t\t}\n\t})\n}\n";
     let ran = "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\nPASS\nok  \texample.com/p\t0.002s\n";
-    let tools = [(
-        "go",
-        format!("case \"$*\" in *-fuzz*) exit 1;; esac\n{}", prints(ran)),
-    )];
+    let xml = "<testsuites><testsuite name=\"example.com/p\" tests=\"1\"><testcase classname=\"example.com/p\" name=\"TestAdd\" time=\"0.0\"/></testsuite></testsuites>\n";
+    let tools = [
+        (
+            "go",
+            format!("case \"$*\" in *-fuzz*) exit 1;; esac\n{}", prints(ran)),
+        ),
+        (
+            "go-junit-report",
+            format!("cat > /dev/null\n{}", prints(xml)),
+        ),
+    ];
     let files = [("p_test.go", go), ("go.mod", "module example.com/p\n")];
     let first = "go test -v -run ^Test ./...";
     let fuzz = "(go test -run ^$ -fuzz FuzzAdd . >/dev/null 2>&1 || true)";
     for (command, level) in [
         (first.to_string(), "tested"),
         (format!("{first} && {fuzz}"), "none"),
+        // What it says is there to be read.
+        (format!("{first} | tee out.log"), "tested"),
+        (format!("for d in .; do {first} || exit 1; done"), "tested"),
+        (format!("if [ -f go.mod ]; then {first}; fi"), "tested"),
+        (format!("{first} | grep -v Fuzz"), "none"),
+        (
+            format!("{first} 2>&1 | go-junit-report -set-exit-code > report.xml"),
+            "tested",
+        ),
     ] {
-        let r = with_tools("", &files, &command, "", &tools);
+        let more = match command.contains("report.xml") {
+            true => "results = [\"report.xml\"]\n",
+            false => "",
+        };
+        let r = with_tools("", &files, &command, more, &tools);
         assert_eq!(r[0]["evidence_level"], level, "{command}: {}", r[0]);
+    }
+}
+
+// The review of the last corrections: sums that show no run of a mapped test.
+// @req(CP-78)
+#[cfg(unix)]
+#[test]
+fn a_sum_that_is_not_that_of_the_test_excuses_nothing() {
+    let pytest = "============================= test session starts ==============================\ncollected 1 item\n\ntest_other.py::test_other PASSED [100%]\n\n============================== 1 passed in 0.01s ===============================\n";
+    let other = "test_o (test_o.TestO.test_o) ... ok\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\n";
+    let most = "Ran 1 test in 0.000s\n\nOK (skipped=18446744073709551615, expected failures=5)\n";
+    let go = "package p\n\nimport \"testing\"\n\n// @req(A-2)\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal()\n\t}\n}\n";
+    let list = "case \"$*\" in *-list*) printf 'TestAdd\\nok  \\texample.com/p\\t0.002s\\n';; *) printf 'ok  \\texample.com/p\\t0.002s\\n';; esac";
+    let tools = [
+        ("pytest", prints(pytest)),
+        (
+            "python3",
+            format!(
+                "case \"$*\" in *most*) {}\n;; *) {}\n;; esac",
+                prints(most),
+                prints(other)
+            ),
+        ),
+        ("go", list.to_string()),
+    ];
+    let files = [
+        ("test_calc.py", UNIT),
+        ("p_test.go", go),
+        ("go.mod", "module example.com/p\n"),
+    ];
+    for (command, id, level) in [
+        // It lists its tests, and this one is not there.
+        (
+            "pytest -v test_other.py && python3 -m unittest -v test_o",
+            "A-1",
+            "none",
+        ),
+        ("pytest -v && python3 most.py", "A-1", "none"),
+        ("pytest -v && go test -list . ./...", "A-2", "none"),
+        ("pytest -v && go test ./...", "A-2", "traced"),
+    ] {
+        let r = with_tools("", &files, command, "", &tools);
+        let r = r.iter().find(|r| r["id"] == id).expect("the requirement");
+        assert_eq!(r["evidence_level"], level, "{command}: {r}");
     }
 }
 
