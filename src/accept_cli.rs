@@ -2852,8 +2852,8 @@ pub enum AuditCommand {
         output: Option<PathBuf>,
     },
     /// Countersign a checkpoint as a witness, after checking that your own
-    /// copy of the log holds its head (and still holds the checkpoint you
-    /// witnessed before, if given)
+    /// copy of the log holds its head (and, with --previous, still holds the
+    /// checkpoint you countersigned before)
     Cosign {
         /// The witness's copy of the log
         log: PathBuf,
@@ -2863,9 +2863,15 @@ pub enum AuditCommand {
         /// The witness's private key
         #[arg(long)]
         sign_key: PathBuf,
-        /// A checkpoint this witness signed earlier: the new one must extend it
+        /// A checkpoint that this witness countersigned earlier: the new one
+        /// must extend it. One without a valid signature of this witness is
+        /// refused
         #[arg(long)]
         previous: Option<PathBuf>,
+        /// A public key this witness signed with before its key changed: its
+        /// signature on --previous counts too. May be repeated
+        #[arg(long, requires = "previous")]
+        former_key: Vec<PathBuf>,
         /// Write the countersigned checkpoint here (default: stdout)
         #[arg(long, short)]
         output: Option<PathBuf>,
@@ -3060,6 +3066,7 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
             checkpoint,
             sign_key,
             previous,
+            former_key,
             output,
         } => {
             let cp = load_checkpoint(&checkpoint)?;
@@ -3067,6 +3074,9 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                 Some(p) => Some(load_checkpoint(p)?),
                 None => None,
             };
+            if let Some(p) = &prev {
+                translog::witnessed_before(&log, p, &sign_key, &former_key)?;
+            }
             let c = translog::cosign(&log, &cp, &sign_key, prev.as_ref())?;
             write_or_print(
                 &format!("{}\n", serde_json::to_string_pretty(&c)?),
