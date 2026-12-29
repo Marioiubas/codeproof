@@ -18,6 +18,9 @@ struct Ctx<'t> {
     /// Whether an `expect` of the file may wait for an async function: Bun's
     /// does, and of the project's own it is not known.
     may_wait: bool,
+    /// The names that are `async` functions of the file and nothing else in it,
+    /// where it expects something not to throw.
+    promising: BTreeSet<String>,
 }
 
 pub fn analyze(
@@ -46,6 +49,7 @@ pub(crate) fn analyze_with(
         links: crate::walk::Links::new(root),
         js: JsFile::new(root, source),
         may_wait: super::setup::current().bun || own_expect(root, source),
+        promising: promising(root, source),
     };
     let first = out.tests.len();
     let mut state = Focus {
@@ -70,8 +74,8 @@ pub(crate) fn analyze_with(
     for (f, _) in super::reading::others(root, source, Some) {
         let mut builders = BTreeSet::new();
         collect_request_builders(f, source, &mut builders);
-        let lost = &mut Vec::new();
-        count_js_assertions(f, f, source, file, "", &ctx, &builders, lost, out);
+        let (lost, handed) = (&mut Vec::new(), &mut Handed::default());
+        count_js_assertions(f, f, source, file, "", &ctx, &builders, lost, handed, out);
     }
     out.findings.truncate(findings);
     // A focused test or suite stops every other test in the file from
@@ -347,6 +351,7 @@ fn extract_js_test<'t>(
     let mut assertions = 0;
     // Assertions in a promise nobody waits for.
     let mut lost = Vec::new();
+    let mut handed = Handed::default();
     let findings_before = out.findings.len();
     let body = decl
         .body
@@ -365,11 +370,29 @@ fn extract_js_test<'t>(
         let mut builders = BTreeSet::new();
         collect_request_builders(*callback, source, &mut builders);
         assertions = count_js_assertions(
-            *callback, *callback, source, file, &test_name, ctx, &builders, &mut lost, out,
+            *callback,
+            *callback,
+            source,
+            file,
+            &test_name,
+            ctx,
+            &builders,
+            &mut lost,
+            &mut handed,
+            out,
         );
         if assertions == 0 && decl.table {
             assertions = count_in_rows(
-                node, *callback, source, file, &test_name, ctx, &builders, &mut lost, out,
+                node,
+                *callback,
+                source,
+                file,
+                &test_name,
+                ctx,
+                &builders,
+                &mut lost,
+                &mut handed,
+                out,
             );
         }
         // The project's own `test(name, f)` may check what `f` returns.
@@ -417,6 +440,10 @@ fn extract_js_test<'t>(
             "Test `{test_name}` has no assertion that can fail it: `{}` (line {}) runs in {why}",
             first.snippet, first.line
         )),
+        _ if assertions == 0 && !only_unawaited && handed.dropped.is_some() => Some(format!(
+            "Test `{test_name}` has no assertion that can fail it: {}. Return or await the promise without that handler, or let the handler throw",
+            handed.dropped.as_deref().unwrap_or("")
+        )),
         _ if assertions == 0 && !only_unawaited => Some(format!(
             "Test `{test_name}` has no non-tautological assertions"
         )),
@@ -432,6 +459,9 @@ fn extract_js_test<'t>(
             message,
             source,
         ));
+    }
+    if assertions > 0 && handed.unread == assertions && !skipped {
+        out.unread_handlers.push(node.start_position().row + 1);
     }
     // The test checks something else: these are the checks it lost.
     if assertions > 0 {
@@ -502,7 +532,9 @@ fn count_completion_handoffs<'t>(
                 || (callee.ends_with(".then")
                     && callee.contains(".catch(")
                     && n.named_child_count() == 1);
-            if callee != param && !timer && !settled {
+            // `t.diagnostic.bind(t)` runs nothing.
+            let bound = callee.ends_with(".bind");
+            if callee != param && !timer && !settled && !bound {
                 let mut w = n.walk();
                 for arg in n.named_children(&mut w) {
                     let hands_off = match arg.kind() {
@@ -553,6 +585,15 @@ fn collect_request_builders(root: Node<'_>, source: &str, out: &mut BTreeSet<Str
     });
 }
 
+/// The assertions whose failure a promise hands to a function.
+#[derive(Default)]
+struct Handed {
+    /// How many go to one that is not known.
+    unread: usize,
+    /// What is said of the first that goes to one that drops it.
+    dropped: Option<String>,
+}
+
 /// Why an assertion cannot fail its test, as the findings say it.
 const DROPPED: &str = "a promise that is neither awaited, returned nor passed on";
 const SETTLED: &str = "`Promise.allSettled`, which never rejects, and nothing reads what it gives back (use `Promise.all`)";
@@ -570,6 +611,7 @@ fn count_in_rows<'t>(
     ctx: &Ctx<'t>,
     builders: &BTreeSet<String>,
     lost: &mut Vec<(Finding, &'static str)>,
+    handed: &mut Handed,
     out: &mut FileAnalysis,
 ) -> usize {
     use super::inert::{is_closure, named};
@@ -606,7 +648,7 @@ fn count_in_rows<'t>(
         for part in called.iter().filter_map(|i| parts.get(*i)) {
             if is_closure(*part, source) {
                 count += count_js_assertions(
-                    *part, *part, source, file, test_name, ctx, builders, lost, out,
+                    *part, *part, source, file, test_name, ctx, builders, lost, handed, out,
                 );
             } else if part.kind() == "identifier" {
                 let name = node_text(*part, source);
@@ -628,6 +670,7 @@ fn count_js_assertions<'t>(
     ctx: &Ctx<'t>,
     builders: &BTreeSet<String>,
     lost: &mut Vec<(Finding, &'static str)>,
+    handed: &mut Handed,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
@@ -635,10 +678,27 @@ fn count_js_assertions<'t>(
     let mut settled = 0;
     let inert = super::inert::Inert::of(callback, source, Family::JavaScript, &ctx.helpers);
     preorder(node, |n, _| {
+        if inert.ends_dropped(n, source) {
+            return Visit::Descend;
+        }
         let (here, inside) =
             js_assertions_at(n, callback, source, file, test_name, ctx, builders, out);
         let credited = inert.credit(n, here);
         count += credited;
+        if credited > 0 && inert.is_unread(n) {
+            handed.unread += credited;
+        }
+        if here > credited
+            && handed.dropped.is_none()
+            && let Some((from, to)) = inert.dropped_by(n)
+        {
+            handed.dropped = Some(format!(
+                "`{}` (line {}) fails inside a promise, and `{}` drops what it is given",
+                super::clip_chars(node_text(n, source), 120),
+                n.start_position().row + 1,
+                super::clip_chars(source.get(from..to).unwrap_or(""), 60),
+            ));
+        }
         if super::chains::settles(n, source) {
             settled = settled.max(n.end_byte());
         }
@@ -772,7 +832,7 @@ fn js_assertions_at<'t>(
             return (1, true);
         }
 
-        if !ctx.may_wait && never_throws(node, func, fn_text) {
+        if !ctx.may_wait && never_throws(node, func, fn_text, &ctx.promising, source) {
             out.findings.push(make_finding(
                 FindingKind::TautologicalAssertion,
                 Severity::High,
@@ -1076,8 +1136,15 @@ fn own_expect(root: Node<'_>, source: &str) -> bool {
 
 /// `expect(async () => …).not.toThrow()`, Chai's `.to.not.throw()` and Node's
 /// `assert.doesNotThrow(async () => …)`: nothing waits for the promise. Not
-/// `.resolves.not.toThrow()`, which does.
-fn never_throws(call: Node<'_>, callee: Node<'_>, fn_text: &str) -> bool {
+/// `.resolves.not.toThrow()`, which does. The same for `() => load(1)` and
+/// `load`, where that is one of `promising`.
+fn never_throws(
+    call: Node<'_>,
+    callee: Node<'_>,
+    fn_text: &str,
+    promising: &BTreeSet<String>,
+    source: &str,
+) -> bool {
     let of = if fn_text == "assert.doesNotThrow" {
         call
     } else {
@@ -1104,10 +1171,68 @@ fn never_throws(call: Node<'_>, callee: Node<'_>, fn_text: &str) -> bool {
     while let Some(n) = given.filter(|n| n.kind() == "parenthesized_expression") {
         given = n.named_child(0);
     }
+    let known = |n: Node<'_>| n.kind() == "identifier" && promising.contains(node_text(n, source));
     given.is_some_and(|n| {
-        matches!(n.kind(), "arrow_function" | "function_expression")
-            && n.child(0).is_some_and(|c| c.kind() == "async")
+        let gives = n
+            .child_by_field_name("body")
+            .filter(|b| b.kind() == "call_expression")
+            .and_then(|b| b.child_by_field_name("function"));
+        known(n)
+            || matches!(n.kind(), "arrow_function" | "function_expression")
+                && (n.child(0).is_some_and(|c| c.kind() == "async") || gives.is_some_and(known))
     })
+}
+
+/// See [`Ctx::promising`]. Whatever else binds or sets the name (a parameter,
+/// another function) may be what is meant.
+fn promising(root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let (mut found, mut other) = (BTreeSet::new(), BTreeSet::new());
+    if !(source.contains("async") && source.contains("hrow")) {
+        return found;
+    }
+    let is_async = |f: Node<'_>| f.child(0).is_some_and(|c| c.kind() == "async");
+    preorder(root, |n, _| {
+        let (names, sure) = match n.kind() {
+            "function_declaration" => (n.child_by_field_name("name"), is_async(n)),
+            "variable_declarator" => {
+                let value = n.child_by_field_name("value");
+                let made =
+                    value.filter(|v| matches!(v.kind(), "arrow_function" | "function_expression"));
+                (n.child_by_field_name("name"), made.is_some_and(is_async))
+            }
+            "assignment_expression" => (n.child_by_field_name("left"), false),
+            "formal_parameters" => (Some(n), false),
+            "arrow_function" => (n.child_by_field_name("parameter"), false),
+            "import_clause" => (Some(n), false),
+            _ => return Visit::Descend,
+        };
+        let Some(names) = names else {
+            return Visit::Descend;
+        };
+        if sure && names.kind() == "identifier" {
+            let name = node_text(names, source).to_string();
+            if !found.insert(name.clone()) {
+                other.insert(name);
+            }
+        } else {
+            preorder(names, |i, _| {
+                if matches!(
+                    i.kind(),
+                    "identifier" | "shorthand_property_identifier_pattern"
+                ) {
+                    other.insert(node_text(i, source).to_string());
+                }
+                Visit::Descend
+            });
+            // What is in them was read just now.
+            if n.kind() == "formal_parameters" {
+                return Visit::Skip;
+            }
+        }
+        Visit::Descend
+    });
+    found.retain(|n| !other.contains(n));
+    found
 }
 
 /// `assert(true)`, `assert.ok(true, "msg")`, `assert.isTrue(true)`: the

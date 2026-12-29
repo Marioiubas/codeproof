@@ -189,7 +189,7 @@ const MOCKS: &[&str] = &[
 ];
 
 /// What runs before each test of a class or module.
-fn is_set_up(name: &str) -> bool {
+pub(super) fn is_set_up(name: &str) -> bool {
     matches!(
         name,
         "setUp"

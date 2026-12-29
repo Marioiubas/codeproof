@@ -44,6 +44,8 @@ fn flow(lang: Language, path: &'static str, src: String) -> (usize, Vec<FindingK
                 suppressed_findings: 0,
                 suppressing_lines: Vec::new(),
                 unwaited: Vec::new(),
+                unread_handlers: Vec::new(),
+                by_keyword: Vec::new(),
                 unsure_output: Vec::new(),
                 loose_tags: Vec::new(),
                 unanalyzed: None,

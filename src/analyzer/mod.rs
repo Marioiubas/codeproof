@@ -21,6 +21,7 @@ pub(crate) mod parked;
 mod pools;
 pub mod python;
 mod reading;
+pub(crate) mod rejected;
 pub mod ruby;
 pub mod rust;
 mod rust_own;
@@ -2107,6 +2108,8 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         suppressed_findings: 0,
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
+        unread_handlers: Vec::new(),
+        by_keyword: Vec::new(),
         unsure_output: Vec::new(),
         loose_tags: Vec::new(),
         unanalyzed: Some(why),
@@ -2180,6 +2183,8 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         suppressed_findings: 0,
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
+        unread_handlers: Vec::new(),
+        by_keyword: Vec::new(),
         unsure_output: Vec::new(),
         loose_tags: Vec::new(),
         unanalyzed: None,
@@ -2238,6 +2243,10 @@ pub struct PackageIndex {
     py_overridden: std::collections::BTreeSet<String>,
     py_plain_cases: std::collections::BTreeSet<String>,
     py_test_mixins: std::collections::BTreeSet<String>,
+    py_test_cases: std::collections::BTreeSet<String>,
+    py_steady: std::collections::BTreeSet<String>,
+    /// The fixtures of each `conftest.py`, by its directory.
+    py_fixtures: std::collections::BTreeMap<String, std::collections::BTreeMap<String, bool>>,
     /// See [`collected::bare_classes`].
     py_bare: std::collections::BTreeSet<String>,
     /// See [`collected::refused_classes`].
@@ -2623,6 +2632,16 @@ impl PackageIndex {
         }
         index_timing.micros += started.elapsed().as_micros() as u64;
         let py_overridden = helpers::python_overridden(&py_classes);
+        let conftests = files.iter().filter_map(|f| {
+            let dir = f.rel_path.strip_suffix("conftest.py")?;
+            let tree = parse_guarded(f.language, &f.source).ok()?;
+            let m = crate::dataflow::py_base_tests::Module::new(tree.root_node(), &f.source);
+            let known = |name: &String| py_classes.iter().any(|c| c.name == *name);
+            let known = m.made.iter().all(known);
+            let gives = m.fixtures.into_iter().map(|(n, gives)| (n, gives && known));
+            Some((dir.to_string(), gives.collect()))
+        });
+        let py_fixtures = conftests.collect();
         let py_renamed = renaming_directories(files);
         py_coroutines.retain(|n, _| !py_plain_functions.contains(n));
         cs_tasks.retain(|n: &String| !cs_plain.contains(n.trim_start_matches(cs_tasks::VOID)));
@@ -2632,6 +2651,12 @@ impl PackageIndex {
             .filter(|f| f.language == Language::Python)
             .map(|f| f.rel_path.as_str())
             .collect();
+        // `base` and `tests` for `tests/base.py`.
+        let py_modules: std::collections::BTreeSet<&str> = py_files
+            .iter()
+            .flat_map(|f| f.strip_suffix(".py").unwrap_or(f).split('/'))
+            .collect();
+        let py_test_cases = helpers::python_test_cases(&py_classes, Some(&py_modules));
         let py_used = unwritten::across(&py_files, &py_uses);
         Self {
             scopes,
@@ -2642,7 +2667,10 @@ impl PackageIndex {
             cs_tasks,
             py_used,
             py_plain_cases: helpers::python_plain_cases(&py_classes),
-            py_test_mixins: helpers::python_test_mixins(&py_classes),
+            py_test_mixins: helpers::python_test_mixins(&py_classes, &py_test_cases),
+            py_test_cases,
+            py_steady: helpers::python_steady(&py_classes),
+            py_fixtures,
             py_bare: collected::bare_classes(&py_classes),
             py_refused: collected::refused_classes(&py_classes),
             py_renamed,
@@ -2733,6 +2761,20 @@ impl PackageIndex {
                 .iter()
                 .filter(|i| self.py_test_mixins.contains(**i));
             out.test_mixins.extend(used.map(|i| i.to_string()));
+        }
+        if file.language == Language::Python && !self.py_test_cases.is_empty() {
+            let used = idents().iter().filter(|i| self.py_test_cases.contains(**i));
+            out.test_cases.extend(used.map(|i| i.to_string()));
+        }
+        if file.language == Language::Python && !self.py_steady.is_empty() {
+            let used = idents().iter().filter(|i| self.py_steady.contains(**i));
+            out.steady.extend(used.map(|i| i.to_string()));
+            // The nearest is the last, and has the last word.
+            for (dir, all) in &self.py_fixtures {
+                if file.rel_path.starts_with(dir.as_str()) {
+                    out.fixtures.extend(all.clone());
+                }
+            }
         }
         if file.language == Language::Python && !self.py_bare.is_empty() {
             let idents = idents();

@@ -556,6 +556,14 @@ fn parse_rust(text: &str) -> Option<Check> {
 }
 
 fn parse_java(text: &str) -> Option<Check> {
+    // The keyword: `assert total == 6 : "total";`. The `:` of a `?` is not
+    // told from that of a message.
+    if let Some(said) = text.strip_prefix("assert")
+        && said.starts_with(|c: char| c == '(' || c.is_whitespace())
+    {
+        let (said, _) = split_top(said, &[":"]).unwrap_or((said, ""));
+        return (!said.contains('?')).then(|| Check::Truthy(said.trim().to_string()));
+    }
     let (callee, args, rest) = split_call(text)?;
     let method = last_segment(callee);
     let args = split_args(args);

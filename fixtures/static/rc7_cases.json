@@ -4729,7 +4729,9 @@
     "src/main/java/p/P.java": "package p;\npublic class P { static int total(int a,int b){ return a+b;} static java.util.List<Integer> l(){return null;} }\n",
     "src/test/java/p/ATest.java": "package p;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.assertj.core.api.Assertions.assertThat;\nimport static org.mockito.Mockito.*;\nimport org.junit.jupiter.api.*;\nclass ATest {\n\n@Test void t() {\njava.util.List<Integer> l = mock(java.util.List.class);\nl.size();\nverify(l).size();\n}\n}\n"
    },
-   "findings": [],
+   "findings": [
+    "critical_behavior_hidden_behind_mocks:t"
+   ],
    "tests": 1
   },
   "in-list": {

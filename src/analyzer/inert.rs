@@ -16,7 +16,8 @@
 //!   it does not rethrow, fail, assert or skip, does nothing with the error
 //!   but log it, and leaves no result behind (`contextlib.suppress`, a
 //!   dropped `catch_unwind` or `runCatching`, and `.catch(() => {})`
-//!   likewise);
+//!   likewise; what a promise's handler does, by whatever name it is given,
+//!   [`super::rejected`] reads);
 //! - in a function or closure declared in the test and never named again;
 //! - only in code that runs when something threw or returned an error (a
 //!   `catch`, `except` or `rescue`, `.catch(e => …)`, Rust's `if let Err(e)`,
@@ -32,6 +33,7 @@
 
 use super::decl::{encloses, outermost};
 use super::node_text;
+use super::rejected::{self, Does};
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
 use crate::walk::{Visit, preorder, preorder_with};
@@ -52,6 +54,12 @@ pub(crate) struct Inert<'s> {
     /// The words of the test's own parameter list.
     params: HashSet<&'s str>,
     voice: Voice,
+    /// JavaScript: the promises whose failures a handler drops, and it.
+    dropped: Vec<(Span, Span)>,
+    /// The end of each such handler's call, by where its chain starts.
+    chains: HashMap<usize, usize>,
+    /// The promises whose failures go to a function that is not known.
+    unread: Vec<Span>,
 }
 
 /// The names through which this test can fail.
@@ -62,6 +70,8 @@ struct Voice {
     handles: Vec<String>,
     /// Mocha's `done`, under whatever name, which given an argument fails.
     done: Option<String>,
+    /// Where the test's own function starts.
+    start: usize,
 }
 
 /// How a statement fails the test where it runs.
@@ -130,7 +140,7 @@ const SHORT: usize = 200;
 /// read is not the same as what is not there. A caller that looks for a
 /// certain text may take the one for the other ([`is`]); one that asks
 /// whether there is anything has to say what a long one means.
-pub(super) fn short<'s>(n: Node<'_>, source: &'s str) -> Option<&'s str> {
+pub(crate) fn short<'s>(n: Node<'_>, source: &'s str) -> Option<&'s str> {
     (n.end_byte() - n.start_byte() <= SHORT).then(|| node_text(n, source).trim())
 }
 
@@ -190,7 +200,7 @@ pub(super) fn said<'s>(n: Node<'_>, source: &'s str) -> Option<Cow<'s, str>> {
     Some(Cow::Owned(out))
 }
 
-pub(super) fn named<'t>(n: Node<'t>) -> Vec<Node<'t>> {
+pub(crate) fn named<'t>(n: Node<'t>) -> Vec<Node<'t>> {
     let mut w = n.walk();
     n.named_children(&mut w)
         .filter(|c| !c.kind().contains("comment"))
@@ -548,6 +558,7 @@ impl Voice {
     fn of(body: Node<'_>, source: &str, family: Family) -> Self {
         let mut voice = Self {
             family: Some(family),
+            start: body.start_byte(),
             ..Self::default()
         };
         if family == Family::Go
@@ -679,9 +690,9 @@ impl Voice {
                 return Some(Fails::Test);
             }
             args = arguments(n, source);
-            let nothing =
-                |a: Option<&String>| a.is_none_or(|a| matches!(a.as_str(), "null" | "undefined"));
-            if self.done.as_deref() == Some(text) && !nothing(args.first()) {
+            if self.done.as_deref() == Some(text)
+                && args.first().is_some_and(|a| !rejected::is_falsy(a))
+            {
                 return Some(Fails::Test);
             }
             last = text
@@ -907,6 +918,8 @@ struct Reader<'s, 'h> {
     /// The body is a helper's: a skip in it skips every test that calls it.
     /// In a test, the skip itself is what the analyzers report.
     in_helper: bool,
+    /// tape, tap and AVA note a failed `t.equal(…)`, and go on.
+    keeps: bool,
 }
 
 impl<'s> Reader<'s, '_> {
@@ -1510,6 +1523,17 @@ struct Found<'t> {
     recovers: Vec<usize>,
     /// Go: the calls of `panic`, by the function they are in.
     panics: Vec<(usize, Span)>,
+    /// JavaScript: the functions that have a parameter of that name.
+    parameters: HashMap<&'t str, Vec<Span>>,
+    /// The variables, with the promise that one holds, or the `async`
+    /// function.
+    held: HashMap<&'t str, Option<Span>>,
+    /// What settles a promise that the test returns or awaits, and the
+    /// function that is given it: `resolve`.
+    settles: HashMap<&'t str, Vec<Span>>,
+    /// Where an assertion starts that the runner keeps, whoever takes what it
+    /// throws.
+    kept: Vec<usize>,
 }
 
 impl OnFailure<'_> {
@@ -1617,11 +1641,32 @@ struct Guarded<'t> {
     any: bool,
     /// The exceptions the handler takes, unless it takes all.
     types: Option<&'t str>,
+    /// JavaScript: what the handler of a promise does.
+    does: Option<Does>,
+    /// The whole handler, where `handler` is empty for one that is a name.
+    by: Span,
+    /// The one variable that it keeps the error in, and does no more.
+    keeps: Option<&'t str>,
+    /// Where what the variable in `code` holds is written: see
+    /// [`Found::resolve_held`].
+    held: Option<Span>,
+    /// See [`ending`].
+    ends: Option<(&'t str, Vec<Span>)>,
 }
 
 impl Guarded<'_> {
     /// True when the handler may let the failure count: undecided is yes.
     fn may_report(&self, f: &Found<'_>) -> bool {
+        // `errors.push(e)`, and nobody reads them.
+        if self.keeps.is_some_and(|name| f.names_twice(name)) {
+            return false;
+        }
+        match self.does {
+            Some(Does::Drops) => return false,
+            // By name: there is no more to read.
+            Some(_) if self.handler.0 == self.handler.1 => return true,
+            _ => {}
+        }
         let (start, end) = self.handler;
         // The first of `at` (in document order) inside the handler.
         let inside = |at: &[usize]| {
@@ -1653,6 +1698,83 @@ impl Guarded<'_> {
             .take(64)
             .any(|(_, name)| f.uses.get(name).is_some_and(|at| after(at)))
     }
+
+    /// What of the code is dropped. Not the steps of a chain that ends in
+    /// `done()`, which the test was given, or in the `resolve()` of a promise
+    /// that it returns or awaits, where that is written nowhere else: a test
+    /// that never says so fails.
+    fn lost(&self, f: &Found<'_>, voice: &Voice) -> Vec<Span> {
+        let within = |of: &Span| of.0 <= self.code.0 && self.code.1 <= of.1;
+        let ends = self.ends.as_ref().filter(|(name, _)| {
+            let of = |all: &HashMap<&str, Vec<Span>>, own: bool| {
+                all.get(name).is_some_and(|all| {
+                    let mut all = all.iter().take(64);
+                    all.any(|s| within(s) && (own || s.0 == voice.start))
+                })
+            };
+            let own = Some(*name) == voice.done.as_deref();
+            f.leaves.get(name).is_some_and(|at| at.len() == 2)
+                && (of(&f.settles, true) || of(&f.parameters, own))
+        });
+        let all = || self.held.into_iter().chain([self.code]).collect();
+        ends.map_or_else(all, |(_, rest)| rest.clone())
+    }
+}
+
+/// `load(2).then((v) => { expect(v).toBe(4); done(); })`: the name of what
+/// the last step of a chain calls at its end, and what of the chain may fail
+/// without anything of that: its start, and what is no statement of its own.
+fn ending<'t>(chain: Node<'t>, source: &'t str) -> Option<(&'t str, Vec<Span>)> {
+    let (mut n, mut last, mut rest) = (chain, None, Vec::new());
+    while let Some(f) = callee(n)
+        && let Some(object) = f.child_by_field_name("object")
+        && (f.child_by_field_name("property")).is_some_and(|p| is(p, source, "then"))
+        && let Some([step]) = n.child_by_field_name("arguments").map(named).as_deref()
+        && rejected::written(*step)
+    {
+        let body = step.child_by_field_name("body")?;
+        let all = match body.kind() {
+            "statement_block" => named(body),
+            _ => vec![body],
+        };
+        // Only a check that is a statement of its own is sure to be made.
+        for s in &all {
+            let mut e = *s;
+            while matches!(
+                e.kind(),
+                "expression_statement" | "return_statement" | "await_expression"
+            ) && let Some(inner) = e.named_child(0)
+            {
+                e = inner;
+            }
+            let own = usize::from(e.kind() == "call_expression");
+            rest.push((e.start_byte() + own, e.end_byte()));
+        }
+        if last.is_none() {
+            let end = short(*all.last()?, source)?.trim_end_matches(';');
+            let end = end.strip_prefix("return ").unwrap_or(end);
+            let end = end.strip_suffix("()").or(end.strip_suffix("(null)"));
+            last = Some(end.filter(|name| {
+                name.chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            })?);
+        }
+        // `if (!v) return;` leaves out what comes after it.
+        let (mut leaves, whole) = (false, all.last().map(|l| l.id()));
+        preorder(*step, |c, _| {
+            leaves |= c.kind() == "return_statement" && Some(c.id()) != whole;
+            match c.id() != step.id() && is_closure(c, source) {
+                true => Visit::Skip,
+                false => Visit::Descend,
+            }
+        });
+        if leaves {
+            return None;
+        }
+        n = object;
+    }
+    rest.push(span(n));
+    last.map(|name| (name, rest))
 }
 
 /// Kotlin: whether what the last line of the function given to `call` comes
@@ -1699,6 +1821,8 @@ struct At {
     line: Option<usize>,
     /// Where a function is part of the code around it.
     inline: Inline,
+    /// JavaScript: nobody reads what this expression comes to.
+    unread: bool,
 }
 
 /// Whether a function here runs as part of the code around it: what it throws
@@ -1888,9 +2012,11 @@ impl<'s> Inert<'s> {
             context,
             records_failures: helpers.records_failures,
             in_helper,
+            keeps: helpers.skip_returns && !source.contains("node:test"),
         };
         let voice = Voice::of(body, source, family);
         let mut f = Found::default();
+        settled(body, source, &mut f);
         let mut idle = super::idle::Idle::default();
         let top = At {
             in_class: false,
@@ -1908,6 +2034,7 @@ impl<'s> Inert<'s> {
             unit: false,
             line: None,
             inline: Inline::No,
+            unread: false,
         };
         preorder_with(body, top, |n, at: &At| {
             if n.child_count() == 0 {
@@ -1974,6 +2101,9 @@ impl<'s> Inert<'s> {
             }
             let dropped = at.statement && (family != Family::Rust || at.bare);
             idle.read(n, dropped, source, family, helpers);
+            if family == Family::JavaScript {
+                promise_names(n, &r, &voice, &mut f);
+            }
             read(n, *at, &r, &mut f);
             on_failure(n, *at, &r, &mut f);
             let kind = n.kind();
@@ -2029,17 +2159,45 @@ impl<'s> Inert<'s> {
                     }
                 }),
                 inline: at.inline.within(n, source, family),
+                unread: family == Family::JavaScript
+                    && match kind {
+                        "expression_statement" => at.statement,
+                        // A runner looks at no more than whether it failed.
+                        "return_statement" => !in_helper && at.func == body.start_byte(),
+                        "arrow_function" => n.id() == body.id() && !in_helper,
+                        "await_expression" | "parenthesized_expression" => at.unread,
+                        "member_expression" => at.unread,
+                        "call_expression" => at.unread && leaves_the_value(n, source),
+                        _ => false,
+                    },
             })
         });
+        f.resolve_held(source);
+        let mut handled: Vec<(Span, Span)> = Vec::new();
+        let mut chains = HashMap::new();
+        let mut unread = Vec::new();
         let dropped: Vec<Span> = f
             .guarded
             .iter()
-            .filter(|g| !g.may_report(&f))
-            .flat_map(|g| {
+            .filter(|g| {
+                let drops = !g.may_report(&f);
+                if g.does == Some(Does::Unread) && !drops {
+                    unread.push(g.code);
+                }
+                drops
+            })
+            .flat_map(|g| g.lost(&f, &voice).into_iter().map(move |code| (g, code)))
+            .flat_map(|(g, code)| {
+                if g.does.is_some() {
+                    handled.push((code, g.by));
+                    // One that starts there and ends later has it within.
+                    let end = chains.entry(code.0).or_insert(usize::MAX);
+                    *end = (*end).min(g.by.0);
+                }
                 // `pytest.fail()` passes through `except AssertionError`.
-                let through = f.fails[f.fails.partition_point(|x| x.at < g.code.0)..]
+                let through = f.fails[f.fails.partition_point(|x| x.at < code.0)..]
                     .iter()
-                    .take_while(|x| x.at < g.code.1)
+                    .take_while(|x| x.at < code.1)
                     .filter(|x| {
                         family == Family::Python
                             && x.func.is_none()
@@ -2047,8 +2205,10 @@ impl<'s> Inert<'s> {
                             && !r.type_receives(g.types, x)
                     })
                     .map(|x| x.at);
-                let mut parts = vec![g.code];
-                for at in through.take(64) {
+                let kept = f.kept[f.kept.partition_point(|at| *at < code.0)..].iter();
+                let kept = kept.take_while(|at| **at < code.1).copied();
+                let mut parts = vec![code];
+                for at in through.chain(kept).take(64) {
                     let last = parts.len() - 1;
                     let end = std::mem::replace(&mut parts[last].1, at);
                     parts.push((at + 1, end));
@@ -2152,7 +2312,37 @@ impl<'s> Inert<'s> {
             handlers,
             params,
             voice,
+            dropped: handled,
+            chains,
+            unread: outermost(unread),
         }
+    }
+
+    /// Whether `n` is an assertion that gives a promise, with the handler that
+    /// drops its failure at the end: `expect(p).resolves.toBe(4).catch(noop)`.
+    pub(super) fn ends_dropped(&self, n: Node<'_>, source: &str) -> bool {
+        let Some(end) = self.chains.get(&n.start_byte()) else {
+            return false;
+        };
+        n.kind() == "call_expression"
+            && n.end_byte() > *end
+            && (n.child_by_field_name("function"))
+                .and_then(|f| f.child_by_field_name("property"))
+                .is_some_and(|p| matches!(node_text(p, source), "then" | "catch" | "finally"))
+    }
+
+    /// The handler that drops a failure at `n`, as it is written.
+    pub(super) fn dropped_by(&self, n: Node<'_>) -> Option<Span> {
+        let within = |(code, _): &&(Span, Span)| code.0 <= n.start_byte() && n.end_byte() <= code.1;
+        self.dropped.iter().take(1024).find(within).map(|(_, h)| *h)
+    }
+
+    /// Whether a failure at `n` goes to a function that is not known.
+    pub(super) fn is_unread(&self, n: Node<'_>) -> bool {
+        // `expect(p).resolves.toBe(4).catch(report)` is counted at its end.
+        let from = self.unread.partition_point(|s| s.0 < n.start_byte());
+        encloses(&self.unread, n, false)
+            || (self.unread.get(from)).is_some_and(|s| s.0 == n.start_byte() && s.1 <= n.end_byte())
     }
 
     /// True when a failure at `n` cannot fail the test.
@@ -2418,20 +2608,27 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             if r.family == Family::JavaScript
                 && let Some(m) = n
                     .child_by_field_name("function")
-                    .filter(|m| m.kind() == "member_expression")
+                    .filter(|m| matches!(m.kind(), "member_expression" | "subscript_expression"))
                 && let (Some(object), Some(property)) = (
                     m.child_by_field_name("object"),
-                    m.child_by_field_name("property"),
+                    m.child_by_field_name("property")
+                        .or_else(|| m.child_by_field_name("index")),
                 )
                 && let Some(args) = n.child_by_field_name("arguments")
             {
-                match node_text(property, source) {
-                    // `promise.then(…).catch(() => {})`.
-                    "catch" => {
-                        if let Some(handler) = args.named_child(0)
-                            && matches!(handler.kind(), "arrow_function" | "function_expression")
-                        {
-                            guard(span(object), handler, r, f);
+                match node_text(property, source).trim_matches(['"', '\'']) {
+                    // `promise.then(…).catch(() => {})`, `.then(null, noop)`.
+                    name @ ("catch" | "then") => {
+                        let all = named(args);
+                        let handler = match name {
+                            // Bluebird's `.catch(TypeError, noop)`.
+                            "catch" => all
+                                .first()
+                                .filter(|h| all.len() == 1 || rejected::written(**h)),
+                            _ => all.get(1),
+                        };
+                        if let Some(handler) = handler {
+                            rejection(object, *handler, at.unread, r, f);
                         }
                     }
                     "map" if is(object, source, "[]") => {
@@ -2646,6 +2843,183 @@ fn on_failure<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
     }
 }
 
+/// Notes the `resolve` of `return new Promise((resolve) => …)`, where that is a
+/// statement of the test itself: not in a function, a `try` or a call there.
+fn settled<'t>(body: Node<'t>, source: &'t str, f: &mut Found<'t>) {
+    let own = match body.child_by_field_name("body").unwrap_or(body) {
+        block if block.kind() == "statement_block" => named(block),
+        value => vec![value],
+    };
+    for mut n in own {
+        while matches!(
+            n.kind(),
+            "return_statement" | "expression_statement" | "await_expression"
+        ) && let Some(inner) = n.named_child(0)
+            // One that is not waited for says nothing.
+            && (n.kind() != "expression_statement" || inner.kind() == "await_expression")
+        {
+            n = inner;
+        }
+        if n.kind() == "new_expression"
+            && (n.child_by_field_name("constructor")).is_some_and(|c| is(c, source, "Promise"))
+            && let Some(given) = n.child_by_field_name("arguments").map(named)
+            && let Some(executor) = given.first()
+            && let Some(p) = super::chains::parameters(*executor).first()
+            && short(*p, source).is_some()
+            && let Some(name) = super::chains::bound(*p, source).first()
+        {
+            f.settles.entry(name).or_default().push(span(*executor));
+        }
+    }
+}
+
+/// Notes what [`rejection`] asks for: parameters, the promises in variables,
+/// and the assertions that need nobody to hear of their failure.
+fn promise_names<'t>(n: Node<'t>, r: &Reader<'t, '_>, voice: &Voice, f: &mut Found<'t>) {
+    let source = r.source;
+    let is_async = |n: Node<'_>| n.child(0).is_some_and(|c| c.kind() == "async");
+    match n.kind() {
+        "variable_declarator" => {
+            let name = n.child_by_field_name("name");
+            if let Some(name) = name.filter(|n| n.kind() == "identifier") {
+                let value = n.child_by_field_name("value").filter(|v| {
+                    v.kind() == "call_expression" || rejected::written(*v) && is_async(*v)
+                });
+                f.held.insert(node_text(name, source), value.map(span));
+            }
+        }
+        "function_declaration" if is_async(n) => {
+            if let Some(name) = n.child_by_field_name("name") {
+                f.held.insert(node_text(name, source), Some(span(n)));
+            }
+        }
+        "call_expression" => {
+            let start = n.start_byte();
+            let text = source.get(start..).unwrap_or("");
+            let own = voice.done.as_deref().filter(|_| r.keeps);
+            let own = own.and_then(|t| text.strip_prefix(t));
+            if (text.starts_with("expect.soft(") || own.is_some_and(|t| t.starts_with('.')))
+                && f.kept.last() != Some(&start)
+            {
+                f.kept.push(start);
+            }
+        }
+        kind if is_function(kind) || is_closure(n, source) => {
+            // A long one is a default with functions of its own.
+            let all = super::chains::parameters(n).into_iter();
+            for p in all.filter(|p| short(*p, source).is_some()) {
+                for name in super::chains::bound(p, source) {
+                    f.parameters.entry(name).or_default().push(span(n));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether nobody reads what a promise gives when nobody reads that of `call`:
+/// `p.finally(close)`, `p.then(() => {})`.
+fn leaves_the_value(call: Node<'_>, source: &str) -> bool {
+    let property = callee(call).and_then(|f| f.child_by_field_name("property"));
+    let next = call.child_by_field_name("arguments").map(named);
+    let next = next.unwrap_or_default().first().copied();
+    match property.map_or("", |p| node_text(p, source)) {
+        "finally" | "catch" => true,
+        "then" => next.is_none_or(|f| {
+            f.child_by_field_name("body").is_some() && super::chains::parameters(f).is_empty()
+        }),
+        _ => false,
+    }
+}
+
+/// `(e) => errors.push(e)`, `(e) => { error = e; }`: the variable.
+fn keeps<'t>(handler: Node<'t>, source: &'t str) -> Option<&'t str> {
+    let mut n = handler.child_by_field_name("body")?;
+    while matches!(n.kind(), "statement_block" | "expression_statement") {
+        let [only] = named(n)[..] else { return None };
+        n = only;
+    }
+    let to = match n.kind() {
+        "assignment_expression" => n.child_by_field_name("left")?,
+        "call_expression" => callee(n)?.child_by_field_name("object")?,
+        _ => return None,
+    };
+    let name = (to.kind() == "identifier").then(|| node_text(to, source))?;
+    let stores = n.kind() != "call_expression" || tail(callee(n)?, source).ends_with(".push");
+    stores.then_some(name)
+}
+
+/// Notes that the failure of the promise at `chain` goes to `handler`.
+fn rejection<'t>(
+    chain: Node<'t>,
+    handler: Node<'t>,
+    unread: bool,
+    r: &Reader<'t, '_>,
+    f: &mut Found<'t>,
+) {
+    let code = span(chain);
+    let around = |of: &HashMap<&str, Vec<Span>>, name: &str| {
+        of.get(name).is_some_and(|of| {
+            (of.iter().take(64)).any(|(from, to)| *from <= code.0 && code.1 <= *to)
+        })
+    };
+    let names = rejected::Names {
+        is_parameter: &|name| around(&f.parameters, name),
+        settles: &|name| around(&f.settles, name),
+    };
+    let handlers = &r.helpers.handlers;
+    let Some(does) = handlers.takes(handler, r.source, unread, &names) else {
+        return;
+    };
+    let ends = ending(chain, r.source);
+    let handler = rejected::bare(handler);
+    if rejected::written(handler) {
+        guard(code, handler, r, f);
+        if let Some(g) = f.guarded.last_mut() {
+            g.does = Some(does);
+            g.keeps = keeps(handler, r.source);
+            g.ends = ends;
+        }
+        return;
+    }
+    let asserts = does == Does::Unread
+        && short(handler, r.source).is_some_and(|name| r.helpers.is_asserting_call(name));
+    f.guarded.push(Guarded {
+        code,
+        handler: (handler.start_byte(), handler.start_byte()),
+        error: None,
+        any: false,
+        types: None,
+        does: Some(if asserts { Does::HandsOn } else { does }),
+        by: span(handler),
+        keeps: None,
+        held: None,
+        ends,
+    });
+}
+
+impl Found<'_> {
+    /// Whether a variable of the test is named where it is declared, and once
+    /// more.
+    fn names_twice(&self, name: &str) -> bool {
+        self.held.contains_key(name) && self.leaves.get(name).is_some_and(|at| at.len() == 2)
+    }
+
+    /// `const p = check(2); await p.catch(noop);`, `await run().catch(noop)`:
+    /// what the variable holds is dropped as well, when nothing else uses it.
+    fn resolve_held(&mut self, source: &str) {
+        for g in self.guarded.iter_mut().filter(|g| g.does.is_some()) {
+            let code = source.get(g.code.0..g.code.1).unwrap_or("");
+            let name = code.split('(').next().unwrap_or(code);
+            if let Some(Some(value)) = self.held.get(name)
+                && self.leaves.get(name).is_some_and(|at| at.len() == 2)
+            {
+                g.held = Some(*value);
+            }
+        }
+    }
+}
+
 /// Notes that a failure in `code` ends up in `handler`.
 fn guard<'t>(code: Span, handler: Node<'t>, r: &Reader<'t, '_>, f: &mut Found<'t>) {
     let error = r.caught(handler);
@@ -2670,6 +3044,11 @@ fn guard<'t>(code: Span, handler: Node<'t>, r: &Reader<'t, '_>, f: &mut Found<'t
         error: error.map(|e| node_text(e, r.source)),
         any: r.settles_for_any(handler),
         types: r.handler_types(handler),
+        does: None,
+        by: span(handler),
+        keeps: None,
+        held: None,
+        ends: None,
     });
 }
 

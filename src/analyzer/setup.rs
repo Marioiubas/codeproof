@@ -35,9 +35,14 @@ pub struct FileSetup {
     /// pytest runs the project's tests, with nothing that awaits an
     /// `async def` test which does not ask for it.
     pub unawaited: bool,
+    /// A `conftest.py` may do something before each Python test.
+    pub prepared: bool,
     /// Maven runs the tests: Surefire leaves out the classes in classes,
     /// but for those JUnit finds in them itself.
     pub maven: bool,
+    /// Maven, Gradle or `java -ea` runs the tests, which switch Java's
+    /// `assert` on, and nothing that was read says otherwise.
+    pub asserts_on: bool,
     /// Bun may run the tests.
     pub bun: bool,
 }
@@ -62,10 +67,15 @@ struct Directory {
     pytest: bool,
     /// It does so in a way that is not understood.
     pytest_unread: bool,
+    /// See [`FileSetup::prepared`].
+    prepared: bool,
     maven: bool,
     /// Its `pom.xml`, or one that this inherits from, says which classes are
     /// run, or was not read.
     maven_unread: bool,
+    /// A build file says something of the keyword `assert`, or has parts that
+    /// were not read.
+    asserts_unsure: bool,
     gradle: bool,
 }
 
@@ -240,6 +250,7 @@ impl Setup {
                 Runs::Caller => any(|d| d.pytest) && !any(|d| d.pytest_unread),
                 Runs::Unknown => false,
             };
+            out.prepared = any(|d| d.prepared);
             let name = base(&file.rel_path);
             // A function of the program's own may be called `test_connection`.
             let tests = collected_by_name(name) || looks_like_tests(&file.rel_path);
@@ -262,6 +273,9 @@ impl Setup {
             let named = ["-Dtest", "-Dsurefire", "-Dit.test", " -f", "--file"]
                 .iter()
                 .any(|o| self.command.contains(o));
+            out.asserts_on = runs_with_asserts(&self.command)
+                && !names_asserts(&self.command)
+                && !any(|d| d.asserts_unsure);
             out.maven = maven && !named && any(|d| d.maven) && !any(|d| d.maven_unread);
         }
         out
@@ -329,9 +343,98 @@ fn javascript(dir: &Path, command: Option<&str>, d: &mut Directory) {
     (d.jest, d.not_jest) = jest::configured(dir, &json, command);
 }
 
+/// Whether a build file or command says something of the keyword `assert`
+/// that is not a plain `true`: `<enableAssertions>${ea}<`, `-da`.
+fn names_asserts(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let is_word = |c: char| c.is_alphanumeric() || c == '-';
+    let is_true = |v: &str| {
+        let v = v.trim_start().trim_start_matches(".set");
+        let v = v.trim_start_matches(|c: char| c.is_whitespace() || "=(>\"'".contains(c));
+        let after = v.strip_prefix("true").and_then(|v| v.split('\n').next());
+        after.is_some_and(|v| {
+            v.trim().is_empty() || v.trim().starts_with(['<', ')', '}', ';', '"', '\''])
+        })
+    };
+    lower.contains("disableassertions")
+        || lower.split(|c| !is_word(c)).any(|w| w == "-da")
+        || !(lower
+            .replace("</enableassertions", "<")
+            .split("enableassertions"))
+        .skip(1)
+        .all(is_true)
+}
+
+/// Whether `command` runs tests with the keyword `assert` switched on: each
+/// part of it has to be understood.
+fn runs_with_asserts(command: &str) -> bool {
+    const OPTIONS: &[&str] = &[
+        "-q",
+        "--quiet",
+        "-B",
+        "--batch-mode",
+        "-ntp",
+        "--no-transfer-progress",
+        "-o",
+        "--offline",
+        "-U",
+        "-e",
+        "-pl",
+        "-am",
+        "--no-daemon",
+        "--info",
+        "--stacktrace",
+        "--tests",
+        "--continue",
+        "--rerun-tasks",
+    ];
+    let mut runs = false;
+    for part in command.split("&&") {
+        let mut words = part.split_whitespace();
+        let known = match words.next().unwrap_or("") {
+            "cd" => true,
+            "mvn" | "./mvnw" | "mvnw" | "gradle" | "./gradlew" | "gradlew" => {
+                runs = true;
+                words.all(|w| !w.starts_with('-') || w.starts_with("-D") || OPTIONS.contains(&w))
+            }
+            // What comes after the class is the program's.
+            "java" => {
+                runs = true;
+                words
+                    .next()
+                    .is_some_and(|w| matches!(w, "-ea" | "-enableassertions"))
+            }
+            _ => false,
+        };
+        if !known || part.contains(['|', ';', '`', '$', '\n']) {
+            return false;
+        }
+    }
+    runs
+}
+
 fn jvm(dir: &Path, d: &mut Directory) {
+    let mut builds = vec![
+        dir.join("pom.xml"),
+        dir.join("gradle.properties"),
+        dir.join(".mvn/maven.config"),
+        dir.join(".mvn/jvm.config"),
+    ];
+    builds.extend(earlier::list(dir).filter(|p| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        name.ends_with(".gradle") || name.ends_with(".gradle.kts")
+    }));
+    d.asserts_unsure = earlier::is_dir(&dir.join("buildSrc"))
+        || builds.iter().filter(|p| earlier::is_file(p)).any(|p| {
+            let elsewhere = ["apply from", "apply(from", "includeBuild", "buildFile"];
+            read(p).is_none_or(|t| names_asserts(&t) || elsewhere.iter().any(|w| t.contains(w)))
+        });
     d.maven = earlier::is_file(&dir.join("pom.xml"));
-    d.maven_unread = d.maven && maven_unread(dir);
+    if d.maven {
+        let poms = poms(dir);
+        d.maven_unread = maven_unread(dir, &poms);
+        d.asserts_unsure |= poms.0.iter().any(|t| names_asserts(t));
+    }
     d.gradle = [
         "build.gradle",
         "build.gradle.kts",
@@ -357,55 +460,57 @@ fn without_xml_comments(text: &str) -> String {
 /// Whether the `pom.xml` of a directory, or one it inherits from, says which
 /// classes Surefire runs, or was not read. What Surefire leaves out when
 /// nothing is said, it runs when either list is given.
-fn maven_unread(dir: &Path) -> bool {
+fn maven_unread(dir: &Path, poms: &(Vec<String>, bool)) -> bool {
+    const SAYS: &[&str] = &[
+        "<include",
+        "<exclude",
+        "<test>",
+        "surefire.",
+        "suiteXmlFile",
+    ];
     let options = read(&dir.join(".mvn/maven.config")).unwrap_or_default();
-    if options.contains("test") || options.contains("surefire") {
-        return true;
-    }
-    let mut at = dir.join("pom.xml");
-    for _ in 0..8 {
-        let Some(text) = read(&at) else { return true };
+    let says = |t: &String| SAYS.iter().any(|w| t.contains(w));
+    options.contains("test") || options.contains("surefire") || poms.1 || poms.0.iter().any(says)
+}
+
+/// The `pom.xml` of a directory and those it inherits from, without their
+/// comments, and whether one of them was not read.
+fn poms(dir: &Path) -> (Vec<String>, bool) {
+    let (mut all, mut at) = (Vec::new(), dir.join("pom.xml"));
+    while all.len() < 8 {
+        let Some(text) = read(&at) else {
+            return (all, true);
+        };
         let text = without_xml_comments(&text);
-        const SAYS: &[&str] = &[
-            "<include",
-            "<exclude",
-            "<test>",
-            "surefire.",
-            "suiteXmlFile",
-        ];
-        if SAYS.iter().any(|w| text.contains(w)) {
-            return true;
-        }
+        all.push(text.clone());
         let Some((_, parent)) = text.split_once("<parent>") else {
-            return false;
+            return (all, false);
         };
         let parent = parent.split("</parent>").next().unwrap_or(parent);
         let tag = |name: &str| {
             let (_, v) = parent.split_once(&format!("<{name}>"))?;
             Some(v.split('<').next().unwrap_or(v).trim())
         };
-        if parent.contains("<relativePath/>") || parent.contains("<relativePath />") {
-            return true;
+        let path = tag("relativePath").unwrap_or("../pom.xml");
+        if path.is_empty()
+            || ["<relativePath/>", "<relativePath />"]
+                .iter()
+                .any(|w| parent.contains(w))
+        {
+            break;
         }
-        let next = at.parent().unwrap_or(dir).join(match tag("relativePath") {
-            Some("") => return true,
-            Some(p) => p,
-            None => "../pom.xml",
-        });
-        let next = if earlier::is_dir(&next) {
-            next.join("pom.xml")
-        } else {
-            next
-        };
+        let mut next = at.parent().unwrap_or(dir).join(path);
+        if earlier::is_dir(&next) {
+            next = next.join("pom.xml");
+        }
         // One from a repository, whatever is in the directory above.
         let own = tag("artifactId").map(|a| format!("<artifactId>{a}</artifactId>"));
-        let found = read(&next).is_some_and(|t| own.is_some_and(|a| t.contains(&a)));
-        if !found {
-            return true;
+        if !read(&next).is_some_and(|t| own.is_some_and(|a| t.contains(&a))) {
+            break;
         }
         at = next;
     }
-    true
+    (all, true)
 }
 
 /// What a command has to do with pytest.
@@ -592,6 +697,11 @@ fn python(dir: &Path, d: &mut Directory) {
             .filter(|w| w.ends_with(".py") || w.starts_with('@'))
             .map(str::to_string)
             .collect()
+    };
+    let conftest = dir.join("conftest.py");
+    d.prepared = match read(&conftest) {
+        Some(text) => text.contains("autouse") || text.contains("pytest_"),
+        None => earlier::is_file(&conftest),
     };
     for path in OWN.iter().map(|f| dir.join(f)) {
         let Some(text) = read(&path) else {
@@ -819,6 +929,8 @@ thread_local! {
             rxjs_ends: false,
             uncollected: false,
             unawaited: false,
+            prepared: false,
+            asserts_on: false,
             maven: false,
             bun: false,
         })
@@ -853,7 +965,7 @@ pub(super) fn loses_uncaught(source: &str) -> bool {
 }
 
 /// The set-up of the file read now.
-pub(super) fn current() -> FileSetup {
+pub(crate) fn current() -> FileSetup {
     CURRENT.get()
 }
 
