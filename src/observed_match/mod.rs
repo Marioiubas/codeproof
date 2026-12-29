@@ -544,6 +544,130 @@ pub(crate) fn calls_that_passed(
     calls.iter().map(one).collect()
 }
 
+/// A suite that is not read as one (`describeIf(ci)("on postgres", …)`): its
+/// file, its title and the rows of the tests in it.
+pub(crate) type LooseSuite<'a> = (
+    &'a str,
+    &'a crate::analyzer::TitledCall,
+    std::ops::RangeInclusive<usize>,
+);
+
+/// For each of these suites, whether a result shows that a test in it passed:
+/// one that is called like such a test, in a suite of that title as the result
+/// says. It shows nothing where another suite is called so too, in the file of
+/// the result or, where it names none, in any.
+pub(crate) fn suites_that_passed(
+    root: &Path,
+    command: Option<&str>,
+    obs: &ObservedTests,
+    suites: &[LooseSuite<'_>],
+    tests: &[TestCase],
+) -> Vec<bool> {
+    let mut passed = vec![false; suites.len()];
+    if suites.is_empty() {
+        return passed;
+    }
+    let plain = |s: &str| {
+        squeeze(s)
+            .replace(" > ", " ")
+            .replace(" \u{203a} ", " ")
+            .replace(BETWEEN, " ")
+    };
+    let mut by_file: HashMap<&str, BTreeMap<usize, Vec<&TestCase>>> = HashMap::new();
+    // How many suites have a title: in a file, and in any.
+    let mut called: HashMap<(&str, String), usize> = HashMap::new();
+    let mut real: HashSet<(&str, &str)> = HashSet::new();
+    for t in tests {
+        let of = by_file.entry(&t.file).or_default();
+        of.entry(t.line).or_default().push(t);
+        real.extend(t.scope.iter().map(|s| (t.file.as_str(), s.as_str())));
+    }
+    let titles = suites.iter().map(|(file, call, _)| (*file, &*call.title));
+    for (file, title) in titles.chain(real) {
+        for file in [file, ""] {
+            *called.entry((file, plain(title))).or_default() += 1;
+        }
+    }
+    // By the title of a test in them, and theirs.
+    let mut wanted: HashMap<String, HashMap<String, Vec<usize>>> = HashMap::new();
+    for (i, (file, call, rows)) in suites.iter().enumerate() {
+        let inside = by_file.get(file).into_iter();
+        for t in inside
+            .flat_map(|of| of.range(rows.clone()))
+            .flat_map(|(_, of)| of)
+        {
+            let of = wanted.entry(plain(&t.name)).or_default();
+            of.entry(plain(&call.title)).or_default().push(i);
+        }
+    }
+    let lengths = wanted.keys().map(String::len).collect();
+    let known: HashSet<&str> = called.keys().map(|(_, title)| title.as_str()).collect();
+    let widths: BTreeSet<usize> = known.iter().map(|t| t.len()).collect();
+    // TAP gives each suite by itself.
+    let exact = obs.formats == ["tap"];
+    let files = suites.iter().map(|(f, ..)| *f);
+    let files = files.chain(tests.iter().map(|t| t.file.as_str()));
+    let outside = outside::Outside::new(Some(root), command, obs, files);
+    for r in &all_results(obs) {
+        if r.outcome != Outcome::Passed || r.both {
+            continue;
+        }
+        let whose = outside.whose(r.file, (r.within, r.suites), false);
+        if let Some(outside::Whose::Others | outside::Whose::Nameless) = whose {
+            continue;
+        }
+        let name = plain(r.name);
+        let own = outside.own_or_like(JsResult::new(r).file);
+        let own = own.filter(|f| by_file.contains_key(&**f));
+        let around: Vec<String> = r.within.iter().chain(r.suites).map(|s| plain(s)).collect();
+        for title in keys(&name, &lengths).iter() {
+            let (Some(of), Some(before)) =
+                (wanted.get(title), name.rsplit_once(title).map(|(b, _)| b))
+            else {
+                continue;
+            };
+            for text in around.iter().map(String::as_str).chain([before]) {
+                let titles = match exact {
+                    true => vec![text],
+                    false => titles_in(text, &widths, |p| known.contains(p)),
+                };
+                for part in titles {
+                    for i in of.get(part).into_iter().flatten() {
+                        let file = own.as_deref().unwrap_or("");
+                        let is_one = called.get(&(file, part.to_string())) == Some(&1);
+                        passed[*i] |= is_one && (file.is_empty() || file == suites[*i].0);
+                    }
+                }
+            }
+        }
+    }
+    passed
+}
+
+/// The titles in a text that begin and end with its words, of those that `is`
+/// knows, which have these lengths. Not `redis` where it is of `redis pool`.
+fn titles_in<'t>(
+    text: &'t str,
+    widths: &BTreeSet<usize>,
+    is: impl Fn(&str) -> bool,
+) -> Vec<&'t str> {
+    let blanks = text.match_indices(' ').map(|(i, _)| i + 1);
+    let mut out: Vec<&str> = Vec::new();
+    let mut to = 0;
+    for from in std::iter::once(0).chain(blanks) {
+        // The longest first.
+        let parts = widths.iter().rev();
+        let parts = parts.filter_map(|w| text[from..].get(..*w));
+        let ends = |p: &&str| matches!(text.as_bytes().get(from + p.len()), None | Some(b' '));
+        let longest = { parts.filter(ends) }.find(|p| !p.is_empty() && is(p));
+        if let Some(p) = longest.filter(|p| from + p.len() > to) {
+            to = from + p.len();
+            out.push(p);
+        }
+    }
+    out
+}
+
 /// Whether the results name tests in the language of `file`.
 pub(crate) fn names_tests(obs: &ObservedTests, file: &str) -> bool {
     can_print(&obs.formats, Language::from_path(Path::new(file))) && !all_results(obs).is_empty()

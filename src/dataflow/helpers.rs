@@ -3791,18 +3791,23 @@ pub fn python_steady(classes: &[PyClass]) -> BTreeSet<String> {
 }
 
 /// The names among `classes` of those that are the project's own all the way:
-/// what they extend is too, as far as it has a name, or is one of Python's that
-/// add nothing. `class FakeShop(Mock)` is not.
+/// nothing that they extend is a mock. `class FakeShop(Mock)` is none of them,
+/// `class Shop(Generic[T])` and `class Shop(BaseModel)` are.
 pub fn python_written(classes: &[PyClass]) -> BTreeSet<String> {
-    const EMPTY: &[&str] = &["object", "ABC", "ABCMeta", "metaclass", "Exception"];
+    let is_mock = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        ["mock", "fake", "stub", "dummy"]
+            .iter()
+            .any(|w| name.contains(w))
+    };
     let mut left: BTreeSet<&str> = classes.iter().map(|c| c.name.as_str()).collect();
     let mut extends: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut asked = Vec::new();
     for c in classes {
-        for b in c.bases.iter().chain(&c.mentions).filter(|b| !b.is_empty()) {
+        for b in c.bases.iter().chain(&c.mentions) {
             if left.contains(b.as_str()) {
                 extends.entry(b).or_default().push(&c.name);
-            } else if !EMPTY.contains(&b.as_str()) {
+            } else if is_mock(b) || c.from.iter().any(|(of, m)| of == b && is_mock(m)) {
                 asked.push(c.name.as_str());
             }
         }

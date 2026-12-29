@@ -7,8 +7,10 @@
 //! such a repository; no test needs one of them.
 
 use codeproof::observed::{Observation, parse_observed_tests_in};
+#[cfg(unix)]
 use serde_json::{Value, json};
 use std::path::Path;
+#[cfg(unix)]
 use std::process::Command;
 
 const OWN: &str =
@@ -23,6 +25,7 @@ fn write(dir: &Path, rel: &str, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
+#[cfg(unix)]
 fn git(dir: &Path, args: &[&str]) {
     let o = Command::new("git")
         .args(["-c", "core.autocrlf=false"])
@@ -1309,7 +1312,8 @@ fn a_directory_that_is_changed_out_of_sight_has_a_remark() {
     let make = "D ?= .\nexport X ?= .\nG = .\nG ?= ../b\nifdef HOME\nE = ../b\nS = .\nelse\nE = .\nS = .\nendif\n\
         d-q:\n\tcd $(D) && pytest -q -rA\nx-q:\n\tcd $(X) && pytest -q -rA tests $$X\ng-q:\n\tcd $(G) && pytest -q -rA\n\
         e-q:\n\tcd $(E) && pytest -q -rA\ns-q:\n\tcd $(S) && pytest -q -rA\n\
-        a-q:\n\tpytest -q -rA tests $(E)\n";
+        a-q:\n\tpytest -q -rA tests $(E)\n\
+        ifdef GO\nH := .\nelse\nH := ../b\nendif\nh-q:\n\tcd $(H) && pytest -q -rA --junitxml=$(CURDIR)/j.xml\n";
     let env = "# cd is not run\nexport CI=1\nDIR=\"$(cd . && pwd)\"\nif [ -n \"$X\" ]; then export Y=1; fi\n";
     let files = &[
         ("a/tests/test_app.py", OWN),
@@ -1323,6 +1327,7 @@ fn a_directory_that_is_changed_out_of_sight_has_a_remark() {
         ("a/next.sh", ". ./go.sh\n"),
         ("a/dir.sh", "export D=../b\n"),
         ("a/env.sh", env),
+        ("a/far.sh", "log() {\n  echo \"$1\"\n}\nexport CI=1\n"),
         (
             "a/.venv/bin/activate",
             "deactivate () {\n    cd /\n}\nexport V=1\n",
@@ -1332,17 +1337,25 @@ fn a_directory_that_is_changed_out_of_sight_has_a_remark() {
     check_remarks(
         files,
         &[
-            (". ./go.sh; pytest -q -rA", "beside"),
-            (". ./if.sh; pytest -q -rA", "beside"),
-            (". ./activate.sh; pytest -q -rA", "beside"),
-            (". ./fn.sh; there; pytest -q -rA", "beside"),
-            (". ./next.sh; pytest -q -rA", "beside"),
+            (". ./go.sh; pytest -q -rA", "none"),
+            (". ./if.sh; pytest -q -rA", "none"),
+            (". ./activate.sh; pytest -q -rA", "none"),
+            (". ./fn.sh; there; pytest -q -rA", "none"),
+            (". ./next.sh; pytest -q -rA", "none"),
             ("[ -f no.sh ] && . ./no.sh; pytest -q -rA", "beside"),
-            ("eval \"cd ../b\" && pytest -q -rA", "beside"),
-            ("C='cd ../b'; eval \"$C\"; pytest -q -rA", "beside"),
-            ("make e-q", "beside"),
-            ("D=../b; cd $D; pytest -q -rA", "beside"),
-            ("D=.; [ -n \"$N\" ] || D=../b; export D; make d-q", "beside"),
+            ("eval \"cd ../b\" && pytest -q -rA", "none"),
+            ("C='cd ../b'; eval \"$C\"; pytest -q -rA", "none"),
+            // It ran here, as far as anybody can tell.
+            (
+                ". ./far.sh && pytest -q -rA --junitxml=$PWD/j.xml",
+                "beside",
+            ),
+            (". ./far.sh && pytest -q -rA $OPTS", "beside"),
+            // One of the values leads away.
+            ("make e-q", "none"),
+            ("make h-q", "none"),
+            ("D=../b; cd $D; pytest -q -rA", "none"),
+            ("D=.; [ -n \"$N\" ] || D=../b; export D; make d-q", "none"),
             // Here the text tells the place.
             ("cd ../b; pytest -q -rA", "none"),
             ("D=../b make d-q", "none"),

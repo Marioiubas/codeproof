@@ -1013,6 +1013,136 @@ fn cases(of: &[(&str, &str)]) -> String {
     format!("<testsuites><testsuite name=\"tests\">{all}</testsuite></testsuites>")
 }
 
+// Two suites of a wrapper have a test of one title each, as when one set of
+// tests is run on two stores. The result says which suite it is in, and a suite
+// that ran was refused all the same; one that did not run is.
+// @req(CP-79)
+#[test]
+fn a_suite_of_a_wrapper_counts_by_the_results_in_it() {
+    let (traced, tested) = (EvidenceLevel::Traced, EvidenceLevel::Tested);
+    let suite = |name: &str, more: &str| {
+        format!(
+            "// @req(R1)\ndescribeIf(process.env.DB)('{name}', () => {{\n  it('refunds all', () => {{ assert.equal(refund(1, 1), 0); }});{more}\n}});\n"
+        )
+    };
+    let both = format!("{}{}{}", js!(""), suite("postgres", ""), suite("redis", ""));
+    let inner = "\n  describe('fast', () => {\n    it('refunds all', () => { assert.equal(refund(2, 2), 0); });\n  });";
+    let deep = format!(
+        "{}{}{}",
+        js!(""),
+        suite("postgres", inner),
+        suite("redis", inner)
+    );
+    let tap = |suites: &[&str]| {
+        let mut out =
+            "TAP version 13\n# Subtest: gives the rest\nok 1 - gives the rest\n".to_string();
+        for (i, s) in suites.iter().enumerate() {
+            let n = i + 2;
+            out += &format!(
+                "# Subtest: {s}\n    # Subtest: refunds all\n    ok 1 - refunds all\n    1..1\nok {n} - {s}\n"
+            );
+        }
+        format!(
+            "{out}1..{0}\n# tests {0}\n# pass {0}\n# fail 0\n",
+            suites.len() + 1
+        )
+    };
+    // jest-junit, Vitest and mocha-junit.
+    let forms: [fn(&str) -> String; 3] = [
+        |s| format!("classname=\"{s} refunds all\" name=\"{s} refunds all\""),
+        |s| format!("classname=\"pay.test.js\" name=\"{s} &gt; refunds all\""),
+        |s| format!("classname=\"refunds all\" name=\"{s} refunds all\""),
+    ];
+    let xml = |form: fn(&str) -> String, suites: &[&str]| {
+        let of: String = suites
+            .iter()
+            .map(|s| format!("<testcase {}/>", form(s)))
+            .collect();
+        format!(
+            "<testsuites><testsuite name=\"s\"><testcase classname=\"gives the rest\" name=\"gives the rest\"/>{of}</testsuite></testsuites>"
+        )
+    };
+    let mut told_of = |text: &str, suites: &[&str], level: EvidenceLevel| {
+        let mut outputs = vec![tap(suites)];
+        outputs.extend(forms.map(|f| xml(f, suites)));
+        for output in outputs {
+            let (is, _, why) = told(&[("pay.test.js", text)], &output);
+            assert_eq!(is, level, "{suites:?}\n{output}\n{why}");
+        }
+    };
+    told_of(&both, &["postgres", "redis"], tested);
+    told_of(&deep, &["postgres", "redis"], tested);
+    // Nobody saw the other one run, or it was one with a longer name.
+    told_of(&both, &["postgres"], traced);
+    let pool = "describe('redis pool', () => {\n  it('refunds all', () => { assert.equal(refund(3, 3), 0); });\n});\n";
+    told_of(
+        &format!("{both}{pool}"),
+        &["postgres", "redis pool"],
+        traced,
+    );
+    told_of(&both, &["postgres", "hiredis"], traced);
+    // Two suites are called so, and one of them ran.
+    let twice = format!("{both}{}", suite("redis", ""));
+    told_of(&twice, &["postgres", "redis"], traced);
+}
+
+// What a file takes from elsewhere can declare a test, whatever it is called:
+// a call that declared none had the pass of its namesake.
+// @req(CP-79)
+#[test]
+fn a_method_of_a_foreign_object_can_be_a_test() {
+    let (traced, tested) = (EvidenceLevel::Traced, EvidenceLevel::Tested);
+    let made = "{ assert.equal(refund(3, 1), 2); }";
+    for (before, call, level) in [
+        (
+            "const { Harness } = require('./kit');\nconst memory = new Harness();\n",
+            "memory.check",
+            traced,
+        ),
+        (
+            "const { harness } = require('./kit');\nconst memory = harness();\n",
+            "memory.check",
+            traced,
+        ),
+        ("const { step } = require('./kit');\n", "step", traced),
+        ("import {\n  group,\n} from './kit';\n", "group", traced),
+        (
+            "const { Harness } = require('./kit');\nclass Mine extends Harness {}\nconst memory = new Mine();\n",
+            "memory.check",
+            traced,
+        ),
+        (
+            "class Mine {\n  check(n, fn) {\n    it(n, fn);\n  }\n}\nconst memory = new Mine();\n",
+            "memory.check",
+            traced,
+        ),
+        // These declare none.
+        (
+            "class Log {\n  group(n, fn) {\n    fn();\n  }\n}\nconst log = new Log();\n",
+            "log.note",
+            tested,
+        ),
+        (
+            "const log = {\n  note: (n, fn) => fn(),\n};\n",
+            "log.note",
+            tested,
+        ),
+        (
+            "const { step } = require('allure-js-commons');\n",
+            "step",
+            tested,
+        ),
+        ("const seen = new Map();\n", "seen.set", tested),
+    ] {
+        let text = format!(
+            "{}const {{ later }} = require('./it-if');\n{before}// @req(R1)\nlater('limits', () => {{ assert.throws(() => refund(10, 11)); }});\n{call}('limits', () => {made});\n",
+            js!("")
+        );
+        let (is, _, why) = told(&[("pay.test.js", &text)], LIMITS_OK);
+        assert_eq!(is, level, "{before}{call}\n{why}");
+    }
+}
+
 // A call that declared nothing had the pass of a test that is only called
 // like it: one of another file or language, or of a loop.
 // @req(CP-79)

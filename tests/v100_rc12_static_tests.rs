@@ -2436,7 +2436,7 @@ fn a_handed_on_fixture_counts_by_what_it_gives() {
             ("tests/tools.py", "from unittest.mock import Mock as Till\n"),
             (
                 "tests/fakes.py",
-                "from abc import ABC\nfrom unittest.mock import Mock\nfrom shop.core import Shop\n\n\nclass FakeShop(Mock):\n    pass\n\n\nclass FarShop(FakeShop):\n    pass\n\n\nclass OpenShop(Shop, ABC):\n    pass\n",
+                "from abc import ABC\nfrom unittest.mock import Mock\nfrom shop.core import Shop\n\n\nclass FakeShop(Mock):\n    pass\n\n\nclass FarShop(FakeShop):\n    pass\n\n\nclass OpenShop(Shop, ABC):\n    pass\n\n\nclass StubShop(StubBase):\n    pass\n\n\nclass TypedShop(Generic[T]):\n    pass\n\n\nclass DictShop(dict):\n    pass\n\n\nclass ErrorShop(ValueError):\n    pass\n\n\nclass ModelShop(pydantic.BaseModel, frozen=True):\n    pass\n\n\nclass LikeShop(Protocol):\n    pass\n\n\nclass RealShop(LikeShop, threading.Thread):\n    pass\n",
             ),
             (
                 "tests/a_star_below_a_fixture/conftest.py",
@@ -2628,6 +2628,36 @@ fn a_handed_on_fixture_counts_by_what_it_gives() {
                 "a_class_that_extends_the_code",
                 Quiet,
                 "from tests.fakes import OpenShop\n\n\nclass TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return OpenShop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_class_that_extends_a_stub",
+                EMPTY,
+                "from tests.fakes import StubShop\n\n\nclass TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return StubShop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_class_with_a_type",
+                Quiet,
+                "from tests.fakes import TypedShop\n\n\nclass TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return TypedShop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_class_with_a_dict",
+                Quiet,
+                "from tests.fakes import DictShop\n\n\nclass TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return DictShop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_class_with_an_error",
+                Quiet,
+                "from tests.fakes import ErrorShop\n\n\nclass TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return ErrorShop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_class_with_a_model",
+                Quiet,
+                "from tests.fakes import ModelShop\n\n\nclass TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return ModelShop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_class_with_a_protocol",
+                Quiet,
+                "from tests.fakes import RealShop\n\n\nclass TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return RealShop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
             ),
             (
                 "a_star_import",

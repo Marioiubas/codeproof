@@ -110,6 +110,12 @@ struct Walk {
     args: Option<String>,
     /// The commands of this pipe name a place outside (`find .. | xargs`).
     fed: bool,
+    /// Why the place is not known, where it is not: a `cd` to a variable that
+    /// can be a place outside, going by what sets it, or a text that was read
+    /// and may go to one that it names.
+    astray: bool,
+    /// Or a file or a text that the shell read, which may have left it there.
+    unread: bool,
 }
 
 type Dir = Option<PathBuf>;
@@ -135,6 +141,10 @@ impl Walk {
         match commands(text, is_bash) {
             Ok((list, lost)) => {
                 let (args, from) = (self.args.clone(), self.starts.len());
+                let why = (self.astray, self.unread);
+                if here.is_some() {
+                    (self.astray, self.unread) = (false, false);
+                }
                 if lost.as_ref().is_some_and(|l| !l.is_plain) {
                     self.args = None;
                 }
@@ -147,6 +157,7 @@ impl Walk {
                     open.for_each(|s| s.strays = true);
                 }
                 self.args = args;
+                (self.astray, self.unread) = why;
                 if lost.is_some() {
                     self.unknown();
                 }
@@ -172,7 +183,15 @@ impl Walk {
             return true;
         };
         // A function can do anything under any name.
-        self.any_moves(&list, dir, depth) || text.contains("()")
+        let moves = self.any_moves(&list, dir, depth) || text.contains("()");
+        self.astray |= moves && self.names_outside(text);
+        moves
+    }
+
+    /// Whether a word of a text is a place outside.
+    fn names_outside(&self, text: &str) -> bool {
+        let mut words = text.split(|c: char| c.is_whitespace() || "()'\";=".contains(c));
+        words.any(|w| w.starts_with("..") && self.strays(&self.root, w))
     }
 
     fn any_moves(&mut self, list: &[Chain], dir: &Dir, depth: usize) -> bool {
@@ -327,7 +346,13 @@ impl Walk {
             Some("cd" | "pushd") => {
                 let to = own.iter().skip(1);
                 let to = to.clone().find(|w| !matches!(&*w.text, "--" | "-P" | "-L"));
-                *here = to.and_then(|to| go(here.as_ref()?, to));
+                let there = to.zip(here.as_ref()).and_then(|(to, h)| go(h, to));
+                if let (None, Some(to), Some(h)) = (&there, to, here.as_ref()) {
+                    let is_out = |w: &Word| go(h, w).is_some_and(|d| !d.starts_with(&self.root));
+                    self.astray = self.put_in(to).iter().any(is_out);
+                    self.unread = false;
+                }
+                *here = there;
                 return;
             }
             Some("popd") => {
@@ -379,15 +404,19 @@ impl Walk {
         let name = name_of(&first.text);
         if matches!(name, "." | "source") {
             if bare.get(1).is_some_and(|f| self.sourced(f, &at, depth)) {
-                *here = None;
+                self.unread |= here.take().is_some();
             }
             return;
         }
         if name == "eval" {
             let is_open = |w: &Word| w.expands && w.runs.is_empty();
             let text = self.joined(bare[1..].iter());
+            // `eval "$C"`, whatever `C` is by then.
+            let vars = self.vars.iter().filter(|(name, _)| text.contains(*name));
+            let is_out = { vars }.any(|(_, value)| self.names_outside(value));
             if self.moves(&text, &at, depth) || bare[1..].iter().any(is_open) {
-                *here = None;
+                self.astray |= is_out;
+                self.unread |= here.take().is_some();
             }
             return;
         }
@@ -438,7 +467,8 @@ impl Walk {
             let words: Vec<Word> = bare[..1].iter().cloned().chain(of).collect();
             let dir = at.as_ref().unwrap_or(&self.root);
             let strays = !dir.starts_with(&self.root)
-                || at.is_none() && bare.iter().any(|w| w.expands)
+                || at.is_none() && self.astray
+                || at.is_none() && !self.unread && bare.iter().any(|w| w.expands)
                 || words[1..].iter().any(|w| self.strays(dir, &w.text));
             let start = at.clone().and_then(|dir| match by {
                 By::Pytest => super::rootdir::start(&dir, &words[1..], var("PYTEST_ADDOPTS")),

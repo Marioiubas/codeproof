@@ -777,13 +777,28 @@ fn without_seen(
             ran.entry(&t.file).or_default().insert(t.line);
         }
     }
-    for (file, t) in loose.iter_mut() {
+    // Those of which no test is seen to have passed: its title may be one of
+    // several, as the suite is none that is known.
+    let mut left = Vec::new();
+    for (i, (file, t)) in loose.iter().enumerate() {
         if let Over::Suite(call, from, to) = &t.over
             && crate::observed_match::names_tests(observed, file)
             && !(ran.get(file.as_str())).is_some_and(|of| of.range(from..=to).next().is_some())
         {
-            t.over = Over::Call(call.clone());
+            left.push((i, file.as_str(), call, *from..=*to));
         }
+    }
+    let of: Vec<_> = left
+        .iter()
+        .map(|(_, f, c, rows)| (*f, *c, rows.clone()))
+        .collect();
+    let passed = crate::observed_match::suites_that_passed(root, command, observed, &of, tests);
+    let gone: Vec<_> = (left.iter().zip(passed))
+        .filter(|(_, passed)| !passed)
+        .map(|((i, _, call, _), _)| (*i, (*call).clone()))
+        .collect();
+    for (i, call) in gone {
+        loose[i].1.over = Over::Call(call);
     }
 }
 

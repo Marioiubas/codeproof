@@ -328,9 +328,11 @@ pub(crate) fn run_command_leaving_out(
     let wait_res = wait_res?;
 
     #[cfg(unix)]
-    let signal = wait_res.and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s));
+    let signal = wait_res
+        .and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s))
+        .unwrap_or(0);
     #[cfg(not(unix))]
-    let signal: Option<i32> = None;
+    let signal = 0;
     let (mut timed_out, exit_code) = match wait_res {
         Some(status) => (false, status.code().unwrap_or(1)),
         None => {
@@ -435,7 +437,7 @@ pub(crate) fn run_command_leaving_out(
             // A shell adds 128 to that of what it started. SIGKILL and SIGTERM
             // come from outside. On Windows a crash has a negative code.
             by_signal: exit_code < 0
-                || [signal.unwrap_or(0), exit_code.wrapping_sub(128)]
+                || [signal, exit_code.wrapping_sub(128)]
                     .iter()
                     .any(|s| (4..=11).contains(s) && *s != 9),
             timed_out,

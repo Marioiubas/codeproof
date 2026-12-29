@@ -943,24 +943,89 @@ fn suites_of<'c>(
 
 /// Whether what is called can declare a test: not a suite, a step or a route,
 /// and no method of an object of the file's own (`log.group`), as `own` says.
-fn can_declare(name: &str, last: &str, own: impl Fn(&str) -> bool) -> bool {
+/// A `step` or `group` of another file (`taken`) can be a wrapper.
+fn can_declare(
+    name: &str,
+    last: &str,
+    own: impl Fn(&str) -> bool,
+    taken: impl Fn(&str) -> bool,
+) -> bool {
     let suite = ["describe", "suite"].iter().any(|s| last.starts_with(s));
-    let other = [
-        "context", "step", "group", "get", "post", "put", "patch", "delete", "head", "options",
-        "all", "use", "route",
-    ];
+    let other = match last {
+        "step" | "group" | "context" => !taken(name),
+        "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "all" | "use"
+        | "route" => true,
+        _ => false,
+    };
     let object = name.split_once('.').map(|(object, _)| object);
-    !suite && !other.contains(&last) && (is_test_call(name) || !object.is_some_and(own))
+    !suite && !other && (is_test_call(name) || !object.is_some_and(own))
+}
+
+/// The `step`, `group` and `context` that a script takes from another file or
+/// a package, unless that is a test framework, whose own they are.
+fn taken_steps<'s>(root: Node<'_>, source: &'s str) -> BTreeSet<&'s str> {
+    const KNOWN: &[&str] = &[
+        "@playwright/test",
+        "playwright/test",
+        "allure-js-commons",
+        "k6",
+        "mocha",
+        "node:test",
+        "vitest",
+    ];
+    let mut out = BTreeSet::new();
+    let mut w = root.walk();
+    for n in root.named_children(&mut w) {
+        let text = node_text(n, source);
+        let is_import = n.kind() == "import_statement";
+        let is_require = n.kind().ends_with("_declaration") && text.contains("require(");
+        if !(is_import || is_require)
+            || KNOWN
+                .iter()
+                .any(|k| text.contains(&format!("{k}'")) || text.contains(&format!("{k}\"")))
+        {
+            continue;
+        }
+        let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+        out.extend(words.filter(|w| matches!(*w, "step" | "group" | "context")));
+    }
+    out
 }
 
 /// The objects that a script makes itself, or that are always there: `const
-/// log = {`. One that it takes from another file, or that holds `it`, can have
-/// a wrapper.
+/// log = {`, `new Log()` of a class in it. One that comes from elsewhere, or
+/// that holds `it`, can have a wrapper.
 fn own_objects<'s>(lines: &[&'s str]) -> BTreeSet<&'s str> {
     let mut own = BTreeSet::from(["process", "console", "window", "document"]);
+    let word = |c: char| c.is_alphanumeric() || c == '_';
     let tells = |text: &str| {
-        let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
-        words.any(|w| matches!(w, "require" | "import" | "it" | "test"))
+        let mut words = text.split(|c: char| !word(c));
+        words.any(|w| matches!(w, "require" | "import" | "it" | "test" | "extends"))
+    };
+    // The classes that hold no test and extend nothing.
+    let mut classes = BTreeSet::from(["Array", "Date", "Map", "Set", "WeakMap", "URL"]);
+    let mut open = None;
+    for line in lines {
+        let l = line.trim_start();
+        let l = l.strip_prefix("export ").unwrap_or(l);
+        if let Some(of) = l.strip_prefix("class ") {
+            let name = of.split(|c: char| !word(c)).next().unwrap_or(of);
+            open = (!tells(of)).then_some(name);
+            classes.extend(open);
+        } else if line.starts_with('}') {
+            open = None;
+        } else if let Some(name) = open.filter(|_| tells(l)) {
+            classes.remove(name);
+        }
+    }
+    let made_here = |value: &str| {
+        let value = value.trim_start();
+        let class = value.strip_prefix("new ").map(str::trim_start);
+        let class = class.and_then(|c| c.split(|c: char| !word(c)).next());
+        value.starts_with(['{', '[', '"', '\'', '`'])
+            || value.starts_with(|c: char| c.is_ascii_digit())
+            || value.is_empty()
+            || class.is_some_and(|c| classes.contains(c))
     };
     // The one whose value goes on over the next lines.
     let mut open = None;
@@ -971,7 +1036,7 @@ fn own_objects<'s>(lines: &[&'s str]) -> BTreeSet<&'s str> {
         let made = made.filter_map(|k| l.strip_prefix(k));
         if let Some((name, value)) = made.filter_map(|l| l.split_once('=')).next() {
             let name = name.split(':').next().unwrap_or(name).trim();
-            open = (!tells(value)).then_some(name);
+            open = (made_here(value) && !tells(value)).then_some(name);
             own.extend(open);
         } else if line.starts_with('}') {
             open = None;
@@ -1003,6 +1068,11 @@ fn titled_calls(
     let indents: Vec<usize> = lines.iter().map(|l| indent(l)).collect();
     let own = if script {
         own_objects(lines)
+    } else {
+        BTreeSet::new()
+    };
+    let taken = if script {
+        taken_steps(root, source)
     } else {
         BTreeSet::new()
     };
@@ -1076,7 +1146,7 @@ fn titled_calls(
                 end,
                 title,
                 up,
-                is_test: can_declare(name, &last, |object| own.contains(object)),
+                is_test: can_declare(name, &last, |o| own.contains(o), |s| taken.contains(s)),
             });
         }
         Visit::Descend
