@@ -4,14 +4,15 @@
 //! judged as those of `assert_eq!`: it checks something where one of them may
 //! come from the code. It checks nothing where it is given no value at all
 //! (`assert_send::<Order>()`), twice the same, or only values that the test
-//! made itself: literals, and locals that hold nothing else.
+//! made itself: literals, values of a library's types (`Token::U32(1)`), and
+//! locals that hold nothing else.
 
 use super::inert::{Span, span};
 use super::node_text;
 use crate::dataflow::assertion::{Family, is_tautological};
 use crate::dataflow::helpers::FileHelpers;
 use crate::walk::{Visit, preorder};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use tree_sitter::Node;
 
 /// The calls in `body` of an assertion of a library's that check nothing.
@@ -73,16 +74,23 @@ pub(super) fn empty_checks(body: Node<'_>, source: &str, helpers: &FileHelpers) 
     }
     for (name, value) in given {
         let Some(value) = value else { continue };
-        let is = own.get(name) != Some(&false) && is_own(value, source, &own);
+        let is = own.get(name) != Some(&false) && is_own(value, source, &own, &helpers.crates);
         own.insert(name, is);
     }
     let nothing = |call: &Node<'_>| {
         let Some(args) = call.child_by_field_name("arguments") else {
             return false;
         };
+        // `assert_de_tokens::<Order>(&[Token::Str("a")])` runs what `Order` does.
+        let f = call.child_by_field_name("function").map_or("", text);
+        let of_std = ["Vec", "Option", "Result", "String", "Box"];
+        let mut types = f.split(|c: char| !c.is_alphanumeric() && c != '_');
+        let typed = types.any(|t| t.starts_with(char::is_uppercase) && !of_std.contains(&t));
+        let none = BTreeSet::new();
+        let crates = if typed { &none } else { &helpers.crates };
         let mut w = args.walk();
         let mut values = args.named_children(&mut w).filter(|a| !a.is_extra());
-        values.all(|a| is_own(a, source, &own))
+        values.all(|a| is_own(a, source, &own, crates))
             || is_tautological(Family::Rust, &format!("assert_eq!{}", text(args)))
     };
     calls
@@ -132,7 +140,22 @@ fn leaves(method: &str) -> bool {
 
 /// Whether an expression holds only what the test wrote, going by the locals
 /// that do.
-fn is_own(value: Node<'_>, source: &str, own: &HashMap<&str, bool>) -> bool {
+fn is_own(
+    value: Node<'_>,
+    source: &str,
+    own: &HashMap<&str, bool>,
+    crates: &BTreeSet<String>,
+) -> bool {
+    // `Token::U32` of `serde_test`; a function of a crate may run the code.
+    let of_library = |path: &str| {
+        let path = path.trim_start_matches("::");
+        path.split_once("::")
+            .is_some_and(|(first, _)| crates.contains(first))
+            && path
+                .rsplit("::")
+                .next()
+                .is_some_and(|l| l.starts_with(char::is_uppercase))
+    };
     let mut left = vec![value];
     while let Some(n) = left.pop() {
         let part = |field: &str| n.child_by_field_name(field);
@@ -144,6 +167,17 @@ fn is_own(value: Node<'_>, source: &str, own: &HashMap<&str, bool>) -> bool {
         match n.kind() {
             kind if kind.ends_with("_literal") || n.is_extra() => {}
             "identifier" if known(n) => {}
+            "unit_expression" => {}
+            "scoped_identifier" if of_library(node_text(n, source)) => {}
+            "struct_expression"
+                if part("name").is_some_and(|t| of_library(node_text(t, source))) =>
+            {
+                left.extend(part("body"));
+            }
+            "field_initializer_list" | "shorthand_field_initializer" => {
+                left.extend(n.named_children(&mut w));
+            }
+            "field_initializer" => left.extend(part("value")),
             "reference_expression" if has_mut(n) => return false,
             "reference_expression" | "field_expression" | "type_cast_expression" => {
                 left.extend(part("value"));
@@ -177,6 +211,7 @@ fn is_own(value: Node<'_>, source: &str, own: &HashMap<&str, bool>) -> bool {
                         name,
                         "Some" | "Ok" | "Err" | "String::from" | "String::new" | "Vec::new"
                     ) => {}
+                    None if of_library(name) => {}
                     _ => return false,
                 }
                 left.extend(part("arguments"));

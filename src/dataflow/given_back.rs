@@ -59,6 +59,7 @@ pub(crate) fn given<'t>(body: Node<'t>, source: &str, rust: bool) -> Given {
             "return_statement" | "return_expression" => values.extend(n.named_child(0)),
             "short_var_declaration" | "assignment_statement" => keep(part("left"), part("right")),
             "let_declaration" => keep(part("pattern"), part("value")),
+            "var_spec" => keep(part("name"), part("value")),
             _ => {}
         }
         // What a closure returns is not what the function does.
@@ -108,47 +109,78 @@ fn wraps(callee: &str) -> bool {
     matches!(name, "new" | "from" | "pin" | "Some" | "Ok" | "Err")
 }
 
-/// The calls whose values a value is made of: of `[]check{pays(6), pays(7)}`
-/// both, of `Some(mk(2))` that in it as well.
+/// What a value is made of: of `[]check{pays(6), other}` the call and the name,
+/// of `Some(mk(2))` that in it as well.
 fn parts<'t>(value: Node<'t>, source: &str, out: &mut Vec<Node<'t>>) {
     let mut left = vec![value];
     while let Some(n) = left.pop() {
-        let mut w = n.walk();
+        let part = |field: &str| n.child_by_field_name(field);
         match n.kind() {
+            "identifier" => out.push(n),
             "call_expression" => {
                 out.push(n);
-                let f = n.child_by_field_name("function");
-                if f.is_some_and(|f| wraps(node_text(f, source).trim())) {
-                    left.extend(n.child_by_field_name("arguments"));
+                let f = part("function").map_or("", |f| node_text(f, source).trim());
+                if wraps(f) || f == "append" {
+                    left.extend(part("arguments"));
                 }
             }
-            "arguments"
+            "block" => left.extend(children(n).pop()),
+            "if_expression" => {
+                left.extend(part("consequence").into_iter().chain(part("alternative")))
+            }
+            "match_expression" => left.extend(part("body")),
+            "match_arm" => left.extend(part("value")),
+            "selector_expression" | "field_expression" | "index_expression" => {
+                left.extend(n.named_child(0));
+            }
+            "expression_statement" if !stands(n) => {}
+            "expression_statement"
+            | "arguments"
+            | "argument_list"
             | "array_expression"
             | "tuple_expression"
             | "reference_expression"
             | "parenthesized_expression"
+            | "struct_expression"
+            | "field_initializer_list"
+            | "field_initializer"
+            | "shorthand_field_initializer"
+            | "else_clause"
+            | "type_cast_expression"
+            | "unsafe_block"
+            | "match_block"
+            | "expression_list"
             | "composite_literal"
             | "literal_value"
             | "literal_element"
             | "keyed_element"
-            | "unary_expression" => {
-                left.extend(n.named_children(&mut w));
-            }
+            | "unary_expression" => left.extend(children(n)),
             _ => {}
         }
     }
 }
 
-/// The calls in a file of Go or Rust whose value is dropped: a statement of
-/// their own, given to `_` or to `drop`, or to a variable that the function
-/// around does nothing with.
+fn children(n: Node<'_>) -> Vec<Node<'_>> {
+    let mut w = n.walk();
+    n.named_children(&mut w).filter(|c| !c.is_extra()).collect()
+}
+
+/// Whether a statement may be the value of the block it ends:
+/// `if a { mk(2) } else { mk(3) }`, without a `;`.
+fn stands(statement: Node<'_>) -> bool {
+    let what = statement.named_child(0).map_or("", |c| c.kind());
+    matches!(what, "if_expression" | "match_expression") && statement.child_count() == 1
+}
+
+/// The calls in a file of Go or Rust whose value is dropped. A value is handed
+/// on where it is called, an argument, a result, or in a variable that is used
+/// so. It is dropped as a statement of its own, in `_`, in a local that nobody
+/// reads, in `drop` and the like, and where it is only compared with `nil`.
 pub(crate) fn dropped(root: Node<'_>, source: &str) -> HashSet<Span> {
-    let text = |n: Node<'_>| node_text(n, source).trim();
     let mut out = HashSet::new();
     let mut names = Names::default();
     let mut end = 0;
     preorder(root, |n, _| {
-        let part = |field: &str| n.child_by_field_name(field);
         // Another function: the names in it are its own.
         let function = matches!(
             n.kind(),
@@ -158,42 +190,14 @@ pub(crate) fn dropped(root: Node<'_>, source: &str) -> HashSet<Span> {
             end = n.end_byte();
             std::mem::take(&mut names).settle(&mut out);
         }
-        let (into, value) = match n.kind() {
-            "identifier" => {
-                *names.uses.entry(text(n)).or_default() += 1;
-                return Visit::Skip;
-            }
-            "expression_statement" | "defer_statement" | "go_statement" => {
-                (Some("_"), n.named_child(0))
-            }
-            "let_declaration" => (part("pattern").map(text), part("value")),
-            "short_var_declaration" | "assignment_statement" => (
-                part("left").and_then(only).map(text),
-                part("right").and_then(only),
-            ),
-            "call_expression"
-                if part("function").is_some_and(|f| {
-                    matches!(text(f), "drop" | "mem::drop" | "std::mem::drop")
-                }) =>
-            {
-                (Some("_"), part("arguments").and_then(|a| a.named_child(0)))
-            }
-            _ => return Visit::Descend,
-        };
-        if let (Some(into), Some(value)) = (into, value) {
-            let mut calls = Vec::new();
-            parts(value, source, &mut calls);
-            let calls = calls.iter().map(|c| (c.start_byte(), c.end_byte()));
-            match into {
-                "_" => out.extend(calls),
-                name => {
-                    let name = name.strip_prefix("mut ").unwrap_or(name).trim();
-                    names.kept.entry(name).or_default().push(calls.collect());
-                }
-            }
-            // `_ = check` is no use of it.
-            if (value.kind(), into) == ("identifier", "_") {
-                *names.uses.entry(text(value)).or_default() -= 1;
+        // `checks[i](t)` is read as a conversion to a type `checks[i]`.
+        if is_name(n) || n.kind() == "type_identifier" {
+            *names.uses.entry(node_text(n, source)).or_default() += 1;
+        }
+        // A variable of the package may be used in any file.
+        if n.kind() != "var_spec" || n.start_byte() < end {
+            for set in names.sets(n, source) {
+                names.set(&set, source, &mut out);
             }
         }
         Visit::Descend
@@ -202,21 +206,195 @@ pub(crate) fn dropped(root: Node<'_>, source: &str) -> HashSet<Span> {
     out
 }
 
-/// The variables of a function with the calls that gave their values, for each
-/// value, and how often each name stands in it.
-#[derive(Default)]
-struct Names<'s> {
-    kept: HashMap<&'s str, Vec<Vec<Span>>>,
-    uses: HashMap<&'s str, isize>,
+/// What a statement gives to the names on the left, or drops where there are
+/// none.
+struct Set<'t> {
+    left: Vec<Node<'t>>,
+    values: Vec<Node<'t>>,
+    declares: bool,
 }
 
-impl Names<'_> {
-    fn settle(self, out: &mut HashSet<Span>) {
-        for (name, values) in self.kept {
-            let uses = self.uses.get(name).copied().unwrap_or_default();
-            if uses <= values.len() as isize {
-                out.extend(values.into_iter().flatten());
+/// The variables of a function.
+#[derive(Default)]
+struct Names<'s> {
+    locals: HashSet<&'s str>,
+    /// Those of them that hold a list or struct that nobody else had then.
+    made: HashSet<&'s str>,
+    /// How often each name is read.
+    uses: HashMap<&'s str, isize>,
+    /// The calls and the names whose values went into each.
+    kept: HashMap<&'s str, (Vec<Span>, Vec<&'s str>)>,
+}
+
+impl<'s> Names<'s> {
+    fn sets<'t>(&mut self, n: Node<'t>, source: &str) -> Vec<Set<'t>> {
+        let text = |n: Node<'_>| node_text(n, source).trim();
+        let list = |field: &str| {
+            let mut w = n.walk();
+            let of: Vec<_> = n.children_by_field_name(field, &mut w).collect();
+            match of.first() {
+                Some(l) if l.kind() == "expression_list" => children(*l),
+                _ => of,
+            }
+        };
+        let set = |left, values, declares| Set {
+            left,
+            values,
+            declares,
+        };
+        let dropped = |values| vec![set(Vec::new(), values, false)];
+        let (left, values) = match n.kind() {
+            "expression_statement" if stands(n) => return Vec::new(),
+            "expression_statement" | "defer_statement" | "go_statement" => {
+                return dropped(children(n));
+            }
+            "binary_expression" => {
+                let sides = [list("left"), list("right")].concat();
+                match sides.iter().any(|s| s.kind() == "nil") {
+                    true => return dropped(sides),
+                    false => return Vec::new(),
+                }
+            }
+            "let_declaration" | "let_condition" => (list("pattern"), list("value")),
+            "var_spec" => (list("name"), list("value")),
+            "short_var_declaration" | "assignment_statement" | "assignment_expression" => {
+                (list("left"), list("right"))
+            }
+            // Of a list: a function that is ranged over is called.
+            "range_clause" => {
+                let known =
+                    |r: &Node<'_>| r.kind() == "composite_literal" || self.made.contains(text(*r));
+                let of = list("right");
+                match of.iter().all(known) {
+                    true => (list("left").pop().into_iter().collect(), of),
+                    false => return Vec::new(),
+                }
+            }
+            "call_expression" => {
+                let args = n
+                    .child_by_field_name("arguments")
+                    .map_or(Vec::new(), children);
+                let f = n.child_by_field_name("function");
+                let callee = f.map_or("", text);
+                let prints = ["fmt.Print", "fmt.Fprint", "fmt.Sprint"];
+                return match (last_name(callee), callee.rsplit_once('.')) {
+                    ("drop" | "forget" | "size_of_val" | "len" | "cap", _) => dropped(args),
+                    _ if prints.iter().any(|p| callee.starts_with(p)) => dropped(args),
+                    // `checks.push(…)`
+                    (_, Some((on, "push" | "push_back" | "insert" | "extend")))
+                        if self.made.contains(on) =>
+                    {
+                        vec![set(f.into_iter().collect(), args, false)]
+                    }
+                    _ => Vec::new(),
+                };
+            }
+            _ => return Vec::new(),
+        };
+        let declares = !n.kind().starts_with("assignment");
+        if left.len() != values.len() {
+            return vec![set(left, values, declares)];
+        }
+        let pairs = left.into_iter().zip(values);
+        pairs
+            .map(|(l, r)| set(vec![l], vec![r], declares))
+            .collect()
+    }
+
+    fn set(&mut self, set: &Set<'_>, source: &'s str, out: &mut HashSet<Span>) {
+        let text = |n: Node<'_>| node_text(n, source).trim();
+        let mut names = Vec::new();
+        for l in &set.left {
+            if let "index_expression"
+            | "selector_expression"
+            | "field_expression"
+            | "unary_expression"
+            | "parenthesized_expression" = l.kind()
+            {
+                // `tests["a"] = …`, `m.onPay = …`, `checks.push(…)`: as a
+                // variable where the list or struct was made here. Others may
+                // see any other.
+                let on = l.named_child(0).map_or("", text);
+                if !self.made.contains(on) || l.kind() == "unary_expression" {
+                    return;
+                }
+                names.push(on);
+                continue;
+            }
+            preorder(*l, |c, _| {
+                if is_name(c) {
+                    names.push(text(c));
+                }
+                Visit::Descend
+            });
+            let last = names.last().copied().unwrap_or("");
+            let made = |v: &Node<'_>| makes(*v, source) || text(*v).starts_with("append(");
+            if set.declares {
+                self.locals.extend(&names);
+            }
+            if set.declares && set.values.iter().all(|v| makes(*v, source)) {
+                self.made.insert(last);
+            } else if !set.values.iter().all(made) {
+                self.made.remove(last);
             }
         }
+        let mut of = Vec::new();
+        set.values.iter().for_each(|v| parts(*v, source, &mut of));
+        let (from, calls): (Vec<_>, Vec<_>) = of.into_iter().partition(|n| is_name(*n));
+        let from: Vec<&str> = from.into_iter().map(text).collect();
+        // Neither side is a use of its names.
+        for name in names.iter().chain(&from) {
+            *self.uses.entry(name).or_default() -= 1;
+        }
+        let calls = calls.iter().map(|c| (c.start_byte(), c.end_byte()));
+        // `Some` of `let Some(check) = …`
+        names.retain(|n| *n != "_" && !n.starts_with(char::is_uppercase));
+        if set.left.len() > 1 {
+            // Go's `err` and `ok` say nothing of what comes with them.
+            names.retain(|n| !matches!(*n, "err" | "ok"));
+        }
+        let Some((into, others)) = names.split_first() else {
+            return out.extend(calls);
+        };
+        // One value for several names: a use of any is one of it.
+        for name in others {
+            self.kept.entry(name).or_default().1.push(into);
+        }
+        let kept = self.kept.entry(into).or_default();
+        kept.0.extend(calls);
+        kept.1.extend(from);
+    }
+
+    fn settle(mut self, out: &mut HashSet<Span>) {
+        let used = |n: &str| self.uses.get(n).is_some_and(|u| *u > 0) || !self.locals.contains(n);
+        let mut read: Vec<&str> = self.kept.keys().copied().filter(|n| used(n)).collect();
+        while let Some(name) = read.pop() {
+            read.extend(self.kept.remove(name).unwrap_or_default().1);
+        }
+        out.extend(self.kept.into_values().flat_map(|k| k.0));
+    }
+}
+
+fn is_name(n: Node<'_>) -> bool {
+    matches!(n.kind(), "identifier" | "shorthand_field_identifier")
+}
+
+/// `new` of `Vec::<u8>::new`, `drop` of `mem::drop::<F>`
+fn last_name(callee: &str) -> &str {
+    let mut parts = callee.rsplit("::");
+    parts.find(|p| !p.starts_with('<')).unwrap_or(callee)
+}
+
+/// Whether a value is a list or a struct that nobody else has.
+fn makes(value: Node<'_>, source: &str) -> bool {
+    let f = value.child_by_field_name("function");
+    match value.kind() {
+        "composite_literal" | "struct_expression" => true,
+        "unary_expression" => node_text(value, source).trim().ends_with('}'),
+        "macro_invocation" => node_text(value, source).starts_with("vec!"),
+        _ => f.is_some_and(|f| {
+            let name = last_name(node_text(f, source));
+            matches!(name, "make" | "new" | "default" | "with_capacity")
+        }),
     }
 }

@@ -91,8 +91,11 @@ pub(super) fn visit_rust_tests(
 ) {
     let links = crate::walk::Links::new(root);
     let guards: BTreeSet<&str> = source
-        .match_indices("DerefMut for ")
-        .map(|(i, m)| type_name(&source[i + m.len()..]))
+        .split("DerefMut")
+        .skip(1)
+        .filter_map(|rest| rest.trim_start().strip_prefix("for"))
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map(|rest| type_name(rest.trim_start()))
         .collect();
     crate::walk::preorder(root, |node, _| {
         if node.kind() != "function_item" {
