@@ -6,7 +6,9 @@
 //! unknown ([`Start::dir`] is `None`).
 
 use crate::language::Language;
-use crate::listing::{Call, directory, in_shell, name_of, script_call, setting, unwrapped};
+use crate::listing::{
+    Call, directory, in_shell, name_of, script_call, setting, unwrapped, words_of,
+};
 use crate::run_outcome::{By, tests_of};
 use crate::shell::{Chain, Command, Word, commands};
 use std::cell::Cell;
@@ -27,9 +29,10 @@ pub(super) struct Start {
     pub given: BTreeSet<PathBuf>,
     /// The directories outside of the project among them.
     pub away: Vec<PathBuf>,
-    /// What it is given, or where it starts, can be outside: it is put together
-    /// when it runs.
+    /// What it is given is put together when it runs.
     pub open: bool,
+    /// And what the command says of it names a place outside.
+    pub strays: bool,
     /// It can run a file more than once.
     pub repeats: bool,
     /// The directories that a path in its results can start in. Of pytest it
@@ -51,7 +54,11 @@ const MAX_MADE: usize = 1 << 20;
 
 /// What `command` starts in `root`.
 pub(super) fn starts_of(command: &str, root: &Path) -> Vec<Start> {
-    let mut walk = Walk::default();
+    let mut walk = Walk {
+        root: root.to_path_buf(),
+        args: Some(String::new()),
+        ..Walk::default()
+    };
     walk.text(command, false, Some(root.to_path_buf()), 0);
     walk.starts
 }
@@ -90,12 +97,19 @@ impl Start {
 
 #[derive(Default)]
 struct Walk {
+    root: PathBuf,
     texts: usize,
     starts: Vec<Start>,
     /// The packages of each workspace: their names and directories.
     packages: HashMap<PathBuf, Vec<(String, PathBuf)>>,
-    /// The variables that the command sets for all that comes after.
+    /// The variables that the command sets for all that comes after. With two
+    /// values, a variable has both here.
     vars: BTreeMap<String, String>,
+    /// What `$@` and `$1` are. `None` in a text with a loop or a function: no
+    /// variable is known there.
+    args: Option<String>,
+    /// The commands of this pipe name a place outside (`find .. | xargs`).
+    fed: bool,
 }
 
 type Dir = Option<PathBuf>;
@@ -120,13 +134,100 @@ impl Walk {
         }
         match commands(text, is_bash) {
             Ok((list, lost)) => {
+                let (args, from) = (self.args.clone(), self.starts.len());
+                if lost.as_ref().is_some_and(|l| !l.is_plain) {
+                    self.args = None;
+                }
                 self.list(&list, here, depth);
+                // `t() { pytest "$@"; }; t ../b`
+                let mut words = text.split(|c: char| c.is_whitespace() || "()'\";=".contains(c));
+                let is_out = |w: &str| w.contains("..") && self.strays(&self.root, w);
+                if (self.args.is_none() || text.contains("[@]")) && words.any(is_out) {
+                    let open = self.starts[from..].iter_mut().filter(|s| s.open);
+                    open.for_each(|s| s.strays = true);
+                }
+                self.args = args;
                 if lost.is_some() {
                     self.unknown();
                 }
             }
             Err(_) => self.unknown(),
         }
+    }
+
+    fn set(&mut self, words: &[Word]) {
+        for (name, value) in words.iter().filter_map(setting) {
+            let is = self.vars.entry(name.to_string()).or_default();
+            if is != value {
+                *is = format!("{is} {value}").trim().to_string();
+            }
+        }
+    }
+
+    /// What the shell makes of a word, as far as the command says: a variable
+    /// that it sets or gives a default, and the files of a pattern that stays
+    /// below. The word itself where nothing is known.
+    fn put_in(&self, w: &Word) -> Vec<Word> {
+        self.made_of(w).unwrap_or_else(|| vec![w.clone()])
+    }
+
+    fn made_of(&self, w: &Word) -> Option<Vec<Word>> {
+        static VAR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            let var = r"\$(?:(\w+|[@*])|\{(\w+|[@*])(?::?([-=+])([^${}]*))?\})";
+            regex::Regex::new(var).expect("a valid pattern")
+        });
+        let args = self.args.as_ref().filter(|_| w.expands)?;
+        if let [run] = &w.runs[..] {
+            let words = words_of(run);
+            let text = |i: usize| words.get(i).map(|w| w.text.as_str());
+            let n = match (text(0)?, text(1)) {
+                ("wildcard", _) => 1,
+                ("git", Some("ls-files")) => 2,
+                _ => return None,
+            };
+            let leaves = |w: &Word| {
+                w.expands || w.text.starts_with(['-', '/', '~', ':']) || w.text.contains("..")
+            };
+            let stays = w.text == format!("$({run})") && !words[n..].iter().any(leaves);
+            return stays.then(|| words[n..].to_vec());
+        }
+        let mut left = 1 << 12;
+        let mut text = w.text.clone();
+        for _ in 0..4 {
+            let made = VAR.replace_all(&text, |c: &regex::Captures<'_>| {
+                let part = |i: usize| c.get(i).map(|p| p.as_str());
+                let name = part(1).or(part(2)).unwrap_or_default();
+                let is_arg = !name.contains(|c: char| c.is_alphabetic() || c == '_');
+                let set = match is_arg {
+                    true => Some(args).filter(|a| !a.is_empty()),
+                    false => self.vars.get(name),
+                };
+                let set = set.filter(|_| part(3) != Some("+")).map(String::as_str);
+                let set = set.or(part(4)).or(is_arg.then_some(""));
+                let set = set.filter(|v| v.len() <= left).unwrap_or(&c[0]);
+                left -= set.len().min(left);
+                set.to_string()
+            });
+            text = made.into_owned();
+        }
+        let is_one = w.quoted && !w.text.contains('@');
+        (text != w.text).then(|| match is_one {
+            true => words_of(&format!("\"{text}\"")),
+            false => words_of(&text),
+        })
+    }
+
+    fn joined<'a>(&self, words: impl Iterator<Item = &'a Word>) -> String {
+        let made: Vec<String> = words.flat_map(|w| self.put_in(w)).map(|w| w.text).collect();
+        made.join(" ")
+    }
+
+    /// Whether what a runner in `dir` is given leads out of the project.
+    fn strays(&self, dir: &Path, given: &str) -> bool {
+        let found = files_or_dirs(dir, given);
+        let is_there = !found.is_empty();
+        found.iter().any(|f| !f.starts_with(&self.root))
+            || !is_there && (given.contains("..") || Path::new(given).is_absolute())
     }
 
     /// The directory after these commands.
@@ -137,7 +238,15 @@ impl Walk {
             let mut by_chance = chain.way.is_some() || chain.beside;
             for (i, pipe) in chain.pipes.iter().enumerate() {
                 let before = here.clone();
+                let fed = pipe.commands.iter().any(|c| match c {
+                    Command::Simple(words) => {
+                        let mut made = words.iter().flat_map(|w| self.put_in(w));
+                        made.any(|w| w.text.contains(".."))
+                    }
+                    Command::Block(_) => false,
+                });
                 for command in &pipe.commands {
+                    self.fed = fed;
                     match command {
                         Command::Simple(words) => self.simple(words, &mut here, depth),
                         Command::Block(block) => {
@@ -166,7 +275,9 @@ impl Walk {
         let sets = words.iter().take_while(|w| setting(w).is_some()).count();
         let own = &words[sets..];
         match own.first().map(|w| w.text.as_str()) {
-            None => return,
+            None => return self.set(&words),
+            // `set -- tests ../b`
+            Some("set") if own.iter().any(|w| w.text == "--") => return self.args = None,
             Some("cd" | "pushd") => {
                 let to = own.iter().skip(1);
                 let to = to.clone().find(|w| !matches!(&*w.text, "--" | "-P" | "-L"));
@@ -177,12 +288,7 @@ impl Walk {
                 *here = None;
                 return;
             }
-            Some("export") => {
-                let of = own.iter().filter_map(setting);
-                let of = of.map(|(name, value)| (name.to_string(), value.to_string()));
-                self.vars.extend(of);
-                return;
-            }
+            Some("export") => return self.set(own),
             _ => {}
         }
         let bare = &mut unwrapped(&words).to_vec()[..];
@@ -219,6 +325,10 @@ impl Walk {
             let to = (len + 2).min(bare.len());
             bare[1..to].rotate_left(len.min(to - 1));
         }
+        let sets = &words[..words.len() - bare.len()];
+        if tests_of(bare).is_none() {
+            self.set(sets);
+        }
         let first = &bare[0];
         let name = name_of(&first.text);
         if matches!(name, "." | "source") {
@@ -233,11 +343,16 @@ impl Walk {
         }
         if let Some((script, _)) = in_shell(bare) {
             return match script {
-                Some(script) => self.text(&script, name == "bash", at, depth + 1),
+                Some(script) => {
+                    let args = bare[1..].iter().filter(|w| !w.text.starts_with('-'));
+                    let args = self.args.replace(self.joined(args.skip(1)));
+                    self.text(&script, name == "bash", at, depth + 1);
+                    self.args = args;
+                }
                 None => {
                     let file = bare[1..].iter().find(|w| !w.text.starts_with(['-', '+']));
                     match file {
-                        Some(file) => self.script(file, at, depth),
+                        Some(file) => self.script(file, bare, at, depth),
                         None => self.other(at),
                     }
                 }
@@ -257,36 +372,67 @@ impl Walk {
                 return self.other(at);
             }
         }
+        if bare[1..]
+            .iter()
+            .any(|w| matches!(&*w.text, "--version" | "--help"))
+        {
+            return;
+        }
         if let Some(by) = tests_of(bare) {
             let var = |name: &str| {
-                let mut own = words[..words.len() - bare.len()].iter().filter_map(setting);
-                let own = own.rfind(|(n, _)| *n == name);
+                let own = sets.iter().filter_map(setting).rfind(|(n, _)| *n == name);
                 let set = self.vars.get(name).map(String::as_str);
                 own.map(|(_, value)| value).or(set).unwrap_or_default()
             };
-            let can_leave =
-                |w: &Word| w.expands || w.text.contains("..") || Path::new(&w.text).is_absolute();
-            let is_here = at.is_some();
-            let start = at.and_then(|dir| match by {
-                By::Pytest => super::rootdir::start(&dir, &bare[1..], var("PYTEST_ADDOPTS")),
-                By::Unittest => of_unittest(&dir, bare),
-                _ => given(by, bare, dir),
+            let of = bare[1..].iter().flat_map(|w| self.put_in(w));
+            let words: Vec<Word> = bare[..1].iter().cloned().chain(of).collect();
+            let dir = at.as_ref().unwrap_or(&self.root);
+            let strays = !dir.starts_with(&self.root)
+                || at.is_none() && bare.iter().any(|w| w.expands)
+                || words[1..].iter().any(|w| self.strays(dir, &w.text));
+            let start = at.clone().and_then(|dir| match by {
+                By::Pytest => super::rootdir::start(&dir, &words[1..], var("PYTEST_ADDOPTS")),
+                By::Unittest => of_unittest(&dir, &words),
+                _ => given(by, &words, dir),
             });
+            let known = start.is_some();
+            let there = Start {
+                dir: at.clone(),
+                ..Start::default()
+            };
             return self.starts.push(Start {
-                known: start.is_some(),
-                open: start.is_none() && (is_here || bare.iter().any(can_leave)),
+                known,
+                open: !known && (at.is_some() || strays),
+                strays: !known && strays,
                 by: Some(by),
-                is_whole: is_whole(by, bare),
-                ..start.unwrap_or_default()
+                is_whole: is_whole(by, &words),
+                ..start.unwrap_or(there)
             });
         }
-        // A program that is not known starts one that is: `dotenv run pytest`.
+        // A program that is not known names one that is: `docker compose run b
+        // pytest` runs it in some place, and `poetry add pytest` does not.
         let is_quiet = crate::listing::QUIET.contains(&name) || NO_TESTS.contains(&name);
         let of = |i: &usize| {
             tests_of(&bare[*i..]).is_some_and(|by| !super::outside::languages(by).is_empty())
         };
-        if let Some(i) = (1..bare.len()).find(of).filter(|_| !is_quiet) {
-            return self.simple(&bare[i..], &mut at, depth);
+        let runner = (1..bare.len()).find(of);
+        if let Some(i) = runner.filter(|_| matches!(name, "xargs" | "find")) {
+            let strays = self.fed || at.as_ref().is_none_or(|d| !d.starts_with(&self.root));
+            return self.starts.push(Start {
+                dir: at,
+                by: tests_of(&bare[i..]),
+                open: true,
+                strays,
+                ..Start::default()
+            });
+        }
+        if let Some(i) = runner.filter(|_| !is_quiet) {
+            let from = self.starts.len();
+            self.simple(&bare[i..], &mut at, depth);
+            for s in &mut self.starts[from..] {
+                s.known &= !s.given.is_empty() && s.leaves(&self.root);
+            }
+            return;
         }
         // `find .. -name b -exec sh -c '…' {} \;`
         if name == "find" && bare.iter().any(|w| w.text.starts_with("-exec")) {
@@ -301,7 +447,7 @@ impl Walk {
             return;
         }
         if first.text.contains('/') && !is_plain_program(&first.text) {
-            return self.script(first, at, depth);
+            return self.script(first, bare, at, depth);
         }
         self.other(at);
     }
@@ -377,8 +523,8 @@ impl Walk {
         found.next().filter(|_| found.next().is_none())
     }
 
-    /// A script that a shell runs.
-    fn script(&mut self, file: &Word, here: Dir, depth: usize) {
+    /// A script that a shell runs, which is given what stands behind it in `all`.
+    fn script(&mut self, file: &Word, all: &[Word], here: Dir, depth: usize) {
         let path = here.as_ref().map(|h| h.join(&file.text));
         let text = path.as_ref().and_then(|p| read(p));
         let is_shell = |t: &String| {
@@ -405,7 +551,10 @@ impl Walk {
         ] {
             text = text.replace(itself, &own);
         }
+        let args = self.joined(all.iter().skip_while(|w| *w != file).skip(1));
+        let before = self.args.replace(args);
         self.text(&text, true, here, depth + 1);
+        self.args = before;
     }
 
     /// Whether the package of `here` has the script `name`, which is followed.
@@ -928,6 +1077,9 @@ impl Makefile {
                     out.exported.entry(name.clone()).or_insert(value);
                 }
                 if !set.contains_key(&name) {
+                    let is_more = line.split_once('=').is_some_and(|(n, _)| n.ends_with('+'));
+                    let before = out.vars.get(&name).filter(|_| is_more);
+                    let value = format!("{} {value}", before.map_or("", String::as_str));
                     out.vars.insert(name, value.trim().to_string());
                 }
                 continue;
@@ -973,6 +1125,7 @@ impl Makefile {
 
     fn expand(&self, text: &str, (target, stem): (&str, &str), depth: usize, out: &mut String) {
         let mut rest = text;
+        let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
         while let Some(at) = rest.find('$') {
             if !self.has(at) {
                 return;
@@ -1010,6 +1163,11 @@ impl Makefile {
             match (name, value) {
                 (Some(name), Some(value)) if depth < 8 => {
                     self.expand(value, (target, stem), depth + 1, out);
+                    rest = &rest[name.len() + 2..];
+                }
+                // One that is not set. The shell can have it.
+                (Some(name), None) if name.bytes().all(is_name) => {
+                    out.push_str(&format!("${{{name}:-}}"));
                     rest = &rest[name.len() + 2..];
                 }
                 // A function: it is no word that a shell can be asked for.

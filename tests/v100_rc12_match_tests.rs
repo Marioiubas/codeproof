@@ -443,13 +443,10 @@ fn a_program_that_is_not_known_takes_nothing_from_a_run_that_is() {
         "npm test",
         "$PYTHON -m pytest -v tests ../b",
         "dotenv run pytest -v tests ../b",
-        // What is given is put together when it runs, and `../b` has the file.
-        "pytest -v tests $MORE",
-        "pytest -v $(cat members)",
+        // Where it starts is not known, and `../b` has the file.
         "cd $D && pytest -v tests ../b",
     ] {
-        let reads = !command.contains("$M") && !command.contains("$(") && !command.contains("$D");
-        let reads = reads && !command.contains("$PWD");
+        let reads = !command.contains("$D") && !command.contains("$PWD");
         for (results, ran) in [
             (&[&*skipped, &*passed][..], false),
             (&[&*passed][..], false),
@@ -475,6 +472,9 @@ fn a_program_that_is_not_known_takes_nothing_from_a_run_that_is() {
         "for p in a; do cd ../$p && pytest -v; done",
         "$PYTHON -m pytest -v",
         "pytest -v --pyargs app.tests",
+        // These have a remark: see the next but one.
+        "pytest -v tests $MORE",
+        "pytest -v $(cat members)",
     ] {
         cases.push(Case {
             name: "control",
@@ -553,6 +553,18 @@ fn only_the_passes_of_one_run_are_counted() {
     let failed = session("{top}/a", &[&line(ID, "FAILED"), &passed]);
     add(retry, one.clone() + &both, true);
     add(retry, failed + &both, false);
+    // Two runs at once, whose lines stand among each other: the second begins
+    // in the first, also in the middle of a line.
+    for begins in ["", "collecting ... "] {
+        let (head, rest) = both.split_once("rootdir").unwrap();
+        let end = format!("{}\n", rest.lines().last().unwrap());
+        let lines = format!("{head}{begins}{head}{passed}\n{passed}\n{end}{end}");
+        add(
+            "pytest -v tests ../b & pytest -v tests ../b; wait",
+            lines,
+            false,
+        );
+    }
     // A file that runs twice in one run.
     add(
         "pytest -v --keep-duplicates tests ../b ../b",
@@ -1116,6 +1128,171 @@ fn a_whole_path_below_the_project_needs_no_remark() {
     }
 }
 
+/// Runs each command with a program of each of these names that prints what
+/// pytest does in `a`, and compares what the report says: `tested`, with one of
+/// the two remarks (`beside`, `open`), or `none`.
+#[cfg(unix)]
+fn check_remarks(files: Files<'_>, cases: &[(&str, &str)]) {
+    let ran = |rootdir| format!("cat <<END\n{}END", session(rootdir, &[&line(ID, "PASSED")]));
+    let names = ["pytest", "uv", "poetry", "conda", "pip", "which"];
+    let names = names.iter().chain(&["python3", "npm", "make"]);
+    let mut tools: Vec<_> = names.map(|n| (*n, ran("$PWD"))).collect();
+    tools.push(("docker", ran("/app")));
+    let wrong = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for part in cases.chunks(cases.len().div_ceil(4)) {
+            let (tools, wrong) = (&tools, &wrong);
+            s.spawn(move || {
+                for (command, said) in part {
+                    let r = verify_with(files, "", (command, ""), tools);
+                    let r = &r["requirements"][0];
+                    let notes = r["limitations"].to_string();
+                    let is = match r["evidence_level"].as_str() {
+                        Some("tested") if notes.contains("Start the runner in") => "beside",
+                        Some("tested") if notes.contains("Write the directories in") => "open",
+                        Some(level) => level,
+                        None => "?",
+                    };
+                    if is != *said {
+                        wrong
+                            .lock()
+                            .unwrap()
+                            .push(format!("`{command}`: {is}: {r:#}"));
+                    }
+                }
+            });
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// O4, after the second review: a runner behind a program that is not known was
+// taken for one that starts here. `docker compose run b pytest` runs in some
+// container, and `poetry add pytest` runs nothing.
+// @req(CP-79)
+#[cfg(unix)]
+#[test]
+fn a_runner_that_another_program_places_keeps_its_remark() {
+    let own = ("a/tests/test_app.py", OWN);
+    let files = &[own, ("b/tests/test_app.py", TWIN)][..];
+    check_remarks(
+        files,
+        &[
+            ("docker compose run --rm b pytest -v tests", "beside"),
+            ("docker compose exec -T b pytest -v", "beside"),
+            (
+                "docker run -v $PWD/../b:/app -w /app i pytest -v tests",
+                "beside",
+            ),
+            (
+                "docker compose run --rm b sh -c 'pytest -v tests'",
+                "beside",
+            ),
+            ("docker compose run --rm b python -m pytest -v", "beside"),
+            ("docker compose run --rm b ./t.sh", "beside"),
+            // What only names a runner.
+            ("poetry add pytest && python3 nox.py", "beside"),
+            ("uv pip install pytest; python3 nox.py", "beside"),
+            ("conda install -y pytest && python3 nox.py", "beside"),
+            ("which pytest; python3 nox.py", "beside"),
+            ("pytest --version; python3 nox.py", "beside"),
+            // These start it in the same place.
+            ("uv run --frozen pytest -v tests", "tested"),
+            ("poetry run pytest -v tests", "tested"),
+            ("env A=1 nice pytest -v tests", "tested"),
+            ("pip install pytest; pytest -v tests", "tested"),
+            ("docker compose up -d; pytest -v tests", "tested"),
+        ],
+    );
+    let alone = [("docker compose run --rm b pytest -v tests", "tested")];
+    check_remarks(&files[..1], &alone);
+}
+
+// O1, after the second review: a variable among what pytest is given made each
+// result inconclusive when a directory beside had the file. It is what the
+// command says of it. Where that is nothing, the result counts, with a remark.
+// @req(CP-79)
+#[cfg(unix)]
+#[test]
+fn what_is_put_together_when_it_runs_is_said_in_a_remark() {
+    let own = ("a/tests/test_app.py", OWN);
+    let make = "T := $(wildcard tests/test_*.py)\nall:\n\tpytest -v $(ARGS) tests\nfiles:\n\tpytest -v $(T)\nout:\n\tpytest -v $(wildcard ../b/tests)\nmore: M = tests\nM += ../b\nmore:\n\tpytest -v $(M)\n";
+    let npm = "{\"scripts\": {\"test\": \"pytest -v tests $MORE\"}}";
+    let files = &[
+        own,
+        ("b/tests/test_app.py", TWIN),
+        ("a/t.sh", "#!/bin/sh\nexec pytest -v \"$@\"\n"),
+        ("a/Makefile", make),
+        ("a/package.json", npm),
+    ][..];
+    check_remarks(
+        files,
+        &[
+            // It is known: nothing, or what stays in this directory.
+            ("pytest -v ${ARGS:-}", "tested"),
+            ("pytest -v ${ARGS:-tests}", "tested"),
+            ("pytest -v ${CI:+--color=yes} tests", "tested"),
+            ("pytest -v \"$@\" tests", "tested"),
+            ("ARGS=-x; pytest -v $ARGS tests", "tested"),
+            ("sh t.sh", "tested"),
+            ("sh t.sh tests", "tested"),
+            ("make all", "tested"),
+            ("make files", "tested"),
+            ("pytest -v $(git ls-files 'tests/*.py')", "tested"),
+            // It is not.
+            ("pytest -v $ARGS tests", "open"),
+            ("pytest -v $(cat members)", "open"),
+            ("npm test", "open"),
+            ("docker compose run --rm b pytest -v $ARGS", "open"),
+            ("echo tests | xargs pytest -v", "open"),
+            // The command names a place outside.
+            ("pytest -v ${ARGS:-../b}", "none"),
+            ("ARGS='tests ../b'; pytest -v $ARGS", "none"),
+            ("pytest -v $ARGS ../b", "none"),
+            ("sh t.sh tests ../b", "none"),
+            ("sh -c 'pytest -v \"$@\"' _ tests ../b", "none"),
+            ("set -- tests ../b; pytest -v \"$@\"", "none"),
+            ("t() { pytest -v tests \"$@\"; }; t ../b", "none"),
+            ("make all ARGS=../b", "none"),
+            ("export ARGS=../b; make all", "none"),
+            ("make out", "none"),
+            ("make more", "none"),
+            ("pytest -v $(git ls-files ../b)", "none"),
+            ("echo tests ../b | xargs pytest -v", "none"),
+            ("find .. -name 'test_*.py' | xargs pytest -v", "none"),
+            ("cd $D; pytest -v tests ../b", "none"),
+            // In parts of a word, and one in another.
+            ("D=b; pytest -v tests \"../$D\"", "none"),
+            ("B=b; D=../$B; pytest -v tests $D/", "none"),
+            ("D=../b; echo $D | xargs pytest -v tests", "none"),
+        ],
+    );
+    // No test of that name is there, or no such file.
+    let command = [
+        ("pytest -v $ARGS tests", "tested"),
+        ("pytest -v $ARGS ../b", "tested"),
+    ];
+    check_remarks(&[own, ("b/tests/test_app.py", OTHER)], &command);
+    check_remarks(&files[..1], &command[..1]);
+
+    // Go names the package.
+    let go = "package shop\n\nimport \"testing\"\n\n// @req(A-1)\nfunc TestRefund(t *testing.T) {\n\tif Refund(9, 5) != 4 {\n\t\tt.Fatal(\"bad\")\n\t}\n}\n";
+    let twin = go.replace("// @req(A-1)\n", "");
+    let files = &[
+        ("a/shop_test.go", go),
+        ("a/go.mod", "module ex.org/a\n"),
+        ("b/shop_test.go", &twin),
+        ("b/go.mod", "module ex.org/b\n"),
+    ];
+    let ran = "=== RUN   TestRefund\n--- PASS: TestRefund (0.00s)\nPASS\nok  \tex.org/a\t0.002s\n";
+    let command = "for m in a b; do (cd ../$m && go test -v ./...); done";
+    let r = verify_with(files, "", (command, ""), &[("go", prints(ran, ""))]);
+    let r = &r["requirements"][0];
+    assert_eq!(r["evidence_level"], "tested", "{r:#}");
+    assert!(!r["limitations"].to_string().contains("beside"), "{r:#}");
+}
+
 // O2: a test that prints what a `unittest -v` of its own says gave the credit
 // of a run to a test of the project that did not run. unittest writes to
 // stderr: a list there says what ran.
@@ -1243,6 +1420,20 @@ fn a_command_is_shown_without_its_secrets() {
             "curl -H \"Authorization: Basic not:real\" u",
             format!("curl -H \"Authorization: {R}\" u"),
         ),
+        // After the second review: what is taken without the variable, what is
+        // added, and a name in which another word stands before.
+        ("DB_PASSWORD=${X:-not-real} t", format!("DB_PASSWORD={R} t")),
+        (
+            "DB_PASSWORD=\"${X:-not-real}\" t",
+            format!("DB_PASSWORD={R} t"),
+        ),
+        ("DB_PASSWORD+=not-real; t", format!("DB_PASSWORD+={R}; t")),
+        (
+            "DB_URL_PASSWORD=not-real t",
+            format!("DB_URL_PASSWORD={R} t"),
+        ),
+        ("STRIPE_KEY=not-real t", format!("STRIPE_KEY={R} t")),
+        ("JWT_KEY=not-real t", format!("JWT_KEY={R} t")),
     ] {
         assert_eq!(redact_command(command), shown);
         assert_eq!(redact_command(&shown), shown, "again");
@@ -1267,6 +1458,10 @@ fn a_command_is_shown_without_its_secrets() {
         "PWD=/srv/app PASSWORD_FILE=/run/x PRIMARY_KEY=id pytest",
         "curl -H \"X-Api-Key: $KEY\" u",
         "set DB_PASSWORD=%DB_PASSWORD%",
+        "DB_PASSWORD=${DB_PASSWORD:-} API_TOKEN=\"${A:-$B}\" pytest",
+        "TOKENS=20 DISABLE_AUTH=yes PASSWORD_HASHER=md5 pytest",
+        "tool --tokens 500 --pass-with-no-tests x",
+        "CACHE_KEY=v1 SORT_KEY=name pytest",
     ] {
         assert_eq!(redact_command(plain), plain);
     }

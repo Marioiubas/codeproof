@@ -49,7 +49,7 @@ impl Runners {
 
     /// See [`Outside::may_be_elsewhere`].
     pub(crate) fn may_be_elsewhere(&self, test: &TestCase) -> bool {
-        language(test).is_some_and(|lang| self.outside.may_be_elsewhere(lang))
+        language(test).is_some_and(|l| self.outside.may_be_elsewhere(&test.file, &test.name, l))
     }
 
     /// See [`Outside::copy_of`].

@@ -20,9 +20,11 @@
 //!
 //! Where a command starts its runners is read from the command, and from the
 //! Makefiles, scripts and `package.json` that it runs. A program that is not
-//! known says nothing, and takes nothing from what the others say. A runner
-//! that can be given anything makes a path unclear that is there twice, and
-//! else leaves a remark ([`Outside::may_be_elsewhere`]).
+//! known says nothing, and takes nothing from what the others say; a runner
+//! behind it starts anywhere. What a runner is given that is put together when
+//! it runs is worked out as far as the command says it. The rest leaves a
+//! remark ([`Outside::may_be_elsewhere`]), and makes a path unclear that is
+//! there twice if the command names a place outside ([`Start::strays`]).
 
 use super::parts;
 use super::starts::{MAX_BESIDE, Start, starts_of};
@@ -51,9 +53,10 @@ pub(super) enum Whose {
 pub(super) struct Doubt {
     /// That of the project, if it is one.
     pub own: Option<String>,
-    /// Those outside that each run has, if these are all and it runs none
-    /// twice.
-    others: Option<Vec<Vec<PathBuf>>>,
+    /// Those outside that each run has.
+    others: Vec<Vec<PathBuf>>,
+    /// These are all, and it runs none twice.
+    sure: bool,
 }
 
 /// What a result says of its file.
@@ -308,8 +311,9 @@ impl Outside {
         if of.clone().any(|s| s.dir.is_none()) {
             return true;
         }
-        let is_here = of.any(|s| s.known && !s.is_outside(root));
-        !is_here && self.starts.iter().any(|s| s.by.is_none())
+        let is_here = of.clone().any(|s| s.known && !s.is_outside(root));
+        let any = self.starts.iter().any(|s| s.by.is_none());
+        !is_here && (any || of.any(|s| !s.known && !s.open))
     }
 
     /// Whether what is said of a test in `file` can be of one in a directory
@@ -320,10 +324,15 @@ impl Outside {
             && self.is_beside(file)
     }
 
-    /// Whether a runner of `lang` can be given anything: it is put together
-    /// when the command runs.
-    pub fn may_be_elsewhere(&self, lang: Language) -> bool {
-        self.starts.iter().any(|s| s.open && s.runs(lang))
+    /// Whether a runner of `lang` is given what is put together when it runs,
+    /// and a directory beside the project has a test like `name` in such a
+    /// file, too. Cargo and Go name the crate or package.
+    pub fn may_be_elsewhere(&self, file: &str, name: &str, lang: Language) -> bool {
+        let name = name.rsplit(['.', ':']).next().unwrap_or(name);
+        let has = |f: &PathBuf| lang != Language::Python || self.can_have(f, name);
+        !matches!(lang, Language::Rust | Language::Go)
+            && self.starts.iter().any(|s| s.open && s.runs(lang))
+            && self.twins(file).iter().any(has)
     }
 
     /// Whose a result is that names `file`, or is `within` these packages,
@@ -400,10 +409,13 @@ impl Outside {
         for s in &self.starts {
             let of = s.by.map(languages).unwrap_or_default();
             let is_other = !of.is_empty() && lang.is_some_and(|l| !of.contains(&l));
-            if is_other || s.by.is_none() && !s.sure {
+            if is_other || !(s.known || s.sure || s.strays) {
                 continue;
             }
-            all &= !s.open || !self.is_beside(&path.join("/"));
+            if s.open {
+                out.push(self.twins(&path.join("/")));
+                continue;
+            }
             let Some(dir) = &s.dir else { continue };
             let mut found = BTreeSet::new();
             match (&s.from[..], s.by) {
@@ -470,11 +482,9 @@ impl Outside {
     /// Whether the test of the project is among those that passed as `name` in
     /// one run: more did than that has others which can have that name.
     pub fn passed_here(&self, doubt: &Doubt, name: &str, passed: usize) -> bool {
-        let Some(others) = &doubt.others else {
-            return false;
-        };
         let can = |of: &Vec<PathBuf>| of.iter().filter(|f| self.can_have(f, name)).count();
-        doubt.own.is_some() && others.iter().all(|of| passed > can(of))
+        let is_more = |n: usize| n == 0 || doubt.sure && passed > n;
+        doubt.own.is_some() && doubt.others.iter().all(|of| is_more(can(of)))
     }
 
     /// Whether a file outside can have a test in a class or function `name`:
@@ -550,7 +560,7 @@ impl Outside {
         let is_id = said == Said::Id;
         let goes_up = path.first() == Some(&"..");
         let all_known = self.starts.iter().all(|s| s.known);
-        let runs = |s: &Start| s.open || s.is_outside(root);
+        let runs = |s: &Start| s.strays || s.is_outside(root);
         if goes_up || self.starts.iter().any(runs) {
             let (mut others, all) = self.places(path, said);
             let mut own = BTreeSet::new();
@@ -559,15 +569,18 @@ impl Outside {
             }
             let mut files = own.iter().filter_map(|f| f.strip_prefix(root).ok());
             let one = files.next().filter(|_| own.len() == 1).map(slashed);
+            let strays = self.starts.iter().any(|s| s.strays);
+            let one = one.or((strays && self.is_own(path)).then(|| path.join("/")));
             let has_others = others.iter().any(|of| !of.is_empty());
-            let is_sure = all && !self.starts.iter().any(|s| s.repeats);
+            let sure = !self.starts.iter().any(|s| s.repeats || s.strays);
             // What is not known can run that of the project.
             let is_one = !own.is_empty() || !all_known && self.is_own(path);
             // The `rootdir` is here, and this is in none of the places.
             let is_lost = self.placed && !self.rootdirs.is_empty() && all_known;
             if !all || has_others && is_one || !has_others && own.is_empty() && is_id && is_lost {
-                let others = (is_sure && has_others).then_some(others);
-                return Some(Whose::Unclear(Doubt { own: one, others }));
+                // Without all of them nothing can be counted.
+                let own = one.filter(|_| all && has_others);
+                return Some(Whose::Unclear(Doubt { own, others, sure }));
             }
             if has_others {
                 return Some(Whose::Others);
@@ -595,6 +608,11 @@ impl Outside {
 
     /// Whether a directory beside the project has a file of this path, too.
     pub fn is_beside(&self, file: &str) -> bool {
+        !self.twins(file).is_empty()
+    }
+
+    /// Those files.
+    fn twins(&self, file: &str) -> Vec<PathBuf> {
         let beside = self.beside.get_or_init(|| {
             let top = self.tops.iter().min_by_key(|t| t.as_os_str().len());
             let (Some(root), Some(top)) = (&self.root, top) else {
@@ -626,14 +644,15 @@ impl Outside {
         });
         let path = Path::new(file);
         let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-            return false;
+            return Vec::new();
         };
         let mut with = self.beside_with.borrow_mut();
         let with = with.entry(dir.to_path_buf()).or_insert_with(|| {
             let of = beside.iter().map(|d| d.join(dir));
             of.filter(|d| d.is_dir()).collect()
         });
-        with.iter().any(|d| d.join(name).is_file())
+        let files = with.iter().map(|d| d.join(name));
+        files.filter(|f| f.is_file()).collect()
     }
 
     /// Whether the directories at the start of a path that leads to no file

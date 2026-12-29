@@ -1796,7 +1796,7 @@ fn evaluate_single_requirement(
             ));
         } else if !open.is_empty() {
             limitations.push(format!(
-                "What the test command gives the runner is put together when it runs, so nothing shows that it is given no tests outside of this project, and these results may be of such: {open}. Write the directories in `test_command` itself."
+                "What the test command gives the runner is put together when it runs, and a directory beside this project has the same test(s), so these results may be those of that one: {open}. Write the directories in `test_command` itself (`pytest tests`)."
             ));
         }
         let copies = active_tests.iter().filter(|_| confirmed);
