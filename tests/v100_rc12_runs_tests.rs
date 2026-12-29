@@ -517,7 +517,10 @@ fn a_sum_hides_no_later_run() {
     let mut cases = Vec::new();
     for command in loops {
         cases.push((command, "pytest", then(ok, "..F"), NO));
-        cases.push((command, "pytest", then(ok, ".."), NO));
+        // Where it is no loop, there is no other run that could have ended.
+        let is_loop = command.starts_with("set") || command.starts_with("for");
+        let dots = if is_loop { NO } else { "pass" };
+        cases.push((command, "pytest", then(ok, ".."), dots));
         cases.push((command, "pytest", then(ok, ok), "pass"));
         cases.push((command, "pytest", then(ok, "done\n"), "pass"));
     }

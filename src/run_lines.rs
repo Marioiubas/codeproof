@@ -526,9 +526,12 @@ pub(crate) fn without_sum(
     };
     let of = |hows: &[How], by: By| -> Vec<(By, Line)> {
         let mut found = Vec::new();
-        if is_done(by) && !(is_only && by == By::Pytest) {
+        let is_done = is_done(by);
+        if is_done && !(is_only && by == By::Pytest) {
             return found;
         }
+        // `pytest && echo ...`: where each run is seen, dots are none of it.
+        let may_be_more = !is_done || runs.iter().any(|r| matches!(r.fate, Fate::Unread(_)));
         for (s, lines) in streams.iter().enumerate() {
             // The sum can be in the other stream. Nextest lists some once more
             // behind it.
@@ -536,7 +539,10 @@ pub(crate) fn without_sum(
                 continue;
             }
             let all = lines.open.iter().chain(&lines.before_cut);
-            let of = all.filter(|((b, how), _)| *b == by && hows.contains(how));
+            let of = all.filter(|((b, how), line)| {
+                let counts = may_be_more || *how != How::Points || line.is_red;
+                *b == by && hows.contains(how) && counts
+            });
             found.extend(of.map(|(_, line)| (by, line.clone())));
         }
         found
