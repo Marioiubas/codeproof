@@ -10,6 +10,7 @@
 
 use codeproof::verifier::scan_only;
 use std::collections::BTreeSet;
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
 /// The files of a small repository: path and text.
 type Files = Vec<(String, String)>;
@@ -17,8 +18,30 @@ type Files = Vec<(String, String)>;
 const EMPTY: &str = "assertionless_test";
 const OWN: &str = "disconnected_assertion";
 
+/// The steps are counted for the whole process: held for writing where they
+/// are, and for reading by every other scan.
+static COUNTING: RwLock<()> = RwLock::new(());
+
+fn beside_others() -> RwLockReadGuard<'static, ()> {
+    COUNTING.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How much is read of a repository.
+#[cfg(debug_assertions)]
+fn steps(files: &Files) -> u64 {
+    let _alone = COUNTING.write().unwrap_or_else(PoisonError::into_inner);
+    let before = codeproof::walk::work();
+    scanned(files);
+    codeproof::walk::work() - before
+}
+
 /// The kinds of what is found in a repository.
 fn found(files: &Files) -> String {
+    let _others = beside_others();
+    scanned(files)
+}
+
+fn scanned(files: &Files) -> String {
     let repo = tempfile::tempdir().unwrap();
     for (path, text) in files {
         let p = repo.path().join(path);
@@ -575,6 +598,7 @@ fn a_check_that_nobody_waits_for_comes_with_advice() {
         for (path, text) in &files {
             std::fs::write(repo.path().join(path), text).unwrap();
         }
+        let _others = beside_others();
         let report = scan_only(repo.path(), None).unwrap();
         let of = |f: &codeproof::model::Finding| f.message.clone();
         report.findings.iter().map(of).collect::<String>()
@@ -1100,11 +1124,6 @@ fn an_element_of_the_tests_own_tables_is_its_own() {
 #[cfg(debug_assertions)]
 #[test]
 fn what_waits_for_a_task_is_read_once() {
-    let steps = |files: &Files| {
-        let before = codeproof::walk::work();
-        found(files);
-        codeproof::walk::work() - before
-    };
     let many = |n: usize, line: &dyn Fn(usize) -> String| (0..n).map(line).collect::<String>();
     let chain = |n: usize| {
         let lines = many(n, &|i| {
@@ -1465,6 +1484,10 @@ fn a_closure_counts_by_where_it_goes() {
         ("let f = mk(3); let _ = &f;", EMPTY),
         ("let g = { mk(3) }; g();", ""),
         ("let _ = { mk(3) };", EMPTY),
+        ("let g = { { mk(3) } }; g();", ""),
+        ("let g = { unsafe { mk(3) } }; g();", ""),
+        ("let _ = { { mk(3) } };", EMPTY),
+        ("let _ = { unsafe { mk(3) } };", EMPTY),
         ("let g = if true { mk(3) } else { mk(4) }; g();", ""),
         ("let _ = if true { mk(3) } else { mk(4) };", EMPTY),
         (
@@ -1584,4 +1607,189 @@ fn a_value_a_task_and_a_guard_are_known_by_what_they_are() {
         cases.push((of.to_string(), rust(&guard(of), &[]), want));
     }
     each(cases);
+}
+
+// The `new`, the `push` or the `Drop` of a type of the project may run what it
+// is given: such a value was taken for a list that nobody reads. And a Go
+// helper that used its closure itself lost that check where its caller dropped the
+// result.
+// @req(CP-79)
+#[test]
+fn a_closure_that_others_have_too_is_not_dropped() {
+    let own = "struct D(Vec<Box<dyn Fn()>>);
+impl D {
+    fn new(f: Box<dyn Fn()>) -> D { D(vec![f]) }
+    fn push(&mut self, f: Box<dyn Fn()>) { self.0.push(f); }
+}
+impl Default for D { fn default() -> D { D(Vec::new()) } }
+impl Drop for D { fn drop(&mut self) { for f in &self.0 { f(); } } }
+struct P { f: Box<dyn Fn()> }
+struct Q { f: Box<dyn Fn()> }
+impl Drop for Q { fn drop(&mut self) { (self.f)() } }
+";
+    let helpers = "#[cfg(test)]
+pub mod s {
+    pub fn mk(w: u32) -> Box<dyn Fn()> { Box::new(move || assert_eq!(crate::refund(4, 1), Some(w))) }
+    pub fn nested(w: u32) -> Box<dyn Fn()> { unsafe { { mk(w) } } }
+    pub fn kept(w: u32) -> impl Fn() { let f = move || assert_eq!(crate::refund(4, 1), Some(w)); let _ = &f; f }
+}
+";
+    let mut cases = Vec::new();
+    for (runs, want) in [
+        ("let _d = D::new(mk(3));", ""),
+        ("D::new(mk(3));", ""),
+        ("let d = D::new(mk(3)); drop(d);", ""),
+        ("let mut d = D::default(); d.push(mk(3));", ""),
+        ("let _q = Q { f: mk(3) };", ""),
+        ("let _p = P { f: mk(3) };", EMPTY),
+        ("nested(3)();", ""),
+        ("let _ = nested(3);", EMPTY),
+        ("let _ = kept(3);", EMPTY),
+        // Controls: what the standard library only keeps.
+        ("let _v = Vec::from([mk(3)]);", EMPTY),
+        (
+            "let mut v = Vec::<Box<dyn Fn()>>::new(); v.push(mk(3));",
+            EMPTY,
+        ),
+        ("let mut v = Vec::with_capacity(1); v.push(mk(3));", EMPTY),
+        (
+            "let mut m = std::collections::HashMap::new(); m.insert(1, mk(3));",
+            EMPTY,
+        ),
+        ("let _b = Box::new(mk(3));", EMPTY),
+        ("let _r = std::rc::Rc::new(mk(3));", EMPTY),
+        ("let _c = std::cell::RefCell::new(Some(mk(3)));", EMPTY),
+        ("drop(mk(3));", EMPTY),
+    ] {
+        let uses = format!("use crate::s::{{kept, mk, nested}};\n{own}");
+        let lib = format!("{REFUND}{helpers}{}", rust_test(&uses, runs));
+        cases.push((runs.to_string(), rust(&lib, &[]), want));
+    }
+    let check = "func() { if got := NewMem().Get(\"a\"); got != \"\" { t.Fatal(got) } }";
+    for (uses, want) in [
+        ("t.Cleanup(f)", ""),
+        ("f()", ""),
+        ("defer f()", ""),
+        ("g := f; g()", ""),
+        ("t.Cleanup(func() { f() })", ""),
+        // Controls: the helper does no more with it than to give it back.
+        ("t.Helper()", EMPTY),
+        ("_ = f", EMPTY),
+        ("g := f; _ = g", EMPTY),
+        ("if f == nil { t.Log(1) }", EMPTY),
+    ] {
+        for (binds, back) in [
+            (format!("f := {check}"), "func()"),
+            (format!("var f func(); f = {check}"), "func()"),
+            ("f := pays(t)".to_string(), "func()"),
+            (format!("f := {check}"), "(func(), error)"),
+        ] {
+            let gives = if back == "func()" { "f" } else { "f, nil" };
+            let blank = if back == "func()" { "_" } else { "_, _" };
+            let test = format!(
+                "func pays(t *testing.T) func() {{ return {check} }}\nfunc setup(t *testing.T) {back} {{\n\t{binds}\n\t{uses}\n\treturn {gives}\n}}\nfunc TestIt(t *testing.T) {{ {blank} = setup(t) }}\n"
+            );
+            cases.push((format!("{binds}; {uses} {back}"), go(&test, ""), want));
+        }
+    }
+    // That it calls itself is no use of it.
+    let again = "func setup(t *testing.T) func(int) {\n\tvar f func(int)\n\tf = func(n int) { if NewMem().Get(\"a\") != \"\" { t.Fatal(n) }; if n > 0 { f(n - 1) } }\n\treturn f\n}\nfunc TestIt(t *testing.T) { _ = setup(t) }\n";
+    cases.push(("calls itself".into(), go(again, ""), EMPTY));
+    each(cases);
+}
+
+// Where a closure goes is read once for each name and value, however they are
+// chained, nested or repeated.
+// @req(CP-79)
+#[cfg(debug_assertions)]
+#[test]
+fn where_a_closure_goes_is_read_once() {
+    let many = |n: usize, line: &dyn Fn(usize) -> String| (0..n).map(line).collect::<String>();
+    let test = |body: String| {
+        let pays = "type box struct { f func(*testing.T); in *box }\nfunc pays(w int) func(*testing.T) { return func(t *testing.T) { if NewMem().Get(\"a\") != \"\" { t.Fatal(w) } } }\n";
+        go(
+            &format!("{pays}func TestIt(t *testing.T) {{\n{body}}}\n"),
+            "",
+        )
+    };
+    let crates = |runs: String| {
+        let helper = "#[cfg(test)]\npub mod s { pub fn mk(w: u32) -> impl Fn() { move || assert_eq!(crate::refund(4, 1), Some(w)) } }\n";
+        rust(
+            &format!("{REFUND}{helper}{}", rust_test("use crate::s::mk;", &runs)),
+            &[],
+        )
+    };
+    let nest = |n: usize, open: &str, of: &str, close: &str| {
+        format!("{}{of}{}", open.repeat(n), close.repeat(n))
+    };
+    let aliases = |n: usize| {
+        let lines = many(n, &|i| format!("f{} := f{i}\n", i + 1));
+        test(format!("f0 := pays(1)\n{lines}_ = f{n}\n"))
+    };
+    let pairs = |n: usize| {
+        let swaps = "f, g = g, f\n".repeat(n);
+        test(format!("f, g := pays(1), pays(2)\n{swaps}f(t)\n"))
+    };
+    let fills = |n: usize| {
+        let lines = many(n, &|i| format!("m[{i}] = pays({i})\n"));
+        test(format!("m := map[int]func(*testing.T){{}}\n{lines}_ = m\n"))
+    };
+    let wide = |n: usize| {
+        let names = many(n, &|i| format!(", a{i}"));
+        test(format!("a{names} := many()\na(t)\n"))
+    };
+    let deep = |n: usize| {
+        let of = nest(n, "&box{in: ", "&box{f: pays(1)}", "}");
+        test(format!("c := {of}\n_ = c\n"))
+    };
+    let helpers = |n: usize| {
+        let lines = many(n, &|i| {
+            format!(
+                "func h{i}(t *testing.T) func() {{ f := func() {{ t.Error({i}) }}; t.Cleanup(f); return f }}\n"
+            )
+        });
+        let calls = many(n, &|i| format!("h{i}(t)\n"));
+        let mut of = test(calls);
+        of.last_mut().unwrap().1.push_str(&lines);
+        of
+    };
+    let backs = |n: usize| {
+        let closures = many(n, &|i| format!("f{i} := func() {{ t.Error({i}) }}\n"));
+        let names = many(n, &|i| format!(", f{i}"));
+        let mut of = test("_ = h(t)\n".into());
+        of.last_mut().unwrap().1.push_str(&format!(
+            "func h(t *testing.T) []any {{\n{closures}return []any{{nil{names}}}\n}}\n"
+        ));
+        of
+    };
+    let pushes = |n: usize| {
+        let lines = "v.push(mk(3));\n".repeat(n);
+        crates(format!("let mut v = Vec::new();\n{lines}"))
+    };
+    let blocks = |n: usize| crates(format!("let f = {}; f();", nest(n, "{ ", "mk(3)", " }")));
+    let elses = |n: usize| {
+        let of = nest(n, "if true { mk(3) } else { ", "mk(4)", " }");
+        crates(format!("let f = {of}; f();"))
+    };
+    let boxes = |n: usize| crates(format!("let _f = {};", nest(n, "Box::new(", "mk(3)", ")")));
+    type Make<'a> = &'a dyn Fn(usize) -> Files;
+    let kinds: [(&str, Make); 11] = [
+        ("aliases", &aliases),
+        ("pairs", &pairs),
+        ("a map filled", &fills),
+        ("one value for many", &wide),
+        ("nested structs", &deep),
+        ("helpers", &helpers),
+        ("many given back", &backs),
+        ("pushes", &pushes),
+        ("nested blocks", &blocks),
+        ("else after else", &elses),
+        ("boxes in boxes", &boxes),
+    ];
+    for (what, make) in kinds {
+        let n = 50;
+        let (small, large) = (steps(&make(n)), steps(&make(4 * n)));
+        assert!(small > n as u64, "{what}: not counted: {small}");
+        assert!(large < 6 * small, "{what}: {small} steps, then {large}");
+    }
 }

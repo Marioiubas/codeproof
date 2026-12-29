@@ -27,7 +27,8 @@ fn only(n: Node<'_>) -> Option<Node<'_>> {
 /// What a function gives back.
 pub(crate) struct Given {
     /// What runs only when that is called: closures, and in Rust the blocks
-    /// that are `async`.
+    /// that are `async`. In Go not one that the function uses itself:
+    /// `t.Cleanup(f); return f`.
     pub closures: Vec<Span>,
     /// The functions, as written, that give what it gives back.
     pub calls: BTreeSet<String>,
@@ -71,15 +72,25 @@ pub(crate) fn given<'t>(body: Node<'t>, source: &str, rust: bool) -> Given {
     if rust {
         values.push(body);
     }
-    let (mut closures, mut calls) = (Vec::new(), BTreeSet::new());
-    while let Some(n) = values.pop() {
+    // Each with the name that it was given back by.
+    let (mut closures, mut calls) = (Vec::new(), Vec::new());
+    let mut values: Vec<(Node<'_>, Option<&str>)> = values.into_iter().map(|v| (v, None)).collect();
+    let (mut back, mut seen) = (Vec::new(), HashSet::new());
+    while let Some((n, by)) = values.pop() {
         let mut w = n.walk();
+        let mut go = |n: Option<Node<'t>>| values.extend(n.map(|n| (n, by)));
         match n.kind() {
-            _ if is_closure(n) => closures.push((n.start_byte(), n.end_byte())),
-            "identifier" => values.extend(named.remove(text(n)).into_iter().flatten()),
+            _ if is_closure(n) => closures.push(((n.start_byte(), n.end_byte()), by)),
+            "identifier" => {
+                let name = text(n);
+                let first = seen.insert(name);
+                back.push(name);
+                let of = named.get(name).filter(|_| first).into_iter().flatten();
+                values.extend(of.map(|v| (*v, Some(name))));
+            }
             "block" => {
                 let last = n.named_children(&mut w).filter(|c| !c.is_extra()).last();
-                values.extend(last.filter(|l| !text(*l).ends_with(';')));
+                go(last.filter(|l| !text(*l).ends_with(';')));
             }
             // `Box::new(move || …)`, `Some(…)`; and `async { … }.boxed()`.
             "call_expression" => {
@@ -87,33 +98,113 @@ pub(crate) fn given<'t>(body: Node<'t>, source: &str, rust: bool) -> Given {
                     continue;
                 };
                 match wraps(text(f)) {
-                    true => values.extend(n.child_by_field_name("arguments")),
+                    true => go(n.child_by_field_name("arguments")),
                     false => {
                         let f = as_written(text(f));
-                        calls.extend(f.split("::<").next().map(str::to_string));
+                        calls.extend(f.split("::<").next().map(|f| (f.to_string(), by)));
                     }
                 }
                 let on = f.child_by_field_name("value");
-                values.extend(on.filter(|_| f.kind() == "field_expression"));
+                go(on.filter(|_| f.kind() == "field_expression"));
             }
             "function_item" | "await_expression" => {}
-            _ => values.extend(n.named_children(&mut w)),
+            _ => values.extend(n.named_children(&mut w).map(|n| (n, by))),
         }
     }
-    Given { closures, calls }
+    named.retain(|_, of| of.iter().any(|v| is_closure(*v)));
+    let by_name = closures.iter().any(|c| c.1.is_some()) || calls.iter().any(|c| c.1.is_some());
+    let used = match by_name && !rust {
+        true => used(body, source, &back, &named),
+        false => HashSet::new(),
+    };
+    let only_back = |by: &Option<&str>| by.is_none_or(|by| !used.contains(by));
+    Given {
+        closures: (closures
+            .into_iter()
+            .filter(|c| only_back(&c.1))
+            .map(|c| c.0))
+        .collect(),
+        calls: (calls.into_iter().filter(|c| only_back(&c.1)).map(|c| c.0)).collect(),
+    }
 }
 
-/// Whether a function of the library keeps what it is given: `Box::new`.
+/// The names that a function of Go reads for something else than to give back
+/// what they hold: `t.Cleanup(f); return f`. That a closure names itself is
+/// none.
+fn used<'s>(
+    body: Node<'_>,
+    source: &'s str,
+    back: &[&'s str],
+    closures: &HashMap<&'s str, Vec<Node<'_>>>,
+) -> HashSet<&'s str> {
+    let mut names = Names::default();
+    preorder(body, |n, _| {
+        names.node(n, source, &HashSet::new(), &mut HashSet::new());
+        Visit::Descend
+    });
+    let mut none = |name| *names.uses.entry(name).or_default() -= 1;
+    back.iter().for_each(|name| none(*name));
+    for (name, of) in closures {
+        for value in of.iter().filter(|v| v.kind() != "call_expression") {
+            preorder(*value, |c, _| {
+                if is_name(c) && node_text(c, source) == *name {
+                    none(*name);
+                }
+                Visit::Descend
+            });
+        }
+    }
+    names.read()
+}
+
+/// Whether a function of the library keeps what it is given: `Box::new`. One
+/// of any other type may run it, at once or when the value is dropped.
 fn wraps(callee: &str) -> bool {
-    let name = callee.rsplit("::").next().unwrap_or("");
-    matches!(name, "new" | "from" | "pin" | "Some" | "Ok" | "Err")
+    match last_name(callee) {
+        "new" | "from" | "pin" => of_std(callee),
+        name => matches!(name, "Some" | "Ok" | "Err"),
+    }
+}
+
+/// Whether a path leads to a function of a type that only holds values:
+/// `std::rc::Rc::new`, `Vec::<u8>::new`.
+fn of_std(callee: &str) -> bool {
+    let path = callee.split("::<").next().unwrap_or(callee);
+    path.rsplit("::").take(2).any(|name| {
+        matches!(
+            name,
+            "Arc"
+                | "BTreeMap"
+                | "BTreeSet"
+                | "BinaryHeap"
+                | "Box"
+                | "Cell"
+                | "HashMap"
+                | "HashSet"
+                | "LazyCell"
+                | "LazyLock"
+                | "LinkedList"
+                | "ManuallyDrop"
+                | "Mutex"
+                | "OnceCell"
+                | "OnceLock"
+                | "Option"
+                | "Pin"
+                | "Rc"
+                | "RefCell"
+                | "RwLock"
+                | "Vec"
+                | "VecDeque"
+        )
+    })
 }
 
 /// What a value is made of: of `[]check{pays(6), other}` the call and the name,
 /// of `Some(mk(2))` that in it as well.
-fn parts<'t>(value: Node<'t>, source: &str, out: &mut Vec<Node<'t>>) {
+fn parts<'t>(value: Node<'t>, source: &str, plain: &HashSet<&str>, out: &mut Vec<Node<'t>>) {
     let mut left = vec![value];
     while let Some(n) = left.pop() {
+        crate::walk::count(1);
         let part = |field: &str| n.child_by_field_name(field);
         match n.kind() {
             "identifier" => out.push(n),
@@ -134,6 +225,7 @@ fn parts<'t>(value: Node<'t>, source: &str, out: &mut Vec<Node<'t>>) {
                 left.extend(n.named_child(0));
             }
             "expression_statement" if !stands(n) => {}
+            "struct_expression" if !is_plain(n, source, plain) => {}
             "expression_statement"
             | "arguments"
             | "argument_list"
@@ -141,15 +233,15 @@ fn parts<'t>(value: Node<'t>, source: &str, out: &mut Vec<Node<'t>>) {
             | "tuple_expression"
             | "reference_expression"
             | "parenthesized_expression"
-            | "struct_expression"
-            | "field_initializer_list"
-            | "field_initializer"
-            | "shorthand_field_initializer"
             | "else_clause"
             | "type_cast_expression"
             | "unsafe_block"
             | "match_block"
             | "expression_list"
+            | "struct_expression"
+            | "field_initializer_list"
+            | "field_initializer"
+            | "shorthand_field_initializer"
             | "composite_literal"
             | "literal_value"
             | "literal_element"
@@ -160,7 +252,34 @@ fn parts<'t>(value: Node<'t>, source: &str, out: &mut Vec<Node<'t>>) {
     }
 }
 
+/// The structs of a file of Rust that nothing in it says how to drop.
+fn plain<'s>(root: Node<'_>, source: &'s str) -> HashSet<&'s str> {
+    let (mut structs, mut drops) = (HashSet::new(), HashSet::new());
+    preorder(root, |n, _| {
+        let part = |field: &str| {
+            let of = n.child_by_field_name(field);
+            let of = of.map_or("", |of| node_text(of, source));
+            last_name(of.split('<').next().unwrap_or(of).trim())
+        };
+        match n.kind() {
+            "struct_item" => structs.insert(part("name")),
+            "impl_item" if part("trait") == "Drop" => drops.insert(part("type")),
+            _ => false,
+        };
+        Visit::Descend
+    });
+    structs.retain(|name| !drops.contains(name));
+    structs
+}
+
+/// Whether this is `Q { … }` of one of those.
+fn is_plain(n: Node<'_>, source: &str, plain: &HashSet<&str>) -> bool {
+    let name = n.child_by_field_name("name");
+    name.is_some_and(|name| plain.contains(node_text(name, source).trim()))
+}
+
 fn children(n: Node<'_>) -> Vec<Node<'_>> {
+    crate::walk::count(n.named_child_count());
     let mut w = n.walk();
     n.named_children(&mut w).filter(|c| !c.is_extra()).collect()
 }
@@ -169,7 +288,11 @@ fn children(n: Node<'_>) -> Vec<Node<'_>> {
 /// `if a { mk(2) } else { mk(3) }`, without a `;`.
 fn stands(statement: Node<'_>) -> bool {
     let what = statement.named_child(0).map_or("", |c| c.kind());
-    matches!(what, "if_expression" | "match_expression") && statement.child_count() == 1
+    let is = matches!(
+        what,
+        "if_expression" | "match_expression" | "block" | "unsafe_block"
+    );
+    is && statement.child_count() == 1
 }
 
 /// The calls in a file of Go or Rust whose value is dropped. A value is handed
@@ -178,6 +301,7 @@ fn stands(statement: Node<'_>) -> bool {
 /// reads, in `drop` and the like, and where it is only compared with `nil`.
 pub(crate) fn dropped(root: Node<'_>, source: &str) -> HashSet<Span> {
     let mut out = HashSet::new();
+    let plain = plain(root, source);
     let mut names = Names::default();
     let mut end = 0;
     preorder(root, |n, _| {
@@ -190,15 +314,9 @@ pub(crate) fn dropped(root: Node<'_>, source: &str) -> HashSet<Span> {
             end = n.end_byte();
             std::mem::take(&mut names).settle(&mut out);
         }
-        // `checks[i](t)` is read as a conversion to a type `checks[i]`.
-        if is_name(n) || n.kind() == "type_identifier" {
-            *names.uses.entry(node_text(n, source)).or_default() += 1;
-        }
         // A variable of the package may be used in any file.
         if n.kind() != "var_spec" || n.start_byte() < end {
-            for set in names.sets(n, source) {
-                names.set(&set, source, &mut out);
-            }
+            names.node(n, source, &plain, &mut out);
         }
         Visit::Descend
     });
@@ -227,6 +345,22 @@ struct Names<'s> {
 }
 
 impl<'s> Names<'s> {
+    fn node(
+        &mut self,
+        n: Node<'_>,
+        source: &'s str,
+        plain: &HashSet<&str>,
+        out: &mut HashSet<Span>,
+    ) {
+        // `checks[i](t)` is read as a conversion to a type `checks[i]`.
+        if is_name(n) || n.kind() == "type_identifier" {
+            *self.uses.entry(node_text(n, source)).or_default() += 1;
+        }
+        for set in self.sets(n, source) {
+            self.set(&set, source, plain, out);
+        }
+    }
+
     fn sets<'t>(&mut self, n: Node<'t>, source: &str) -> Vec<Set<'t>> {
         let text = |n: Node<'_>| node_text(n, source).trim();
         let list = |field: &str| {
@@ -301,7 +435,13 @@ impl<'s> Names<'s> {
             .collect()
     }
 
-    fn set(&mut self, set: &Set<'_>, source: &'s str, out: &mut HashSet<Span>) {
+    fn set(
+        &mut self,
+        set: &Set<'_>,
+        source: &'s str,
+        plain: &HashSet<&str>,
+        out: &mut HashSet<Span>,
+    ) {
         let text = |n: Node<'_>| node_text(n, source).trim();
         let mut names = Vec::new();
         for l in &set.left {
@@ -328,18 +468,20 @@ impl<'s> Names<'s> {
                 Visit::Descend
             });
             let last = names.last().copied().unwrap_or("");
-            let made = |v: &Node<'_>| makes(*v, source) || text(*v).starts_with("append(");
+            let made = |v: &Node<'_>| makes(*v, source, plain) || text(*v).starts_with("append(");
             if set.declares {
                 self.locals.extend(&names);
             }
-            if set.declares && set.values.iter().all(|v| makes(*v, source)) {
+            if set.declares && set.values.iter().all(|v| makes(*v, source, plain)) {
                 self.made.insert(last);
             } else if !set.values.iter().all(made) {
                 self.made.remove(last);
             }
         }
         let mut of = Vec::new();
-        set.values.iter().for_each(|v| parts(*v, source, &mut of));
+        set.values
+            .iter()
+            .for_each(|v| parts(*v, source, plain, &mut of));
         let (from, calls): (Vec<_>, Vec<_>) = of.into_iter().partition(|n| is_name(*n));
         let from: Vec<&str> = from.into_iter().map(text).collect();
         // Neither side is a use of its names.
@@ -365,12 +507,22 @@ impl<'s> Names<'s> {
         kept.1.extend(from);
     }
 
-    fn settle(mut self, out: &mut HashSet<Span>) {
-        let used = |n: &str| self.uses.get(n).is_some_and(|u| *u > 0) || !self.locals.contains(n);
-        let mut read: Vec<&str> = self.kept.keys().copied().filter(|n| used(n)).collect();
-        while let Some(name) = read.pop() {
-            read.extend(self.kept.remove(name).unwrap_or_default().1);
+    /// The names that are read, or whose value goes into one that is. What
+    /// was kept in others stays.
+    fn read(&mut self) -> HashSet<&'s str> {
+        let used = self.uses.iter().filter(|(_, u)| **u > 0).map(|u| *u.0);
+        let others = self.kept.keys().filter(|n| !self.locals.contains(**n));
+        let mut left: Vec<&str> = used.chain(others.copied()).collect();
+        let mut read = HashSet::new();
+        while let Some(name) = left.pop() {
+            read.insert(name);
+            left.extend(self.kept.remove(name).unwrap_or_default().1);
         }
+        read
+    }
+
+    fn settle(mut self, out: &mut HashSet<Span>) {
+        self.read();
         out.extend(self.kept.into_values().flat_map(|k| k.0));
     }
 }
@@ -386,15 +538,18 @@ fn last_name(callee: &str) -> &str {
 }
 
 /// Whether a value is a list or a struct that nobody else has.
-fn makes(value: Node<'_>, source: &str) -> bool {
+fn makes(value: Node<'_>, source: &str, plain: &HashSet<&str>) -> bool {
     let f = value.child_by_field_name("function");
     match value.kind() {
-        "composite_literal" | "struct_expression" => true,
+        "composite_literal" => true,
+        "struct_expression" => is_plain(value, source, plain),
         "unary_expression" => node_text(value, source).trim().ends_with('}'),
         "macro_invocation" => node_text(value, source).starts_with("vec!"),
         _ => f.is_some_and(|f| {
-            let name = last_name(node_text(f, source));
-            matches!(name, "make" | "new" | "default" | "with_capacity")
+            let callee = node_text(f, source).trim();
+            matches!(callee, "make" | "new")
+                || matches!(last_name(callee), "new" | "default" | "with_capacity")
+                    && of_std(callee)
         }),
     }
 }
