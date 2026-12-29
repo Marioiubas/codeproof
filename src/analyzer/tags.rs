@@ -54,6 +54,9 @@ pub enum Over {
     /// A call with a title and a function, `itIf(ci)("pays", () => …)`: a
     /// test, but whether it runs is not known.
     Call(TitledCall),
+    /// Such a call with tests in it, from this line to that one: a suite
+    /// that is not read as one, `describeIf(ci)("pay", …)`.
+    Suite(TitledCall, usize, usize),
     /// A test comes next, or ends there, but it is not about that one.
     Apart,
     /// Nothing that looks like a test.
@@ -63,8 +66,12 @@ pub enum Over {
 /// The title of a call, and those of the calls around it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TitledCall {
+    pub line: usize,
     pub title: String,
     pub suites: Vec<String>,
+    /// It can declare a test, going by what is called: `describe`, `app.get`
+    /// and a method of an object that the file makes itself do not.
+    pub is_test: bool,
 }
 
 /// A call with a title, its rows, and which one is around it.
@@ -73,6 +80,7 @@ struct Called {
     end: usize,
     title: String,
     up: Option<usize>,
+    is_test: bool,
 }
 
 impl Called {
@@ -82,8 +90,10 @@ impl Called {
         let mut suites: Vec<String> = around.map(|i| all[i].title.clone()).collect();
         suites.reverse();
         TitledCall {
+            line: self.from + 1,
             title: self.title.clone(),
             suites,
+            is_test: self.is_test,
         }
     }
 }
@@ -693,10 +703,8 @@ impl<'s> Tags<'s> {
         // Where the tests of a requirement begin, and the last row of all up
         // to that one.
         let mut by_id: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
-        let mut names: BTreeSet<(&str, &str)> = BTreeSet::new();
         for t in &order {
             for id in &t.requirement_ids {
-                names.insert((id, &t.name));
                 let of = by_id.entry(id).or_default();
                 let end = of.last().map_or(0, |l| l.1).max(t.end_line.max(t.line) - 1);
                 of.push((t.line - 1, end));
@@ -742,6 +750,20 @@ impl<'s> Tags<'s> {
         for c in &all {
             calls.entry(c.from).or_insert(c);
         }
+        // The tests of each requirement, with the suite around each.
+        let rows = order.iter().map(|t| t.line - 1);
+        let mut names: BTreeSet<(&str, &str, Option<&str>)> = BTreeSet::new();
+        let mut named: BTreeSet<(&str, &str)> = BTreeSet::new();
+        for (t, suite) in order.iter().zip(suites_of(&calls, rows)) {
+            for id in &t.requirement_ids {
+                names.insert((id, &t.name, suite));
+                named.insert((id, &t.name));
+            }
+        }
+        let is_live = |id: &str, name: &str, suite: Option<&str>| match suite {
+            None => named.contains(&(id, name)),
+            Some(_) => names.contains(&(id, name, suite)) || names.contains(&(id, name, None)),
+        };
         // Those around a tag, the innermost last.
         let (mut next_call, mut open) = (calls.values().peekable(), Vec::<&Called>::new());
         let mut out = Vec::new();
@@ -761,24 +783,23 @@ impl<'s> Tags<'s> {
                 t.row
             };
             let (code, dead) = below[t.row];
+            let suite = open.iter().rfind(|c| c.from < t.row);
+            let suite = suite.map(|c| c.title.as_str());
             for id in t.ids.iter().filter(|id| !within(id, t.row)) {
                 // Over something with tests in it, or above all of the file.
                 let described = by_id.contains_key(id.as_str())
                     && (head.is_none_or(|head| t.row < head)
                         || test_in(code, reach.get(&code).copied().unwrap_or(code)));
                 let over = match calls.get(&touched).or(around).copied() {
-                    _ if dead
-                        && self
-                            .dead_name(t.row)
-                            .is_some_and(|n| names.contains(&(id, n))) =>
-                    {
+                    _ if dead && self.dead_name(t.row).is_some_and(|n| is_live(id, n, suite)) => {
                         continue;
                     }
                     _ if dead => Over::CommentedOut,
                     Some(c) if begins(id, touched, c.end) => continue,
                     Some(c) if !test_in(c.from, c.end) => Over::Call(c.of(&all)),
-                    // A suite that is not read as one: `describeIf(ci)("pay", …)`.
-                    Some(_) if !begins(id, code, code) => Over::Nothing,
+                    Some(c) if !begins(id, code, code) => {
+                        Over::Suite(c.of(&all), c.from + 1, c.end + 1)
+                    }
                     _ if begins(id, code, code) => continue,
                     _ if alone && test_in(code, code) => Over::Apart,
                     // `}); // @req(X)`
@@ -902,6 +923,65 @@ fn is_no_test(name: &str) -> bool {
     )
 }
 
+/// The title of the innermost call around each of these rows, which are in
+/// order.
+fn suites_of<'c>(
+    calls: &BTreeMap<usize, &'c Called>,
+    rows: impl Iterator<Item = usize>,
+) -> Vec<Option<&'c str>> {
+    let (mut next, mut open) = (calls.values().peekable(), Vec::<&Called>::new());
+    let around = rows.map(|row| {
+        while let Some(c) = next.next_if(|c| c.from < row) {
+            while open.pop_if(|o| o.end < c.from).is_some() {}
+            open.push(*c);
+        }
+        while open.pop_if(|o| o.end < row).is_some() {}
+        open.last().map(|c| c.title.as_str())
+    });
+    around.collect()
+}
+
+/// Whether what is called can declare a test: not a suite, a step or a route,
+/// and no method of an object of the file's own (`log.group`), as `own` says.
+fn can_declare(name: &str, last: &str, own: impl Fn(&str) -> bool) -> bool {
+    let suite = ["describe", "suite"].iter().any(|s| last.starts_with(s));
+    let other = [
+        "context", "step", "group", "get", "post", "put", "patch", "delete", "head", "options",
+        "all", "use", "route",
+    ];
+    let object = name.split_once('.').map(|(object, _)| object);
+    !suite && !other.contains(&last) && (is_test_call(name) || !object.is_some_and(own))
+}
+
+/// The objects that a script makes itself, or that are always there: `const
+/// log = {`. One that it takes from another file, or that holds `it`, can have
+/// a wrapper.
+fn own_objects<'s>(lines: &[&'s str]) -> BTreeSet<&'s str> {
+    let mut own = BTreeSet::from(["process", "console", "window", "document"]);
+    let tells = |text: &str| {
+        let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+        words.any(|w| matches!(w, "require" | "import" | "it" | "test"))
+    };
+    // The one whose value goes on over the next lines.
+    let mut open = None;
+    for line in lines {
+        let l = line.trim_start();
+        let l = l.strip_prefix("export ").unwrap_or(l);
+        let made = ["const ", "let ", "var "].iter();
+        let made = made.filter_map(|k| l.strip_prefix(k));
+        if let Some((name, value)) = made.filter_map(|l| l.split_once('=')).next() {
+            let name = name.split(':').next().unwrap_or(name).trim();
+            open = (!tells(value)).then_some(name);
+            own.extend(open);
+        } else if line.starts_with('}') {
+            open = None;
+        } else if let Some(name) = open.filter(|_| tells(l)) {
+            own.remove(name);
+        }
+    }
+    own
+}
+
 /// The calls that look like a test, `itIf(ci)("pays", () => …)`, `it_slow
 /// "pays" do`, in the order of the source, and the last row of what begins on
 /// each row.
@@ -921,6 +1001,11 @@ fn titled_calls(
     let mut open: Vec<(usize, usize)> = Vec::new();
     let mut statement = (0, 0);
     let indents: Vec<usize> = lines.iter().map(|l| indent(l)).collect();
+    let own = if script {
+        own_objects(lines)
+    } else {
+        BTreeSet::new()
+    };
     let text = |n: Node<'_>| node_text(n, source);
     preorder(root, |n, _| {
         let (at, end) = (n.start_position(), n.end_position().row);
@@ -991,6 +1076,7 @@ fn titled_calls(
                 end,
                 title,
                 up,
+                is_test: can_declare(name, &last, |object| own.contains(object)),
             });
         }
         Visit::Descend
@@ -998,8 +1084,8 @@ fn titled_calls(
     (out, reach)
 }
 
-/// The calls of `files` that have one of these titles and are in no test and
-/// around none. Only files that write such a title are read again.
+/// The calls of `files` that can declare a test of one of these titles and are
+/// in no test and around none. Only files that write such a title are read again.
 pub fn calls_titled(
     files: &[ScannedFile],
     tests: &[TestCase],
@@ -1020,7 +1106,8 @@ pub fn calls_titled(
         };
         let lines: Vec<&str> = f.source.lines().collect();
         let (calls, _) = titled_calls(Some(f.language), tree.root_node(), &f.source, &lines);
-        let meant = calls.iter().filter(|c| titles.contains(&*c.title));
+        let meant = calls.iter();
+        let meant = meant.filter(|c| c.is_test && titles.contains(&*c.title));
         let mut meant: Vec<&Called> = meant.collect();
         for t in by_file.get(&*f.rel_path).into_iter().flatten() {
             let (line, end) = (t.line - 1, t.end_line.max(t.line) - 1);

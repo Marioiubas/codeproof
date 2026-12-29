@@ -440,22 +440,35 @@ fn computed_like(test: &TestCase, other: &TestCase, itself: bool) -> String {
 /// For each of these calls, whether it is a test whose result shows that it
 /// passed: `passes` are what [`match_results_about`] found so. A result that
 /// is called like the call is of it whatever else can have such a title, as
-/// long as no other of the calls of the project, `all`, has it too, and no
-/// result of that name is a skip or a failure. `files` are those of the tests.
-pub(crate) fn calls_that_passed<'f>(
+/// long as nothing else is known that has it too, and no result of that name
+/// is a skip or a failure. Others that have it are a call of the project,
+/// `all`, a test in another language, and one in a loop. A result that names
+/// another test file, or a file in another language, is none of the call.
+pub(crate) fn calls_that_passed(
     root: &Path,
     command: Option<&str>,
     obs: &ObservedTests,
-    calls: &[(&crate::analyzer::TitledCall, bool)],
+    calls: &[(&TestCase, &crate::analyzer::TitledCall, bool)],
     all: &[crate::analyzer::TitledCall],
-    files: impl Iterator<Item = &'f str>,
+    tests: &[TestCase],
 ) -> Vec<bool> {
+    let language = |file: &str| Language::from_path(Path::new(file));
+    let kin = |file: &str| match language(file) {
+        l if is_script(l) => "script".to_string(),
+        l => format!("{l:?}"),
+    };
+    let stem = |file: &str| {
+        let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+        format!("{}.*", name.split('.').next().unwrap_or(name))
+    };
+    let files = calls.iter().map(|(t, ..)| t.file.as_str());
+    let files = files.chain(tests.iter().map(|t| t.file.as_str()));
     let outside = outside::Outside::new(Some(root), command, obs, files);
     let plain = |s: &str| squeeze(s).replace(" > ", " ").replace(" \u{203a} ", " ");
-    let lengths = calls.iter().map(|(c, _)| plain(&c.title).len()).collect();
+    let lengths = calls.iter().map(|(t, ..)| plain(&t.name).len()).collect();
     let mut against = HashSet::new();
-    // By their names, the suites that passes are in, if they are told.
-    let mut passed: HashMap<String, BTreeSet<String>> = HashMap::new();
+    // By their names, the file and the suites of passes, if they are told.
+    let mut passed: HashMap<String, BTreeSet<(String, String)>> = HashMap::new();
     for r in &all_results(obs) {
         let name = plain(r.name);
         if r.outcome != Outcome::Passed || r.both {
@@ -469,29 +482,71 @@ pub(crate) fn calls_that_passed<'f>(
             Some(outside::Whose::Others | outside::Whose::Nameless)
         ) {
             let said = JsResult::new(r);
+            let file = match (said.file, outside.own_or_like(said.file)) {
+                ("", _) => String::new(),
+                // A build can have moved it.
+                (moved, None) => stem(moved),
+                (_, Some(own)) if Language::is_test_file(Path::new(&own)) => own,
+                // That of the wrapper, which calls `it` for the call.
+                (_, Some(own)) => kin(&own),
+            };
             let of = match said.class.is_empty() {
                 true => said.said,
                 false => said.class,
             };
             let of = plain(&of.replace(BETWEEN, " "));
-            passed.entry(name).or_default().insert(of);
+            passed.entry(name).or_default().insert((file, of));
         }
     }
     let mut same: HashMap<&str, Vec<&crate::analyzer::TitledCall>> = HashMap::new();
     for c in all {
         same.entry(&c.title).or_default().push(c);
     }
-    let one = |(call, passes): &(&crate::analyzer::TitledCall, bool)| {
+    let mut spoken: HashMap<&str, BTreeSet<String>> = HashMap::new();
+    for t in tests {
+        spoken.entry(&t.name).or_default().insert(kin(&t.file));
+    }
+    let project = Project::new(Some(root), tests);
+    let one = |(test, call, passes): &(&TestCase, &crate::analyzer::TitledCall, bool)| {
         let (title, suites) = (plain(&call.title), plain(&call.suites.join(" ")));
-        let of = passed.get(&title);
-        let of = |suites: &str| of.is_some_and(|of| of.contains(suites));
-        let told = !suites.is_empty()
-            && (of(&suites) || passed.contains_key(&format!("{suites} {title}")));
+        let kin = kin(&test.file);
+        let files = [&test.file, "", &kin, &stem(&test.file)];
+        let in_file = |file: &str, name: &str, suites: &str| {
+            let at = (file.to_string(), suites.to_string());
+            passed.get(name).is_some_and(|of| of.contains(&at))
+        };
+        let is = |suites: &str| files.iter().any(|f| in_file(f, &title, suites));
+        let joined = passed.get(&format!("{suites} {title}"));
+        let joined = joined.is_some_and(|of| of.iter().any(|(f, _)| files.contains(&&**f)));
+        let told = !suites.is_empty() && (is(&suites) || joined);
         let others = same.get(&*call.title).into_iter().flatten();
         let others = others.filter(|c| !told || c.suites == call.suites).count();
-        !against.contains(&title) && others < 2 && (*passes || told || of(""))
+        let sure = in_file(&test.file, &title, &suites) || in_file(&test.file, &title, "");
+        let spoken = spoken.get(&*call.title);
+        let foreign = !sure && spoken.is_some_and(|of| of.iter().any(|k| *k != kin));
+        let can_loop = || {
+            let around = told.then_some(&call.suites[..]);
+            // The call itself: `it.prop([a])("pays", …)`.
+            let is_out = |m: &titles::Made| match *m.file == *test.file {
+                true => m.line == call.line,
+                false => sure,
+            };
+            let titles = project.titles().filter(|_| is_script(language(&test.file)));
+            titles.is_some_and(|t| t.can_loop(&call.title, around, is_out))
+        };
+        can_print(&obs.formats, language(&test.file))
+            && !against.contains(&title)
+            && others < 1 + usize::from(call.is_test)
+            && !foreign
+            && (*passes || told || is(""))
+            && !can_loop()
     };
     calls.iter().map(one).collect()
+}
+
+/// Whether the results name tests in the language of `file`.
+pub(crate) fn names_tests(obs: &ObservedTests, file: &str) -> bool {
+    can_print(&obs.formats, Language::from_path(Path::new(file))) && !all_results(obs).is_empty()
 }
 
 /// What results are read for.

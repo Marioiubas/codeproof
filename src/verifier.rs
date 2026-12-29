@@ -717,7 +717,9 @@ fn first_of(all: &[String]) -> String {
 }
 
 /// Takes the tags out of `loose` that stand over a call with a title which a
-/// result shows as passed, as that of a test in this place.
+/// result shows as passed, as that of a test in this place. One over a suite
+/// that is not read as one stays; where the results name tests and none of
+/// those in it passed, it is judged like a call that did not.
 fn without_seen(
     loose: &mut Vec<(String, crate::analyzer::LooseTag)>,
     root: &Path,
@@ -732,8 +734,9 @@ fn without_seen(
             _ => None,
         }
     }
+    let is_suite = |t: &crate::analyzer::LooseTag| matches!(t.over, Over::Suite(..));
     let calls: Vec<_> = loose.iter().filter_map(|(_, t)| titled(t)).collect();
-    if calls.is_empty() {
+    if calls.is_empty() && !loose.iter().any(|(_, t)| is_suite(t)) {
         return;
     }
     let of_calls = loose.iter().filter(|(_, t)| titled(t).is_some());
@@ -760,14 +763,28 @@ fn without_seen(
     let matches =
         crate::observed_match::match_results_about(Some(root), command, observed, &all, focuses);
     let of = |t: &TestCase| matches.of(t) == Observation::Passed;
-    let seen: Vec<_> = calls.iter().copied().zip(own.iter().map(of)).collect();
+    let seen = own.iter().zip(&calls);
+    let seen: Vec<_> = seen.map(|(t, call)| (t, *call, of(t))).collect();
     let titles = calls.iter().map(|c| &*c.title).collect();
     let every = crate::analyzer::calls_titled(files, tests, &titles);
-    let files = all.iter().map(|t| t.file.as_str());
     let passed =
-        crate::observed_match::calls_that_passed(root, command, observed, &seen, &every, files);
+        crate::observed_match::calls_that_passed(root, command, observed, &seen, &every, tests);
     let mut passed = passed.into_iter();
     loose.retain(|(_, t)| titled(t).is_none() || passed.next() == Some(false));
+    let mut ran: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+    if loose.iter().any(|(_, t)| is_suite(t)) {
+        for t in tests.iter().filter(|t| of(t)) {
+            ran.entry(&t.file).or_default().insert(t.line);
+        }
+    }
+    for (file, t) in loose.iter_mut() {
+        if let Over::Suite(call, from, to) = &t.over
+            && crate::observed_match::names_tests(observed, file)
+            && !(ran.get(file.as_str())).is_some_and(|of| of.range(from..=to).next().is_some())
+        {
+            t.over = Over::Call(call.clone());
+        }
+    }
 }
 
 /// Runs AST-only static integrity & test-quality scanning without executing repository commands.
@@ -2062,7 +2079,7 @@ fn evaluate_single_requirement(
             if test {
                 (per_test_confirmed, left_out_in_source) = (false, true);
                 limitations.push(format!(
-                    "{NOT_DECLARED} that is commented out, or that is declared in a way CodeProof does not read, and no result shows it passing: {at}. The other tests do not speak for it, so the evidence level is `traced` at most. Declare it with `test` or `it` itself and let it run, or take the tag away."
+                    "{NOT_DECLARED} that is commented out, or that is declared in a way CodeProof does not read, and no result shows it passing: {at}. The other tests do not speak for it, so the evidence level is `traced` at most. Declare it with `test` or `it` itself, a suite with `describe`, and let it run, or take the tag away."
                 ));
             } else {
                 limitations.push(format!(
