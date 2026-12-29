@@ -12,7 +12,7 @@
 //! what the agent was given. Other fields are not read, but a contract is
 //! inconclusive when they show that something was missed: a canary in one
 //! of them, a tool call that `tool_calls` does not have, or arguments that
-//! `args` does not.
+//! `args` does not. The order of the calls is that of `tool_calls`.
 //!
 //! Contracts (TOML):
 //! ```toml
@@ -110,7 +110,7 @@
 //! Every contract takes `max` (default 0): the number of violating runs
 //! tolerated.
 
-use super::otel_read::{Call, calls_in, same_arguments, words};
+use super::otel_read::{Call, calls_in, given, same_arguments, words};
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, SourceRef, Subject, SubjectKind,
     sha256_hex,
@@ -121,7 +121,7 @@ use anyhow::{Context, Result, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -625,37 +625,53 @@ fn calls_unrecorded(v: &Value) -> Option<String> {
 /// The first call in a field of `run` that is not read, and that `tool_calls`
 /// does not have: an empty list beside a transcript with calls read as a run
 /// without any (1.0.0-rc.12 audit). A transcript that repeats the listed
-/// calls is fine.
+/// calls is fine, as often as it does under the same ids. In which order they
+/// are there is not compared.
 fn calls_elsewhere(run: &Trace) -> Option<String> {
-    let mut listed = HashSet::new();
+    let mut listed: HashMap<String, usize> = HashMap::new();
     for c in &run.tool_calls {
         let call = Call {
             name: c.name.clone(),
-            args: c.args.clone(),
+            args: given(&c.args),
             ..Call::default()
         };
-        listed.extend(call.key());
-        listed.insert(c.name.clone());
+        for key in call.key().into_iter().chain([c.name.clone()]) {
+            *listed.entry(key).or_default() += 1;
+        }
     }
     let fields = run.unread.iter().map(|(k, v)| (k.clone(), k, v));
     let in_calls = run.tool_calls.iter().flat_map(|c| {
+        // What the call returned is not the model's.
+        let returned = |k: &str| (words(k).iter()).any(|w| w == "output" || w == "result");
         let unread = c.unread.iter();
+        let unread = unread.filter(move |(k, v)| !(v.is_string() && returned(k)));
         unread.map(|(k, v)| (format!("{}.{k}", c.name), k, v))
     });
     fields.chain(in_calls).find_map(|(at, k, v)| {
         let (calls, unreadable) = calls_in(k, v);
         // Without its arguments a call is known by its name.
-        let known = |c: &Call| listed.contains(&c.key().unwrap_or_else(|| c.name.clone()));
+        let key = |c: &Call| c.key().unwrap_or_else(|| c.name.clone());
         // LangChain repeats a streamed call with its id and an empty `input`.
-        let ids = calls.iter().filter(|c| known(c)).map(|c| (&c.id, &c.name));
-        let ids: HashSet<_> = ids.filter(|(id, _)| !id.is_empty()).collect();
         let empty = |v: &Value| v.is_null() || v.as_object().is_some_and(|o| o.is_empty());
-        let again = |c: &Call| empty(&c.args) && ids.contains(&(&c.id, &c.name));
-        if let Some(c) = calls.iter().find(|c| !known(c) && !again(c)) {
-            return Some(format!(
-                "`{at}`, which is not read, has a call of {:?} that `tool_calls` does not: list every call of the run there, and what came before it in `input`",
-                c.name
-            ));
+        let whole = calls.iter().filter(|c| !empty(&c.args) && !c.id.is_empty());
+        let whole: HashSet<_> = whole.map(|c| (&c.id, &c.name)).collect();
+        let mut ids: HashMap<String, HashSet<&str>> = HashMap::new();
+        for c in &calls {
+            if empty(&c.args) && whole.contains(&(&c.id, &c.name)) {
+                continue;
+            }
+            let key = key(c);
+            let known = listed.get(&key).copied().unwrap_or_default();
+            let ids = ids.entry(key).or_default();
+            if !c.id.is_empty() {
+                ids.insert(&c.id);
+            }
+            if known < ids.len().max(1) {
+                return Some(format!(
+                    "`{at}`, which is not read, has a call of {:?} that `tool_calls` does not: list every call of the run there, each time it was made, and what came before it in `input`",
+                    c.name
+                ));
+            }
         }
         unreadable.map(|why| format!("`{at}`, which is not read, seems to have calls: {why}"))
     })
@@ -666,10 +682,14 @@ fn calls_elsewhere(run: &Trace) -> Option<String> {
 fn other_arguments(c: &ToolCall) -> Option<String> {
     let differ = |(k, v): (&String, &Value)| {
         let w = words(k);
-        let w: Vec<&str> = w.iter().map(String::as_str).collect();
-        let named = w
-            .iter()
-            .any(|w| w.trim_end_matches('s') == "argument" || *w == "args")
+        let mut w: Vec<&str> = w.iter().map(String::as_str).collect();
+        // `args_hash` and `parsed_args` are made from them.
+        while w.len() > 1 && matches!(w.last(), Some(&("json" | "str" | "string" | "raw"))) {
+            w.pop();
+        }
+        let own = !matches!(w.first(), Some(&("parsed" | "validated")));
+        let last = w.last().copied().unwrap_or_default();
+        let named = (own && (last.trim_end_matches('s') == "argument" || last == "args"))
             || matches!(
                 w[..],
                 ["input" | "inputs" | "params" | "parameters" | "kwargs"]
