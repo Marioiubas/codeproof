@@ -2610,7 +2610,7 @@ fn leans_on_unexplained(killed: usize, survived: usize, infra: usize, min_score:
 
 fn unexplained(score: f64, infra: usize, min_score: f64) -> String {
     format!(
-        "The mutation score {score:.1}% leaves out {infra} mutant(s), not confirmed as killed: the run failed and named no failed test or error, or did not start. If they lived, it would be below the required {min_score:.1}%. Run the test command with such a mutant by hand; a test has to fail, not something else that ends the run (`os._exit(1)`)"
+        "The mutation score {score:.1}% leaves out {infra} mutant(s), not confirmed as killed: the run failed and named no failed test or error, or did not start. If they lived, it would be below the required {min_score:.1}%. Run the test command with such a mutant by hand; a test has to fail, not something else that ends the run (`os._exit(1)`). If a linter or type checker in the test command refused it, run that apart from the tests"
     )
 }
 
