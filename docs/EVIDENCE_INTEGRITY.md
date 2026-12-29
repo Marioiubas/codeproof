@@ -135,6 +135,8 @@ What else rests on requirements goes by the same rule:
 - `software.verification` is the verdict that all requirements are met. A rule about it relies on each requirement that no rule is about, and so does `require_all_checks_pass`. They are unresolved until those tests were seen to run, or a rule about `requirement.*` states the level that is enough.
 - `tests.suite` says that the suite passed and nothing of requirements. It counts, and where no rule asks for the requirements, the decision has a warning that names those whose tests were not seen to run.
 
+*Limits.* Two things do not lower the level of a requirement, and are not among its `limitations`: an entry of its `tests` that matches no test, beside one that does, and a test with its tag in a path that `[project].exclude` or a built-in exclude names (the gate warns of the files that are left out, not of the requirement). In both, the tests that are found speak for it. Both are settings, and a change can edit them: put `codeproof.toml` under `[protect] paths` of the policy, so that such a change needs an approval.
+
 A requirement is not refused when one of its behavioural contracts held in the run (`--run-contracts`), when it is `confirmed`, or when the evidence is formal or statistical. Mutants that were killed are not enough without a runner that names its tests: they show that some test failed, and the report does not say which. The default gate and `verify` do not change: to have `verify` ask for a level, set `[thresholds] min_evidence_level`. Under strict acceptance, a policy layer cannot state a level below `tested` where the layers above it are silent ([OPERATIONS.md](OPERATIONS.md#which-layer-wins)).
 
 ### AegisQ reports

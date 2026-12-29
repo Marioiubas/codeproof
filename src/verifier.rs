@@ -403,7 +403,8 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         expected_failures.unwrap_or_default(),
     );
     if let Some(observed) = test_run.as_ref().and_then(|t| t.observed_tests.as_ref()) {
-        without_seen(&mut loose, &root, command, observed, &tests, &focuses);
+        let sources = (&scanned_files[..], &tests[..]);
+        without_seen(&mut loose, &root, command, observed, sources, &focuses);
     }
     let requirements = evaluate_requirements(
         &config.requirements,
@@ -712,12 +713,22 @@ fn without_seen(
     root: &Path,
     command: Option<&str>,
     observed: &ObservedTests,
-    tests: &[TestCase],
+    (files, tests): (&[ScannedFile], &[TestCase]),
     focuses: &[crate::analyzer::subtests::Focus],
 ) {
-    let called = |file: &String, tag: &crate::analyzer::LooseTag| match &tag.over {
-        Over::Call(title) => Some(TestCase {
-            name: title.clone(),
+    let titled = |tag: &crate::analyzer::LooseTag| match &tag.over {
+        Over::Call(call) => Some(call.clone()),
+        _ => None,
+    };
+    let calls: Vec<_> = loose.iter().filter_map(|(_, t)| titled(t)).collect();
+    if calls.is_empty() {
+        return;
+    }
+    let of_calls = loose.iter().filter(|(_, t)| titled(t).is_some());
+    let own: Vec<TestCase> = of_calls
+        .zip(&calls)
+        .map(|((file, tag), call)| TestCase {
+            name: call.title.clone(),
             file: file.clone(),
             line: tag.line,
             end_line: tag.line,
@@ -726,21 +737,25 @@ fn without_seen(
             requirement_ids: Vec::new(),
             kind: Default::default(),
             reported_as: Vec::new(),
-            scope: Vec::new(),
+            scope: call.suites.clone(),
             titles: Vec::new(),
             only_stand_ins: false,
-        }),
-        _ => None,
-    };
-    let mut all: Vec<TestCase> = loose.iter().filter_map(|(f, t)| called(f, t)).collect();
-    if all.is_empty() {
-        return;
-    }
+        })
+        .collect();
+    let mut all = own.clone();
     all.dedup();
     all.extend(tests.iter().cloned());
     let matches =
         crate::observed_match::match_results_about(Some(root), command, observed, &all, focuses);
-    loose.retain(|(f, t)| called(f, t).is_none_or(|c| matches.of(&c) != Observation::Passed));
+    let of = |t: &TestCase| matches.of(t) == Observation::Passed;
+    let seen: Vec<_> = calls.iter().zip(own.iter().map(of)).collect();
+    let titles = calls.iter().map(|c| &*c.title).collect();
+    let every = crate::analyzer::calls_titled(files, tests, &titles);
+    let files = all.iter().map(|t| t.file.as_str());
+    let passed =
+        crate::observed_match::calls_that_passed(root, command, observed, &seen, &every, files);
+    let mut passed = passed.into_iter();
+    loose.retain(|(_, t)| titled(t).is_none() || passed.next() == Some(false));
 }
 
 /// Runs AST-only static integrity & test-quality scanning without executing repository commands.
@@ -2263,7 +2278,7 @@ fn evaluate_single_requirement(
             required.label(),
             match required {
                 _ if left_out_in_source => {
-                    " (a test of it is skipped or commented out, see the limitations: let it run, or take the requirement off it)"
+                    " (a test of it is skipped, commented out, or declared in a way CodeProof does not read, see the limitations: let it run, declare it with `test` or `it` itself, or take the requirement off it)"
                 }
                 EvidenceLevel::Confirmed => " (run with --mutate or add behavioural contracts)",
                 EvidenceLevel::Tested => " (use a runner output that names each test)",
