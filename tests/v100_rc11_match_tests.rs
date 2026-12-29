@@ -1109,11 +1109,7 @@ fn a_start_that_is_not_read_has_a_remark_beside_a_namesake() {
             true,
         ),
         // Its lines are evidence of another kind.
-        (
-            &unit,
-            "D=../b; cd $D && python3 -m unittest -v".to_string(),
-            true,
-        ),
+        (&unit, "cd $D && python3 -m unittest -v".to_string(), true),
         (&unit, "python3 -m unittest -v".to_string(), false),
     ] {
         let r = with_tools("a", files, &command, "", &tools);
@@ -1125,6 +1121,10 @@ fn a_start_that_is_not_read_has_a_remark_beside_a_namesake() {
             "{command}: {said}"
         );
     }
+    // Here the command says that it is the other one (rc.12).
+    let command = "D=../b; cd $D && python3 -m unittest -v";
+    let r = with_tools("a", &unit, command, "", &tools);
+    assert_eq!(r[0]["evidence_level"], "traced", "{}", r[0]);
 }
 
 // The same review: a Makefile whose variables double each other took all the

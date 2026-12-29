@@ -41,6 +41,7 @@ mod tags;
 mod unwaited;
 pub(crate) mod unwritten;
 
+pub(crate) use tags::with_all_suites;
 pub use tags::{
     LooseTag, Over, TitledCall, UnboundTag, calls_titled, is_req_id, unbound_tags,
     unbound_tags_notes,

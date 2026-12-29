@@ -67,9 +67,11 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    title: another call of the project (in the same suites, where the result
    names them), a test in another language, or a test in a loop of JavaScript
    whose titles can turn out so. A result that names another test file or a
-   file in another language is none of the call. A suite, a step, a route and
-   a method of an object that the file makes itself (`log.group("pays", …)`)
-   have no title of a test.
+   file in another language is none of the call. A suite, a step, a route
+   (`app.get("/pays", …)`) and a method of `console`, `process`, `window` or
+   `document` have no title of a test. Every other call has one, also that of
+   an object which the file makes itself (`log.group("pays", …)`): what is
+   behind it is not looked into.
    *Gaps.* A second call is not seen when its title is a variable that a
    wrapper is given (`now(T, () => …)`), when its loop stands in a function
    with a name, which looks like the wrapper itself (`const itDb = (n, f) =>
@@ -78,7 +80,10 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    The same call with tests in its body is a suite of a wrapper
    (`describeIf(ci)("pay", () => { it(…) })`). A tag over one is a limitation,
    and keeps the level at `traced` where the results name tests and none of
-   those in its body passed.
+   those in its body passed. Whether one did is asked of the same matching as
+   for `describe`, with the wrapper read as one (`observed_match::reading`); a
+   suite of RSpec is found by the titles around the test
+   (`observed_match::ruby_tests_that_passed`).
    Other tags that bind to no test (a title that is not written out, a call
    without a function, a hook, a helper) are only a limitation of the
    requirement. One at the head of a file or directly over a suite, whose

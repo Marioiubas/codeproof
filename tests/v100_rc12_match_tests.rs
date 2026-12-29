@@ -1329,6 +1329,16 @@ fn a_directory_that_is_changed_out_of_sight_has_a_remark() {
         ("a/env.sh", env),
         ("a/far.sh", "log() {\n  echo \"$1\"\n}\nexport CI=1\n"),
         (
+            "a/lib.sh",
+            "# as in ../b: loading ...\nlog() { echo \"$1 ...\"; }\ngo() { cd \"$1\"; }\nup() {\n  cd ../b\n}\nlog x\nexport PYTHONPATH=\"../b:$PYTHONPATH\"\n",
+        ),
+        (
+            "a/back.sh",
+            "cd tests\ncd ..\npushd ../b >/dev/null\npopd >/dev/null\ncd ../b\ncd -\ncd \"$PWD\"\n",
+        ),
+        ("a/to.sh", "cd \"$T\"\n"),
+        ("a/loop.sh", "for d in ../b; do\n  cd \"$d\"\ndone\n"),
+        (
             "a/.venv/bin/activate",
             "deactivate () {\n    cd /\n}\nexport V=1\n",
         ),
@@ -1345,12 +1355,24 @@ fn a_directory_that_is_changed_out_of_sight_has_a_remark() {
             ("[ -f no.sh ] && . ./no.sh; pytest -q -rA", "beside"),
             ("eval \"cd ../b\" && pytest -q -rA", "none"),
             ("C='cd ../b'; eval \"$C\"; pytest -q -rA", "none"),
-            // It ran here, as far as anybody can tell.
+            // A function goes where it is told to when it is called.
+            (". ./lib.sh; go ../b; pytest -q -rA", "none"),
+            (". ./lib.sh; up; pytest -q -rA", "none"),
+            ("eval 'go() { cd $1; }'; go ../b; pytest -q -rA", "none"),
+            ("T=../b; . ./to.sh; pytest -q -rA", "none"),
+            // Where it is cannot be told.
+            (". ./to.sh; pytest -q -rA", "beside"),
+            (". ./loop.sh; pytest -q -rA", "beside"),
+            (". ./lib.sh; go \"$SOME\"; pytest -q -rA", "beside"),
+            // It is here.
             (
                 ". ./far.sh && pytest -q -rA --junitxml=$PWD/j.xml",
-                "beside",
+                "tested",
             ),
             (". ./far.sh && pytest -q -rA $OPTS", "beside"),
+            (". ./lib.sh && log hi && pytest -q -rA", "tested"),
+            (". ./lib.sh && go . && pytest -q -rA", "beside"),
+            (". ./back.sh && pytest -q -rA", "tested"),
             // One of the values leads away.
             ("make e-q", "none"),
             ("make h-q", "none"),

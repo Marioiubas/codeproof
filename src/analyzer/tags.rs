@@ -81,6 +81,9 @@ struct Called {
     title: String,
     up: Option<usize>,
     is_test: bool,
+    /// The bytes of what is called, if it is no word that a runner has: the
+    /// `describeIf(ci)` of `describeIf(ci)("x", …)`.
+    wrapper: Option<(usize, usize)>,
 }
 
 impl Called {
@@ -941,24 +944,23 @@ fn suites_of<'c>(
     around.collect()
 }
 
-/// Whether what is called can declare a test: not a suite, a step or a route,
-/// and no method of an object of the file's own (`log.group`), as `own` says.
-/// A `step` or `group` of another file (`taken`) can be a wrapper.
-fn can_declare(
-    name: &str,
-    last: &str,
-    own: impl Fn(&str) -> bool,
-    taken: impl Fn(&str) -> bool,
-) -> bool {
+/// Whether what is called can declare a test: not a suite, a route, or a step
+/// of a framework. All else can, as only what is behind the call would tell: a
+/// test that has its title is then not taken for one that nobody saw run.
+fn can_declare(name: &str, last: &str, title: &str, taken: &BTreeSet<&str>) -> bool {
     let suite = ["describe", "suite"].iter().any(|s| last.starts_with(s));
+    let object = name.split_once('.').map(|(object, _)| object);
     let other = match last {
-        "step" | "group" | "context" => !taken(name),
+        "step" | "group" | "context" => match object {
+            Some(of) => matches!(of, "test" | "it" | "t" | "allure" | "describe" | "suite"),
+            None => !taken.contains(last),
+        },
         "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "all" | "use"
-        | "route" => true,
+        | "route" => title.starts_with(['/', '*']) || title.starts_with("http"),
         _ => false,
     };
-    let object = name.split_once('.').map(|(object, _)| object);
-    !suite && !other && (is_test_call(name) || !object.is_some_and(own))
+    let global = object.is_some_and(|o| matches!(o, "process" | "console" | "window" | "document"));
+    !(suite || other || global)
 }
 
 /// The `step`, `group` and `context` that a script takes from another file or
@@ -992,61 +994,6 @@ fn taken_steps<'s>(root: Node<'_>, source: &'s str) -> BTreeSet<&'s str> {
     out
 }
 
-/// The objects that a script makes itself, or that are always there: `const
-/// log = {`, `new Log()` of a class in it. One that comes from elsewhere, or
-/// that holds `it`, can have a wrapper.
-fn own_objects<'s>(lines: &[&'s str]) -> BTreeSet<&'s str> {
-    let mut own = BTreeSet::from(["process", "console", "window", "document"]);
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    let tells = |text: &str| {
-        let mut words = text.split(|c: char| !word(c));
-        words.any(|w| matches!(w, "require" | "import" | "it" | "test" | "extends"))
-    };
-    // The classes that hold no test and extend nothing.
-    let mut classes = BTreeSet::from(["Array", "Date", "Map", "Set", "WeakMap", "URL"]);
-    let mut open = None;
-    for line in lines {
-        let l = line.trim_start();
-        let l = l.strip_prefix("export ").unwrap_or(l);
-        if let Some(of) = l.strip_prefix("class ") {
-            let name = of.split(|c: char| !word(c)).next().unwrap_or(of);
-            open = (!tells(of)).then_some(name);
-            classes.extend(open);
-        } else if line.starts_with('}') {
-            open = None;
-        } else if let Some(name) = open.filter(|_| tells(l)) {
-            classes.remove(name);
-        }
-    }
-    let made_here = |value: &str| {
-        let value = value.trim_start();
-        let class = value.strip_prefix("new ").map(str::trim_start);
-        let class = class.and_then(|c| c.split(|c: char| !word(c)).next());
-        value.starts_with(['{', '[', '"', '\'', '`'])
-            || value.starts_with(|c: char| c.is_ascii_digit())
-            || value.is_empty()
-            || class.is_some_and(|c| classes.contains(c))
-    };
-    // The one whose value goes on over the next lines.
-    let mut open = None;
-    for line in lines {
-        let l = line.trim_start();
-        let l = l.strip_prefix("export ").unwrap_or(l);
-        let made = ["const ", "let ", "var "].iter();
-        let made = made.filter_map(|k| l.strip_prefix(k));
-        if let Some((name, value)) = made.filter_map(|l| l.split_once('=')).next() {
-            let name = name.split(':').next().unwrap_or(name).trim();
-            open = (made_here(value) && !tells(value)).then_some(name);
-            own.extend(open);
-        } else if line.starts_with('}') {
-            open = None;
-        } else if let Some(name) = open.filter(|_| tells(l)) {
-            own.remove(name);
-        }
-    }
-    own
-}
-
 /// The calls that look like a test, `itIf(ci)("pays", () => …)`, `it_slow
 /// "pays" do`, in the order of the source, and the last row of what begins on
 /// each row.
@@ -1066,11 +1013,6 @@ fn titled_calls(
     let mut open: Vec<(usize, usize)> = Vec::new();
     let mut statement = (0, 0);
     let indents: Vec<usize> = lines.iter().map(|l| indent(l)).collect();
-    let own = if script {
-        own_objects(lines)
-    } else {
-        BTreeSet::new()
-    };
     let taken = if script {
         taken_steps(root, source)
     } else {
@@ -1137,21 +1079,124 @@ fn titled_calls(
         if let Some(title) = title.filter(|_| known && (by_name || parts.iter().any(runs)))
             && !is_no_test(&last)
         {
-            let title = text(*title).trim_matches(['"', '\'', '`']).to_string();
+            let raw = || text(*title).trim_matches(['"', '\'', '`']).to_string();
+            let title = super::subtests::literal(*title, source).unwrap_or_else(raw);
             while open.pop_if(|(end, _)| *end <= n.start_byte()).is_some() {}
             let up = open.last().map(|(_, i)| *i);
             open.push((n.end_byte(), out.len()));
             out.push(Called {
                 from: at.row,
                 end,
-                title,
                 up,
-                is_test: can_declare(name, &last, |o| own.contains(o), |s| taken.contains(s)),
+                is_test: can_declare(name, &last, &title, &taken),
+                wrapper: (!is_known(name)).then(|| (called.start_byte(), called.end_byte())),
+                title,
             });
         }
         Visit::Descend
     });
     (out, reach)
+}
+
+/// The files that write one of these titles.
+fn that_write<'f>(files: &'f [ScannedFile], titles: &BTreeSet<&str>) -> Vec<&'f ScannedFile> {
+    // To look for each of many titles takes longer than to read the file.
+    let many = titles.len() > 50;
+    let quotes = |t: &str| t.contains(['\'', '"', '`', '\\', '\n', '\t']);
+    let is_in = |f: &ScannedFile, t: &str| f.source.contains(t) || quotes(t);
+    let written = |f: &&ScannedFile| many || titles.iter().any(|t| is_in(f, t));
+    files.iter().filter(written).collect()
+}
+
+/// Whether a runner of tests has this word itself: `test.describe`.
+fn is_known(name: &str) -> bool {
+    let first = name.split('.').next().unwrap_or(name);
+    let words = [
+        "describe",
+        "xdescribe",
+        "fdescribe",
+        "suite",
+        "context",
+        "feature",
+        "it",
+        "test",
+        "specify",
+        "t",
+        "RSpec",
+    ];
+    words.contains(&first)
+}
+
+/// The tests, those in the files that write one of these titles with all calls
+/// around them as suites, whatever is called there: `describeIf(ci)("x", …)`.
+/// And those files as if it were `describe`, by their paths.
+pub(crate) fn with_all_suites(
+    files: &[ScannedFile],
+    tests: &[TestCase],
+    titles: &BTreeSet<&str>,
+) -> (Vec<TestCase>, BTreeMap<String, String>) {
+    let mut out = tests.to_vec();
+    let mut texts = BTreeMap::new();
+    let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, t) in tests.iter().enumerate() {
+        by_file.entry(&t.file).or_default().push(i);
+    }
+    let open = that_write(files, titles);
+    let jobs = super::default_analysis_options().jobs;
+    let of = super::par_map(&open, jobs, |f| {
+        let of_file = by_file.get(&*f.rel_path)?;
+        let tree = super::parse_guarded(f.language, &f.source).ok()?;
+        let lines: Vec<&str> = f.source.lines().collect();
+        let (calls, _) = titled_calls(Some(f.language), tree.root_node(), &f.source, &lines);
+        let calls: BTreeMap<usize, &Called> = calls.iter().map(|c| (c.from, c)).collect();
+        let mut in_order = of_file.clone();
+        in_order.sort_by_key(|i| tests[*i].line);
+        let (mut next, mut around) = (calls.values().peekable(), Vec::<&Called>::new());
+        let mut wrappers = BTreeSet::new();
+        let placed = in_order.into_iter().map(|i| {
+            let row = tests[i].line - 1;
+            while let Some(c) = next.next_if(|c| c.from < row) {
+                while around.pop_if(|o| o.end < c.from).is_some() {}
+                around.push(*c);
+            }
+            while around.pop_if(|o| o.end < row).is_some() {}
+            // The suites that are known stay in their places.
+            let mut known = tests[i].scope.iter().peekable();
+            let mut all: Vec<String> = Vec::new();
+            for c in around.iter().take(super::scope::MAX_AROUND) {
+                if known.clone().any(|k| *k == c.title) {
+                    while let Some(k) = known.next_if(|k| **k != c.title) {
+                        all.push(k.clone());
+                    }
+                    known.next();
+                }
+                all.push(c.title.clone());
+                wrappers.extend(c.wrapper);
+            }
+            all.extend(known.cloned());
+            (i, all)
+        });
+        let placed: Vec<(usize, Vec<String>)> = placed.collect();
+        let (mut text, mut at) = (String::new(), 0);
+        for (from, to) in wrappers.into_iter().filter(|(from, to)| from < to) {
+            // One that stands in another's: `outer(…)("a", …)`.
+            if from >= at {
+                text += &f.source[at..from];
+                text += "describe";
+                text.extend(f.source[from..to].matches('\n'));
+                at = to;
+            }
+        }
+        text += &f.source[at..];
+        Some((f.rel_path.clone(), text, placed))
+    });
+    for (path, text, placed) in of.into_iter().flatten() {
+        texts.insert(path, text);
+        for (i, scope) in placed {
+            out[i].scope = scope;
+        }
+    }
+    (out, texts)
 }
 
 /// The calls of `files` that can declare a test of one of these titles and are
@@ -1165,10 +1210,7 @@ pub fn calls_titled(
     for t in tests {
         by_file.entry(&t.file).or_default().push(t);
     }
-    // To look for each of many titles takes longer than to read the file.
-    let many = titles.len() > 50;
-    let written = |f: &&ScannedFile| many || titles.iter().any(|t| f.source.contains(t));
-    let open: Vec<&ScannedFile> = files.iter().filter(written).collect();
+    let open = that_write(files, titles);
     let jobs = super::default_analysis_options().jobs;
     let of = super::par_map(&open, jobs, |f| {
         let Ok(tree) = super::parse_guarded(f.language, &f.source) else {

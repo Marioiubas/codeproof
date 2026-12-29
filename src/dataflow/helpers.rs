@@ -3800,6 +3800,11 @@ pub fn python_written(classes: &[PyClass]) -> BTreeSet<String> {
             .iter()
             .any(|w| name.contains(w))
     };
+    // The class of a gRPC service, which the real client extends too.
+    let is_grpc = |c: &PyClass, b: &str| {
+        let mut from = c.from.iter().filter(|(of, _)| *of == b);
+        b.ends_with("Stub") && from.any(|(_, m)| m.ends_with("_grpc"))
+    };
     let mut left: BTreeSet<&str> = classes.iter().map(|c| c.name.as_str()).collect();
     let mut extends: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut asked = Vec::new();
@@ -3807,7 +3812,9 @@ pub fn python_written(classes: &[PyClass]) -> BTreeSet<String> {
         for b in c.bases.iter().chain(&c.mentions) {
             if left.contains(b.as_str()) {
                 extends.entry(b).or_default().push(&c.name);
-            } else if is_mock(b) || c.from.iter().any(|(of, m)| of == b && is_mock(m)) {
+            } else if is_mock(b) && !is_grpc(c, b)
+                || c.from.iter().any(|(of, m)| of == b && is_mock(m))
+            {
                 asked.push(c.name.as_str());
             }
         }

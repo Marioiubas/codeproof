@@ -123,11 +123,22 @@ credit where none was due:** each rule that spares a valid test a finding is als
 a way to pass for a test that checks nothing. The rules were narrowed to
 what is surely right, so some valid tests are still refused.
 
-**Not reviewed a second time:** the corrections after the last round of a set
-were read in the review of the joined branch, except those after that review
-itself: about 700 lines of source on wrappers and suites, on commands that change
-the directory, on stand-ins and promise handlers, and on speed. They were checked
-with the reviewers' scripts by their authors.
+**The corrections after the last round** of a set were read in the review of the
+joined branch, and those after that review (about 600 lines of source) in one of
+their own. It found no high and five mediums, all of them brought in by these
+corrections: a suite of a wrapper that ran was refused, a call that declared no
+test had the pass of its namesake, a directory that a Makefile sets under a
+condition was taken for this one, a file that is sourced led to a refusal, and
+Python classes that extend `dict` or `Generic[T]` were taken for mocks. All five
+are corrected, with tests.
+
+**A review of those five corrections** found no high and five mediums again: the
+first four had been closed for the reported cases only, and one gave credit to a
+suite that did not run when another of its name did. The four were then done
+over by one rule each instead of by cases: suites of a wrapper go through the same
+matching as those of `describe`; every other call of a title is one that can be
+its test; and a directory is followed through functions, sourced scripts and `cd
+-` instead of being guessed from the words of a text.
 
 **What was thrown away.** A first version took an element of a table for a value
 of the tested code (T5) and credited tests that compare their own tables. It was
@@ -222,3 +233,19 @@ unless a finding above closes them. New or more exactly known:
   pass of another test of the same title when the title stands in a variable
   (`now(T, …)`), when the other test stands in a loop inside a named function,
   and in a loop in another language.
+- JavaScript: a call of the same title that declares no test (`log.group("pays",
+  …)`) takes the credit from a wrapped test that ran. Two suites of one title in
+  two files are not told apart by a result that names no file.
+- Ruby: a suite of a wrapper that did not run is credited when one of the same
+  title, put together when it runs, has a test of the same name and passed. A
+  tag on a call whose first text is not in the results (`response "201", …`), or
+  that is around `run_test!` only, keeps the level at `traced`.
+- A directory that is one or the other by a condition is inconclusive also where
+  the run was here. One that comes from the output of a command or from the
+  environment leaves a remark, as do results that name no file (TAP).
+- Makefiles: the lines of a recipe under `ifdef` are all taken to run, and a
+  variable that is set without `export` before `make` is taken to reach it. Where
+  one of them leads to a member beside with the same test, a run here is refused.
+- A closure that a helper drops is not reported when Rust gives it in a struct of
+  the project written as `crate::Plain { … }`, or when a parameter within a Go
+  helper has its name.

@@ -10,7 +10,7 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 **Skipped tests and evidence levels**
 - **A mapped test that the source skips, and that no result shows passing, keeps its requirement at `traced`,** also when the skip is suppressed with a reason or within `max_skipped_tests`. Up to now the other tests of the requirement spoke for it. The strict gate then escalates, and so does a policy with `min_evidence_level = "tested"`. **Action needed:** run the test, take the tag away, or state `min_level = "traced"`.
 - **`describe.todo` and `suite.todo`,** also `describe.todo('x')` without a function, are skipped tests (`CP002`). With a budget of 0, `verify` ends with 1.
-- **A tag over a test that is commented out, or over a call with a title that is not read as a test** (`itIf(ci)("pays", …)`), keeps the level at `traced` unless a result shows that call passing.
+- **A tag over a test that is commented out, or over a call with a title that is not read as a test** (`itIf(ci)("pays", …)`), keeps the level at `traced` unless a result shows that call passing. Another call with the same title, whatever it is, takes that away: write the test with `it` or `test`.
 
 **Test runs**
 - **`pytest -q` that prints no sum is inconclusive.** It prints no header, so a run that ended itself with exit code 0 after a failed test passed. The verbosity is read from the command, `PYTEST_ADDOPTS` and the configuration files. A log file that is only shown on failure is no console, and the report says so. The same holds for `python -m unittest`, Bun's `dots` reporter, and several runs in one command. **Action needed** where a `conftest.py` or a plugin takes the sum away: write JUnit XML and name it under `results`.
@@ -22,6 +22,7 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 **Whose result it is**
 - **One run that is given tests of two members** (`pytest tests ../b`) counts for the project only when the result cannot be the neighbour's. Before, the pass of a test of the same file and name in `../b` covered a skipped one here. The same holds for `unittest -s ../b`, `go test -C`, `cargo --manifest-path`, `mvn -f` and `gradle -p`. **Action needed** where such a run is inconclusive now: one command, with one results file, for each member.
 - **Now inconclusive as well:** a crate or a module of one name in two members that one command tests, and a run that is given more than 64 directories outside.
+- **A run in a directory that the command, a Makefile, a sourced script or a function can set to one outside the project** (`D=../b; cd $D`, `. ./go.sh`) is inconclusive where that one has the same test file. Before, it was credited with a remark. **Action needed** where the run is here: name the directory itself (`cd svc && pytest`).
 - **A list of `unittest -v` on stdout** is no evidence when stderr has the sum of a run.
 - **A test file that git ignores and that the command names** is credited with a remark.
 
@@ -63,7 +64,7 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - **`gate --log-checkpoint`** does not look at witnesses.
 - All others are in [docs/AUDIT_1.0_RC11.md](docs/AUDIT_1.0_RC11.md#known-limitations).
 
-Test suite growth: 731 to 1916 tests (+162.1%) in 109 binaries, almost all of it regression tests for the ten audits and the reviews of their fixes.
+Test suite growth: 731 to 1919 tests (+162.5%) in 109 binaries, almost all of it regression tests for the ten audits and the reviews of their fixes.
 
 ## [1.0.0-rc.11] - 2026-12-28
 

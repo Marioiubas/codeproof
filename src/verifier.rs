@@ -777,28 +777,42 @@ fn without_seen(
             ran.entry(&t.file).or_default().insert(t.line);
         }
     }
-    // Those of which no test is seen to have passed: its title may be one of
-    // several, as the suite is none that is known.
+    // Those of which no test is seen to have passed.
     let mut left = Vec::new();
     for (i, (file, t)) in loose.iter().enumerate() {
         if let Over::Suite(call, from, to) = &t.over
             && crate::observed_match::names_tests(observed, file)
             && !(ran.get(file.as_str())).is_some_and(|of| of.range(from..=to).next().is_some())
         {
-            left.push((i, file.as_str(), call, *from..=*to));
+            left.push((i, file.clone(), call.clone(), *from..=*to));
         }
     }
-    let of: Vec<_> = left
-        .iter()
-        .map(|(_, f, c, rows)| (*f, *c, rows.clone()))
-        .collect();
-    let passed = crate::observed_match::suites_that_passed(root, command, observed, &of, tests);
-    let gone: Vec<_> = (left.iter().zip(passed))
-        .filter(|(_, passed)| !passed)
-        .map(|((i, _, call, _), _)| (*i, (*call).clone()))
-        .collect();
-    for (i, call) in gone {
-        loose[i].1.over = Over::Call(call);
+    if left.is_empty() {
+        return;
+    }
+    // Two of them can have a test of one title each. The results say which one
+    // it is in, but its own suites do not: a wrapper's is none of them.
+    let titles = left.iter().map(|(_, _, call, _)| &*call.title).collect();
+    let (placed, texts) = crate::analyzer::with_all_suites(files, tests, &titles);
+    let matches = crate::observed_match::reading(texts, || {
+        crate::observed_match::match_results_about(Some(root), command, observed, &placed, focuses)
+    });
+    let mut ran: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+    for t in &placed {
+        if matches.of(t) == Observation::Passed {
+            ran.entry(&t.file).or_default().insert(t.line);
+        }
+    }
+    let of = left.iter().map(|(_, f, call, _)| (&**f, &*call.title));
+    let of = of.collect();
+    for t in crate::observed_match::ruby_tests_that_passed(observed, &placed, tests, &of) {
+        ran.entry(&t.file).or_default().insert(t.line);
+    }
+    for (i, file, call, rows) in left {
+        let of = ran.get(file.as_str());
+        if !of.is_some_and(|of| of.range(rows).next().is_some()) {
+            loose[i].1.over = Over::Call(call);
+        }
     }
 }
 

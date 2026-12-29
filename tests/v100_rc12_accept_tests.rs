@@ -1084,6 +1084,108 @@ fn a_suite_of_a_wrapper_counts_by_the_results_in_it() {
     // Two suites are called so, and one of them ran.
     let twice = format!("{both}{}", suite("redis", ""));
     told_of(&twice, &["postgres", "redis"], traced);
+    // The other one has no tag, or a title that is put together, and ran.
+    let one = format!("{}{}", js!(""), suite("postgres", ""));
+    let plain = "describe('postgres', () => {\n  it('refunds all', () => { assert.equal(refund(3, 3), 0); });\n});\n";
+    let made = "for (const db of ['postgres', 'sqlite']) describe(db, () => {\n  it('refunds all', () => { assert.equal(refund(3, 3), 0); });\n});\n";
+    told_of(&format!("{one}{plain}"), &["postgres"], traced);
+    told_of(&format!("{one}{made}"), &["postgres", "sqlite"], traced);
+    // A quote in a title.
+    let quote = format!(
+        "{}{}{}",
+        js!(""),
+        suite("the user\\'s db", ""),
+        suite("redis", "")
+    );
+    told_of(&quote, &["the user's db", "redis"], tested);
+    // Two suites of one title in others, and one of the two is skipped.
+    let around = |title: &str, how: &str| {
+        format!(
+            "describe{how}('{title}', () => {{\n{}}});\n",
+            suite("postgres", "")
+        )
+    };
+    let skipped = format!(
+        "{}{}{}",
+        js!(""),
+        around("create", ".skip"),
+        around("remove", "")
+    );
+    told_of(&skipped, &["remove postgres"], traced);
+    // The titles of the tests are put together.
+    let loops = both.replace(
+        "it('refunds all'",
+        "for (const a of [1, 2]) it(`refunds ${a}`",
+    );
+    let cases = |s: &str| {
+        let of =
+            |a: u8| format!("<testcase classname=\"{s} refunds {a}\" name=\"{s} refunds {a}\"/>");
+        of(1) + &of(2)
+    };
+    for (suites, level) in [(&["postgres", "redis"][..], tested), (&["redis"], traced)] {
+        let of: String = suites.iter().map(|s| cases(s)).collect();
+        let output = format!(
+            "<testsuites><testsuite name=\"s\"><testcase classname=\"gives the rest\" name=\"gives the rest\"/>{of}</testsuite></testsuites>"
+        );
+        let (is, _, why) = told(&[("pay.test.js", &loops)], &output);
+        assert_eq!(is, level, "{suites:?}\n{why}");
+    }
+}
+
+// What declares a suite in RSpec can put words before its title or leave one
+// out: `path "/refunds"`, `post "Pays"`.
+// @req(CP-79)
+#[test]
+fn a_suite_of_another_word_in_rspec_counts_by_the_results_in_it() {
+    let (traced, tested) = (EvidenceLevel::Traced, EvidenceLevel::Tested);
+    let path = |tag: &str, title: &str, made: &str| {
+        format!(
+            "{tag}  path \"{title}\" do\n    post \"Makes a thing\" do\n      response \"201\", \"{made}\" do\n        it \"returns a valid 201 response\" do\n          expect(refund(1, 1)).to eq(0)\n        end\n      end\n    end\n  end\n"
+        )
+    };
+    let tag = "  # @req(R1)\n";
+    let name =
+        |title: &str, made: &str| format!("Pay {title} post {made} returns a valid 201 response");
+    let own = (
+        path(tag, "/refunds", "refund made"),
+        name("/refunds", "refund made"),
+    );
+    let other = |tag: &str| {
+        (
+            path(tag, "/charges", "charge made"),
+            name("/charges", "charge made"),
+        )
+    };
+    let like = (
+        path("", "/refunds/{id}", "refund made"),
+        name("/refunds/{id}", "refund made"),
+    );
+    for (second, ran, level) in [
+        (other(tag), &[true, true][..], tested),
+        (other(""), &[true, false], tested),
+        (other(tag), &[true, false], traced),
+        (other(tag), &[false, true], traced),
+        (other(""), &[false, true], traced),
+        (like, &[false, true], traced),
+    ] {
+        let spec = format!(
+            "require_relative '../pay'\nRSpec.describe \"Pay\" do\n{tag}  it \"rests\" do\n    expect(refund(10, 4)).to eq(6)\n  end\n{}{}end\n",
+            own.0, second.0
+        );
+        let file = "file=\"./spec/pay_spec.rb\"";
+        let of: String = [&own.1, &second.1]
+            .iter()
+            .zip(ran)
+            .filter(|(_, ran)| **ran)
+            .map(|(n, _)| format!("<testcase classname=\"spec.pay_spec\" name=\"{n}\" {file}/>"))
+            .collect();
+        let xml = format!(
+            "<testsuite name=\"rspec\"><testcase classname=\"spec.pay_spec\" name=\"Pay rests\" {file}/>{of}</testsuite>"
+        );
+        let pay = ("pay.rb", "def refund(p, a) = p - a\n");
+        let (is, _, why) = told(&[pay, ("spec/pay_spec.rb", &spec)], &xml);
+        assert_eq!(is, level, "{of}\n{why}");
+    }
 }
 
 // What a file takes from elsewhere can declare a test, whatever it is called:
@@ -1116,23 +1218,37 @@ fn a_method_of_a_foreign_object_can_be_a_test() {
             "memory.check",
             traced,
         ),
-        // These declare none.
+        (
+            "const kit = require('./kit');\nconst memory = { check: kit.check };\n",
+            "memory.check",
+            traced,
+        ),
+        (
+            "const { make } = require('./kit');\nlet memory = {};\nmemory = make();\n",
+            "memory.check",
+            traced,
+        ),
+        ("const kit = require('./kit');\n", "kit.step", traced),
+        ("const { get } = require('./kit');\n", "get", traced),
+        // What is behind a call of the file's own is not looked at.
         (
             "class Log {\n  group(n, fn) {\n    fn();\n  }\n}\nconst log = new Log();\n",
             "log.note",
-            tested,
+            traced,
         ),
         (
             "const log = {\n  note: (n, fn) => fn(),\n};\n",
             "log.note",
-            tested,
+            traced,
         ),
+        // These declare none.
         (
             "const { step } = require('allure-js-commons');\n",
             "step",
             tested,
         ),
-        ("const seen = new Map();\n", "seen.set", tested),
+        ("", "console.group", tested),
+        ("", "test.step", tested),
     ] {
         let text = format!(
             "{}const {{ later }} = require('./it-if');\n{before}// @req(R1)\nlater('limits', () => {{ assert.throws(() => refund(10, 11)); }});\n{call}('limits', () => {made});\n",
@@ -1283,14 +1399,20 @@ fn what_declares_no_test_has_no_title_of_one() {
         ("describe('limits', () => { it('a', $); });\n", tested),
         ("function prep() { step('limits', $); }\n", tested),
         (
-            "const app = require('./app');\napp.get('limits', $);\n",
+            "const app = require('./app');\napp.get('/limits', $);\n",
             tested,
+        ),
+        ("console.group('limits', $);\n", tested),
+        // One that can be a test: by the word, from another file, and by a
+        // call that is not looked into.
+        (
+            "const app = require('./app');\napp.get('limits', $);\n",
+            traced,
         ),
         (
             "const log = { note: (n, g) => g() };\nlog.note('limits', $);\n",
-            tested,
+            traced,
         ),
-        // One that can be a test: by the word, and from another file.
         (
             "const u = require('./it-if');\nu.itIf(true)('limits', $);\n",
             traced,
