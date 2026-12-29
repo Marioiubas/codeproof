@@ -45,6 +45,46 @@ pub(super) const JUDGED_COMMIT: &str = "judged_commit";
 /// strict (1.0.0-rc.12).
 const FRESH_STRICT: &str = "fresh_strict";
 
+/// The attribute of the same check that says whether the fresh decision held
+/// evidence about code (1.0.0-rc.13). It is not there if that is not known.
+const JUDGED_CODE: &str = "judged_code";
+
+/// What the fresh decision of a remediation judged, as the report says it.
+///
+/// The rule: a remediation that rests on a decision about code belongs to the
+/// commit that was judged, whatever its subject is. A decision has the
+/// subjects of all of its reports in the order in which they were given, and
+/// only the first of them was looked at (1.0.0-rc.12 audit).
+pub(super) struct Judged {
+    pub commit: Option<String>,
+    /// `None` when the report does not say.
+    pub code: Option<bool>,
+}
+
+/// `None` if `report` is no remediation report.
+pub(super) fn judged_by(report: &AcceptanceReport) -> Option<Judged> {
+    let outcome = report
+        .checks
+        .iter()
+        .find(|c| c.id == "remediation.outcome")?;
+    let said = outcome.attributes.get(JUDGED_CODE);
+    let commit = outcome.attributes.get(JUDGED_COMMIT);
+    let commit = commit.map(|c| c.trim().to_ascii_lowercase());
+    Some(Judged {
+        commit: commit.filter(|c| super::gate::is_commit_id(c)),
+        code: match about_code(&report.subject) {
+            true => Some(true),
+            false => said.map(|c| c != "false"),
+        },
+    })
+}
+
+/// Whether a subject alone says that it is code of one commit.
+fn about_code(s: &Subject) -> bool {
+    let commit = s.version.as_deref().is_some_and(super::gate::is_commit_id);
+    s.kind == SubjectKind::Software || (s.kind == SubjectKind::Infrastructure && commit)
+}
+
 /// How many warnings of the fresh decision are repeated.
 const MAX_WARNINGS: usize = 10;
 
@@ -718,6 +758,14 @@ pub fn reevaluate_in(input: &RemediationInput, repo: Option<&Path>) -> Result<Ac
     if let Some(head) = &f.protection.changed_paths_head {
         c = c.attr(JUDGED_COMMIT, head.clone());
     }
+    // Infrastructure without a commit may be a cluster or files. A strict gate
+    // does not accept files that name no commit.
+    let infra = |s: &Subject| s.kind == SubjectKind::Infrastructure;
+    if f.subjects.iter().any(about_code) {
+        c = c.attr(JUDGED_CODE, "true");
+    } else if f.protection.strict || !f.subjects.iter().any(infra) {
+        c = c.attr(JUDGED_CODE, "false");
+    }
     checks.push(match f.outcome {
         Outcome::Accept => c.verdict(CheckVerdict::Pass),
         Outcome::Block => c
@@ -782,7 +830,13 @@ pub fn reevaluate_in(input: &RemediationInput, repo: Option<&Path>) -> Result<Ac
     }
     checks.push(c);
 
-    let subject = f.subjects.first().cloned().unwrap_or(Subject {
+    // The code, if there is any, and best what says of which commit it is.
+    let rank = |s: &&Subject| {
+        let commit = s.version.as_deref().is_some_and(super::gate::is_commit_id);
+        (!about_code(s), s.kind != SubjectKind::Software, !commit)
+    };
+    let subject = f.subjects.iter().min_by_key(rank).cloned();
+    let subject = subject.unwrap_or(Subject {
         kind: SubjectKind::Software,
         name: "remediation".into(),
         version: None,
