@@ -6,7 +6,9 @@ use crate::artifact::{
 };
 use crate::config::{CodeProofConfig, RequirementSpec};
 use crate::contracts::{ContractRunConfig, run_requirement_contracts};
-use crate::exec::{ContainerIsolationConfig, ContainerRuntime, ExecutionPolicy, redact_secrets};
+use crate::exec::{
+    ContainerIsolationConfig, ContainerRuntime, ExecutionPolicy, redact_command, redact_secrets,
+};
 use crate::git_diff::{DiffScope, compute_diff_scope};
 use crate::language::Language;
 use crate::limitations::{NOT_DECLARED, SKIPPED_IN_SOURCE};
@@ -380,7 +382,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         .map(|t| &t.skips);
     let focuses = crate::analyzer::subtest_tags(&scanned_files, &tests, &config);
     let command = config.project.test_command.as_deref();
-    let runners = Runners::read(&root, command);
+    let runners = Runners::read(&root, command, &tests);
     let can_skip = |s| {
         crate::observed_match::CanSkip::read(s, &root, command, &scanned_files, &tests, &focuses)
     };
@@ -460,9 +462,13 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         config.thresholds.min_evidence_level,
         config.project.test_command.as_deref(),
     );
-    // The results are matched by now: the report needs no names in full.
-    if let Some(observed) = test_run.as_mut().and_then(|t| t.observed_tests.as_mut()) {
-        observed.redact();
+    // The results are matched by now: the report needs no names in full, and
+    // nothing is judged by the command any more.
+    if let Some(run) = test_run.as_mut() {
+        run.command = redact_command(&run.command);
+        if let Some(observed) = &mut run.observed_tests {
+            observed.redact();
+        }
     }
 
     let (threshold_failures, inconclusive_gates) = evaluate_thresholds(
@@ -1854,12 +1860,29 @@ fn evaluate_single_requirement(
             // Lines of `unittest -v` or `minitest -v` are what credits it.
             _ => beside.runners.may_be_beside(t),
         };
-        let others = active_tests.iter().filter(|t| is_of_others(t));
-        let others: Vec<String> = others.map(|t| format!("{} ({})", t.name, t.file)).collect();
-        if confirmed && !others.is_empty() {
+        let listed = |is: &dyn Fn(&TestCase) -> bool| {
+            let of = active_tests.iter().filter(|t| confirmed && is(t));
+            let of: Vec<String> = of.map(|t| format!("{} ({})", t.name, t.file)).collect();
+            of.join(", ")
+        };
+        let others = listed(&is_of_others);
+        let open = listed(&|t| beside.runners.may_be_elsewhere(t));
+        if !others.is_empty() {
             limitations.push(format!(
-                "Where the test command starts the runner could not be read from it, and a directory beside this project has the same test file(s), so these results may be those of that one: {}. Start the runner in `test_command` itself (`cd svc && pytest`), or use results that give whole paths.",
-                others.join(", ")
+                "Where the test command starts the runner could not be read from it, and a directory beside this project has the same test file(s), so these results may be those of that one: {others}. Start the runner in `test_command` itself (`cd svc && pytest`), or use results that give whole paths."
+            ));
+        } else if !open.is_empty() {
+            limitations.push(format!(
+                "What the test command gives the runner is put together when it runs, and a directory beside this project has the same test(s), so these results may be those of that one: {open}. Write the directories in `test_command` itself (`pytest tests`)."
+            ));
+        }
+        let copies = active_tests.iter().filter(|_| confirmed);
+        let copies: BTreeSet<String> = copies.filter_map(|t| beside.runners.copy_of(t)).collect();
+        if !copies.is_empty() {
+            let copies: Vec<String> = copies.into_iter().collect();
+            limitations.push(format!(
+                "The test command runs `{}`, which has test file(s) named like those of this requirement and is not among the files of the project (git ignores it). If they are built from the tests that are mapped, build them in `test_command` each time: these results are those of an old copy otherwise.",
+                copies.join("`, `")
             ));
         }
         if let Some(failed) = beside.outcome.failed.as_ref().filter(|_| confirmed) {
@@ -1890,7 +1913,7 @@ fn evaluate_single_requirement(
             if nameless || beside.skips.is_some() && beside.runners.is_outside() {
                 let names: Vec<&str> = unlisted.iter().map(|t| t.name.as_str()).collect();
                 limitations.push(format!(
-                    "The test command starts the runner outside of this project, and what it prints does not say whose each test is, so it is no evidence for these mapped test(s): {}. Start the runner in the directory of this project, with {way_out}.",
+                    "The test command starts the runner outside of this project or gives it files that are none of its own, and what it prints does not say whose each test is, so it is no evidence for these mapped test(s): {}. Start the runner in the directory of this project, give it only the tests of the project, and use {way_out}.",
                     names.join(", ")
                 ));
             } else {

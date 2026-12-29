@@ -797,6 +797,12 @@ pub struct ResultHints {
     /// Some of them are of a `rootdir` that is above the project, not there or
     /// not said: from where they start is not known.
     pub unplaced_ids: bool,
+    /// The `rootdir` of each run of pytest that says so and is there.
+    pub rootdirs: std::collections::BTreeSet<std::path::PathBuf>,
+    /// How many tests passed under one name in one run, where these are
+    /// several: the most of all runs. pytest writes those of two directories
+    /// as if they were in one.
+    pub passes: std::collections::BTreeMap<String, u32>,
     /// The paths that one run of a runner reports, for each output that is
     /// certain to be of one run: it takes all of them from one directory.
     pub sessions: Vec<std::collections::BTreeSet<String>>,

@@ -1384,7 +1384,7 @@ fn shown(run: &Run) -> String {
 }
 
 fn shown_text(command: &str) -> String {
-    crate::term::sanitize(&crate::exec::redact_secrets(command))
+    crate::term::sanitize(&crate::exec::redact_command(command))
 }
 
 /// What to do of a run that had to print a sum.

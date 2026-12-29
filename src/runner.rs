@@ -296,8 +296,9 @@ pub(crate) fn run_command_leaving_out(
     let spawned = crate::interrupt::spawn_group(&mut cmd);
     #[cfg(not(unix))]
     let spawned = cmd.spawn().map(|child| (child, ()));
+    let shown = crate::exec::redact_command(command);
     let (mut child, _group_registration) =
-        spawned.with_context(|| format!("Failed to spawn test command: {command}"))?;
+        spawned.with_context(|| format!("Failed to spawn test command: {shown}"))?;
     // The Windows counterpart of the process group: every process the
     // command starts joins this job, and the whole job is killed below.
     #[cfg(windows)]
@@ -320,7 +321,7 @@ pub(crate) fn run_command_leaving_out(
 
     let wait_res = child
         .wait_timeout(wait_for)
-        .with_context(|| format!("Failed waiting on test command: {command}"));
+        .with_context(|| format!("Failed waiting on test command: {shown}"));
     // Interrupted: the command was killed by the cleanup, which ends the
     // process; report nothing about the run meanwhile.
     crate::interrupt::park_if_interrupted();

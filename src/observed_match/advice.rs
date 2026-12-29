@@ -25,8 +25,9 @@ pub(crate) struct Runners {
 }
 
 impl Runners {
-    pub(crate) fn read(root: &Path, command: Option<&str>) -> Self {
-        let outside = Outside::of_command(Some(root), command);
+    pub(crate) fn read(root: &Path, command: Option<&str>, tests: &[TestCase]) -> Self {
+        let mut outside = Outside::of_command(Some(root), command);
+        outside.look_at(tests.iter().map(|t| t.file.as_str()));
         let (of, all) = outside.runners();
         Self {
             root: root.to_path_buf(),
@@ -44,6 +45,16 @@ impl Runners {
     /// `minitest -v` names.
     pub(crate) fn may_be_beside(&self, test: &TestCase) -> bool {
         language(test).is_some_and(|lang| self.outside.may_be_beside(&test.file, lang))
+    }
+
+    /// See [`Outside::may_be_elsewhere`].
+    pub(crate) fn may_be_elsewhere(&self, test: &TestCase) -> bool {
+        language(test).is_some_and(|l| self.outside.may_be_elsewhere(&test.file, &test.name, l))
+    }
+
+    /// See [`Outside::copy_of`].
+    pub(crate) fn copy_of(&self, test: &TestCase) -> Option<String> {
+        self.outside.copy_of(&test.file)
     }
 
     fn has(&self, by: By) -> bool {

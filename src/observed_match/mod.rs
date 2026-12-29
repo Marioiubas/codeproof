@@ -35,6 +35,7 @@ mod outside;
 mod paths;
 mod places;
 mod reporters;
+mod rootdir;
 mod rows;
 mod sessions;
 mod skips;
@@ -391,8 +392,8 @@ const OTHER_CRATE: &str = "several files of the project can have a test of this 
 const ONLY_AS_SUITE: &str = "the report shows it only as the suite of its subtests, which does not tell whether it was skipped or is marked `todo` itself. Use node's `tap` reporter";
 const A_SUITE: &str = "a suite of the project can have its title, and the result can be that of the suite. Give the test a title of its own";
 const SKIPPED_TOO: &str = "in one run of its suite the results have a skip and a pass under its name, and do not tell which of the two is its own. Give the test and the cases beside it names of their own";
-const OUTSIDE_FILE: &str = "the command starts the runner outside of this project, and the path in its result is that of a file in another directory there, too. Start the runner in the directory of this project";
-const OUTSIDE_NAME: &str = "the command starts the runner outside of this project, and its result names no file, so it can be that of a test of another member. Start the runner in the directory of this project";
+const OUTSIDE_FILE: &str = "the command runs tests outside of this project, too, and the path in its result can be that of a file there. Run the tests of this project by a command of their own that starts in its directory and is given no other one, with a results file of their own";
+const OUTSIDE_NAME: &str = "the command starts the runner outside of this project or gives it files that are none of its own, and its result names no file, so it can be that of a test there. Start the runner in the directory of this project, and give it only the tests of the project";
 const OTHER_FILE: &str = "its result names no file, and a test of another file can have its title";
 const UNNAMED_CASES: &str = "the report calls its cases `[1] …` or `repetition 1 of …` without the name of the test, and does not have as many that passed as the class has such tests, with those that it inherits. Put `{displayName}` in the name of the cases (`junit.jupiter.params.displayname.default`, `@RepeatedTest(value = 3, name = \"{displayName} {currentRepetition}\")`)";
 
@@ -549,17 +550,20 @@ fn match_all(
     let named = langs.iter().any(|l| outside::has_whole_classes(*l));
     // Cargo and Go name the crate or the package, and another member can have
     // one of that name.
-    let elsewhere = [("libtest", Language::Rust), ("go-test", Language::Go)]
-        .iter()
-        .any(|(f, lang)| obs.formats.iter().any(|of| of == f) && outside.is_elsewhere(*lang));
+    let native = [("libtest", Language::Rust), ("go-test", Language::Go)];
+    let native: Vec<Language> = { native.into_iter() }
+        .filter(|(f, _)| obs.formats.iter().any(|of| of == f))
+        .map(|(_, lang)| lang)
+        .collect();
+    let of_package = |r: &Seen<'_>| {
+        let name = r.within.first().filter(|_| has_place(r, &langs))?;
+        native.iter().find_map(|l| outside.of_package(name, *l))
+    };
     // Those of another member, and passes that can be: see [`outside`].
     let mut nameless = false;
     let mut whose = Vec::new();
     seen.retain(|r| {
-        let of = match elsewhere && has_place(r, &langs) {
-            true => Some(outside::Whose::Others),
-            false => outside.whose(r.file, (r.within, r.suites), python),
-        };
+        let of = of_package(r).or_else(|| outside.whose(r.file, (r.within, r.suites), python));
         let keeps = match of {
             Some(outside::Whose::Others) => false,
             Some(outside::Whose::Nameless) => {
@@ -576,6 +580,7 @@ fn match_all(
         }
         keeps
     });
+    count_passes(obs, &outside, &seen, &mut whose);
     let places = outside.clone();
     let tree = Tree::new(project, command, (obs, outside), &seen, tests, &langs);
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
@@ -1012,6 +1017,45 @@ fn match_all(
         },
     };
     (out, nameless)
+}
+
+/// Where a file of the project and others outside can have a result, it is of
+/// the project if more passed under its name than there are others, and none
+/// did anything else.
+fn count_passes(
+    obs: &ObservedTests,
+    outside: &outside::Outside,
+    seen: &[Seen<'_>],
+    whose: &mut [Option<outside::Whose>],
+) {
+    let is_unclear = |w: &Option<outside::Whose>| matches!(w, Some(outside::Whose::Unclear(_)));
+    if !whose.iter().any(is_unclear) {
+        return;
+    }
+    // Those of several runs or files can be one test, shown twice.
+    let is_other = |r: &&Seen<'_>| r.outcome != Outcome::Passed;
+    let others = seen.iter().filter(is_other);
+    let others: HashSet<_> = others.map(|r| (r.file, r.within, r.name)).collect();
+    for (r, w) in seen.iter().zip(whose) {
+        let Some(outside::Whose::Unclear(doubt)) = w else {
+            continue;
+        };
+        // The class that it is in, or else the function: a module is no class.
+        let function = r.name.split("::").next().unwrap_or(r.name);
+        let own = doubt.own.clone().unwrap_or_default();
+        let module = Path::new(&own).file_stem().and_then(|m| m.to_str());
+        let class = r.within.last().and_then(|w| w.rsplit('.').next());
+        let class = class.filter(|c| Some(*c) != module);
+        let name = class.unwrap_or(function).split('[').next();
+        let name = name.unwrap_or_default();
+        let at = r.within.first().map_or(r.file, String::as_str);
+        let passed = obs.hints.passes.get(&format!("{at}::{}", r.name));
+        let passed = passed.map_or(1, |n| *n as usize);
+        let other = others.contains(&(r.file, r.within, r.name));
+        if !other && outside.passed_here(doubt, name, passed) {
+            *w = doubt.own.clone().map(outside::Whose::Own);
+        }
+    }
 }
 
 /// Whether output of these formats can have a test in `lang`: some are of
@@ -2586,7 +2630,7 @@ impl<'a> Tree<'a> {
         langs: &[Option<Language>],
     ) -> Option<&'static str> {
         match whose {
-            Some(outside::Whose::Unclear) => Some(OUTSIDE_FILE),
+            Some(outside::Whose::Unclear(_)) => Some(OUTSIDE_FILE),
             Some(outside::Whose::Nameless) if !has_place(r, langs) => {
                 let is_sure = |&t: &usize| {
                     outside::has_whole_classes(langs[t])
