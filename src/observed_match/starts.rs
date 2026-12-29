@@ -146,6 +146,11 @@ const NO_TESTS: &[&str] = &[
     "basename", "sort", "wc", "xmllint", "eslint", "ruff", "black", "mypy",
 ];
 
+/// Programs that run no test when they are to install or build something.
+const INSTALLS: &str = "npm npx pnpm yarn bun corepack pip pip3 pipx uv poetry pdm pipenv hatch \
+    conda mamba bundle gem cargo go dotnet composer brew apt apt-get rustup swift bazel docker \
+    podman helm playwright pre-commit tsc vite next nuxt astro ng webpack";
+
 impl Walk {
     fn unknown(&mut self) {
         self.starts.push(Start::default());
@@ -735,9 +740,18 @@ impl Walk {
                 ..start.unwrap_or(there)
             });
         }
+        // A script of the project is read, whatever it is called and given.
+        let is_own = first.text.contains('/') && !is_plain_program(&first.text);
+        let script = at.as_ref().filter(|_| first.text.contains('/'));
+        let script = script.filter(|_| !is_installed(&first.text));
+        let script = script.is_some_and(|d| shell_script(&d.join(&first.text)).is_some());
+        if script {
+            self.script(first, bare, at.clone(), depth);
+        }
         // A program that is not known names one that is: `docker compose run b
         // pytest` runs it in some place, and `poetry add pytest` does not.
         let is_quiet = crate::listing::QUIET.contains(&name) || NO_TESTS.contains(&name);
+        let is_quiet = is_quiet && !is_own;
         let of = |i: &usize| {
             tests_of(&bare[*i..]).is_some_and(|by| !super::outside::languages(by).is_empty())
         };
@@ -764,18 +778,14 @@ impl Walk {
         if name == "find" && bare.iter().any(|w| w.text.starts_with("-exec")) {
             return self.unknown();
         }
-        if is_quiet {
-            return;
-        }
-        // It can install something, and run nothing.
+        // A program that is known can install something, and run nothing.
         let next = bare.get(1).map_or("", |w| w.text.as_str());
-        if matches!(next, "install" | "ci" | "i" | "add" | "sync" | "build") {
-            return;
+        let installs = matches!(next, "install" | "ci" | "i" | "add" | "sync" | "build")
+            && INSTALLS.split(' ').any(|known| known == name)
+            && !is_own;
+        if !(is_quiet || script || installs) {
+            self.other(at);
         }
-        if first.text.contains('/') && !is_plain_program(&first.text) {
-            return self.script(first, bare, at, depth);
-        }
-        self.other(at);
     }
 
     /// Something that may start a runner where it is.
@@ -852,15 +862,7 @@ impl Walk {
     /// A script that a shell runs, which is given what stands behind it in `all`.
     fn script(&mut self, file: &Word, all: &[Word], here: Dir, depth: usize) {
         let path = here.as_ref().map(|h| h.join(&file.text));
-        let text = path.as_ref().and_then(|p| read(p));
-        let is_shell = |t: &String| {
-            let first = t.lines().next().unwrap_or_default();
-            !first.starts_with("#!") && file.text.ends_with("sh") || {
-                let program = first.rsplit(['/', ' ']).next().unwrap_or_default();
-                first.starts_with("#!") && matches!(program, "sh" | "bash" | "dash" | "zsh")
-            }
-        };
-        let Some(text) = text.filter(is_shell) else {
+        let Some(text) = path.as_deref().and_then(shell_script) else {
             return self.other(here);
         };
         // `cd "$(dirname "$0")/.."` goes to a place that is known.
@@ -958,6 +960,9 @@ impl Walk {
         let recipes = made.as_ref().and_then(|m| m.recipes(&goals));
         if made.as_ref().is_some_and(|m| m.left.get() == 0) {
             return self.unknown();
+        }
+        if made.as_ref().is_some_and(|m| m.unread.get()) {
+            self.unknown();
         }
         let Some(recipes) = recipes else {
             return self.other(Some(dir));
@@ -1249,7 +1254,31 @@ fn is_sure(pipe: &crate::shell::Pipe, here: Option<&Path>) -> bool {
 
 /// A program that is installed: `/usr/bin/tool`, `.venv/bin/tool`.
 fn is_plain_program(word: &str) -> bool {
-    word.starts_with("/usr/") || word.starts_with("/bin/") || word.contains("/bin/")
+    is_installed(word) || word.contains("/bin/")
+}
+
+/// One that is no script of a project, whatever it is written in.
+fn is_installed(word: &str) -> bool {
+    word.starts_with("/usr/") || word.starts_with("/bin/") || word.contains("node_modules/")
+}
+
+/// The text of a file that a shell runs. A launcher that pip writes for a long
+/// path is Python behind its first two lines.
+fn shell_script(path: &Path) -> Option<String> {
+    let text = read(path)?;
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or_default();
+    let is_shell = match first.strip_prefix("#!") {
+        // `#!/bin/bash -eu`, `#!/usr/bin/env -S bash -e`
+        Some(program) => program
+            .split(['/', ' '])
+            .any(|w| matches!(w.trim(), "sh" | "bash" | "dash" | "zsh" | "ash" | "ksh")),
+        None => path
+            .extension()
+            .is_some_and(|e| e.to_string_lossy().ends_with("sh")),
+    };
+    let is_python = lines.next().is_some_and(|l| l.starts_with("'''exec'"));
+    (is_shell && !is_python).then_some(text)
 }
 
 pub(super) fn read(path: &Path) -> Option<String> {
@@ -1353,14 +1382,39 @@ fn with_included(text: &str, dir: &Path) -> String {
     out
 }
 
+/// Where the targets of a rule end: at a `:` that is in no `$(…)`.
+fn target_end(line: &str) -> Option<usize> {
+    let mut open = 0_usize;
+    line.char_indices().find_map(|(i, c)| {
+        match c {
+            '(' | '{' => open += 1,
+            ')' | '}' => open = open.saturating_sub(1),
+            // `C:/x` of Windows.
+            ':' if open == 0 && !line[i + 1..].starts_with(['/', '\\']) => return Some(i),
+            _ => {}
+        }
+        None
+    })
+}
+
+/// What `%` of a pattern is in `word`.
+fn stem_of<'a>(pattern: &str, word: &'a str) -> Option<&'a str> {
+    let (before, after) = pattern.split_once('%')?;
+    word.strip_prefix(before)?.strip_suffix(after)
+}
+
 /// The rules of a Makefile, as far as they are plain.
 struct Makefile {
     vars: BTreeMap<String, String>,
     /// Those that its recipes see.
     exported: BTreeMap<String, String>,
-    /// What each is made of, and its recipe.
-    rules: BTreeMap<String, (Vec<String>, Vec<String>)>,
+    /// What each is made of, its recipe, and what `$*` is in it.
+    rules: BTreeMap<String, (Vec<String>, Vec<String>, String)>,
     first: Option<String>,
+    /// It has rules whose targets are not known.
+    has_more: bool,
+    /// What a goal needs was not read, so what is run for it is not known.
+    unread: Cell<bool>,
     /// How much of [`MAX_MADE`] is left. With none it is not known what it does.
     left: Cell<usize>,
 }
@@ -1375,6 +1429,8 @@ impl Makefile {
             exported: set.clone(),
             rules: BTreeMap::new(),
             first: None,
+            has_more: false,
+            unread: Cell::new(false),
             left: Cell::new(MAX_MADE),
         };
         let mut open: Vec<String> = Vec::new();
@@ -1445,22 +1501,50 @@ impl Makefile {
                 }
                 continue;
             }
-            let Some((targets, rest)) = line.split_once(':') else {
+            // `$(foreach p,$(PKGS),$(eval $(call rule,$(p))))`
+            let is_included = line.starts_with(['i', '-', 's']) && line.contains("include $");
+            let is_made = line.starts_with("$(call ") || line.contains("$(eval ");
+            out.has_more |= is_made || is_included;
+            let Some((targets, rest)) = target_end(line).map(|at| line.split_at(at)) else {
                 continue;
             };
             let rest = rest.trim_start_matches(':');
             let (needs, recipe) = rest.split_once(';').unwrap_or((rest, ""));
-            for t in out.put_in(targets, ("", "")).split_whitespace() {
+            // `test: export CI = 1` sets a variable.
+            let set_here = needs.split_once('=').map(|(name, _)| name);
+            let is_word = |c: char| c.is_alphanumeric() || " \t_:?+!".contains(c);
+            if set_here.is_some_and(|name| name.chars().all(is_word)) {
+                continue;
+            }
+            // `$(ALL): test-%: run-%`: what `%` is, each target says.
+            let (pattern, needs) = match target_end(needs).map(|at| needs.split_at(at)) {
+                Some((pattern, needs)) => (out.put_in(pattern, ("", "")), &needs[1..]),
+                None => (String::new(), needs),
+            };
+            let targets = out.put_in(targets, ("", ""));
+            out.has_more |= targets.contains('$');
+            for t in targets.split_whitespace() {
                 if out.first.is_none() && !t.starts_with('.') && !t.contains('%') {
                     out.first = Some(t.to_string());
                 }
                 if !out.has(t.len()) {
                     return out;
                 }
+                let stem = stem_of(pattern.trim(), t).unwrap_or_default();
                 let needs = out.put_in(needs, (t, ""));
                 let needs = needs.split_whitespace().filter(|n| *n != "|");
-                let needs: Vec<String> = needs.map(String::from).collect();
+                let filled = |n: &str| match pattern.is_empty() {
+                    true => n.to_string(),
+                    false => n.replacen('%', stem, 1),
+                };
+                let needs: Vec<String> = needs.map(filled).collect();
+                if !out.has(needs.iter().map(String::len).sum()) {
+                    return out;
+                }
                 let of = out.rules.entry(t.to_string()).or_default();
+                if !stem.is_empty() {
+                    of.2 = stem.to_string();
+                }
                 of.0.extend(needs);
                 of.1.extend((!recipe.trim().is_empty()).then(|| recipe.trim().to_string()));
                 open.push(t.to_string());
@@ -1521,6 +1605,35 @@ impl Makefile {
                 Some(name) => self.vars.get(name).map(String::as_str),
                 None => None,
             };
+            // `$(PKGS:%=test-%)`, `$(PKGS:=.test)`
+            let changed = name.and_then(|n| n.split_once(':'));
+            let changed = changed.and_then(|(n, how)| Some((self.vars.get(n)?, how)));
+            let changed = changed.and_then(|(of, how)| Some((of, how.split_once('=')?)));
+            if let (Some(name), Some((of, (from, to)))) = (name, changed.filter(|_| depth < 8)) {
+                let mut words = String::new();
+                self.expand(of, (target, stem), depth + 1, &mut words);
+                let whole = |s: &str| match s.contains('%') {
+                    true => s.to_string(),
+                    false => format!("%{s}"),
+                };
+                let (from, to) = (whole(from), whole(to));
+                // What is not read stays so.
+                let plain = !words.contains('$') && !from.contains('$') && !to.contains('$');
+                if plain {
+                    for w in words.split_whitespace() {
+                        let made = stem_of(&from, w).map(|stem| to.replacen('%', stem, 1));
+                        let made = made.unwrap_or_else(|| w.to_string());
+                        if !self.has(made.len()) {
+                            return;
+                        }
+                        out.push_str(&made);
+                        out.push(' ');
+                    }
+                    out.truncate(out.trim_end_matches(' ').len());
+                    rest = &rest[name.len() + 2..];
+                    continue;
+                }
+            }
             match (name, value) {
                 (Some(name), Some(value)) if depth < 8 => {
                     self.expand(value, (target, stem), depth + 1, out);
@@ -1556,24 +1669,44 @@ impl Makefile {
     /// What a goal needs, its recipe, and what `$*` is: `test-%` makes
     /// `test-web`.
     fn rule<'a>(&'a self, goal: &'a str) -> Option<(&'a [String], &'a [String], &'a str)> {
-        if let Some((needs, recipe)) = self.rules.get(goal) {
-            return Some((needs, recipe, ""));
+        if let Some((needs, recipe, stem)) = self.rules.get(goal) {
+            return Some((needs, recipe, stem));
         }
-        self.rules.iter().find_map(|(name, (needs, recipe))| {
-            let (before, after) = name.split_once('%')?;
-            let stem = goal.strip_prefix(before)?.strip_suffix(after)?;
+        self.rules.iter().find_map(|(name, (needs, recipe, _))| {
+            let stem = stem_of(name, goal)?;
             (!stem.is_empty()).then_some((&needs[..], &recipe[..], stem))
         })
     }
 
+    /// What is run for `goal`. One without a rule is a file, unless it can have
+    /// one that was not read. One that is put together is not known, but for
+    /// the files that a pattern finds, where every target is.
     fn add(&self, goal: &str, done: &mut BTreeSet<String>, out: &mut Vec<String>) {
-        if done.len() > 200 || !done.insert(goal.to_string()) {
+        if done.contains(goal) {
             return;
         }
+        if done.len() > 200 {
+            return self.unread.set(true);
+        }
+        done.insert(goal.to_string());
         let Some((needs, recipe, stem)) = self.rule(goal) else {
+            if self.has_more {
+                self.unread.set(true);
+            }
             return;
         };
+        let mut in_files = false;
         for n in needs {
+            in_files |= n.starts_with("$(wildcard");
+            if in_files && !self.has_more {
+                in_files = !n.ends_with(')');
+                continue;
+            }
+            // `${EXTRA:-}` is a variable that nothing sets.
+            if n.contains('$') && !(n.starts_with("${") && n.ends_with(":-}")) {
+                self.unread.set(true);
+                continue;
+            }
             self.add(&n.replace('%', stem), done, out);
         }
         for line in recipe {
