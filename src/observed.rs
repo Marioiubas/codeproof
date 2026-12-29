@@ -99,8 +99,10 @@ struct Found {
     /// By binary or package, what it has reported already.
     ran: std::collections::HashSet<(String, String, Outcome)>,
     pytest: Pytest,
-    /// The results of TAP, each with the block that it is in.
-    in_blocks: Vec<(Option<usize>, String, Outcome, Place)>,
+    /// The results of output in which two tests can have one name and place,
+    /// and the paths of the suites that TAP says were skipped as a whole.
+    by_place: Vec<(String, Outcome, Place)>,
+    skipped_whole: std::collections::HashSet<Place>,
     /// Skipped subtests that are given by their line.
     skipped_at: Vec<LocatedResult>,
 }
@@ -167,7 +169,7 @@ struct Pytest {
     /// See [`ResultHints::rootdirs`] and [`ResultHints::passes`].
     rootdirs: BTreeSet<PathBuf>,
     passes: BTreeMap<String, u32>,
-    /// Ids with a skip and a pass in one run, and none with a pass alone.
+    /// See [`both_in_pytest`].
     both: BTreeSet<String>,
 }
 
@@ -239,17 +241,108 @@ struct Sessions {
     /// A run began in another: nobody knows whose lines are whose.
     at_once: bool,
     /// How often each id passed in this run, by its line and in the summary at
-    /// the end, and those that were skipped.
+    /// the end.
     counts: BTreeMap<String, [u32; 2]>,
-    skipped: BTreeSet<String>,
-    /// Those that passed in a run without a skip.
-    clean: BTreeSet<String>,
-    both: BTreeSet<String>,
+    listed: bool,
+    run: PytestRun,
+    runs: Vec<PytestRun>,
     passes: BTreeMap<String, u32>,
+}
+
+/// What one run of pytest says of its ids.
+#[derive(Default)]
+struct PytestRun {
+    /// The `rootdir` that it prints, and whether the project has it: with
+    /// `-q` or `--no-header`, an id can be of any directory.
+    rootdir: Option<String>,
+    is_placed: bool,
+    passed: BTreeSet<String>,
+    skipped: BTreeSet<String>,
+    /// Where a skip is whose test is not named, `SKIPPED [1] tests/a.py:11`:
+    /// the file, the directory of a `conftest.py`, or all for another file.
+    unnamed: BTreeSet<String>,
+}
+
+/// The ids with a skip and a pass that are not known to be of one test: both
+/// in one run, or in two of which the one with the pass does not say where it
+/// is. One that passed in a run of a known place without a skip is none.
+fn both_in_pytest(runs: &[PytestRun]) -> BTreeSet<String> {
+    /// More runs with a skip than this are not looked at one by one.
+    const MOST: usize = 50;
+    let base = |id: &str| id.split('[').next().unwrap_or(id).to_string();
+    // The runs that skipped an id, those that skipped a row of it, and those
+    // that skipped something in a file.
+    let mut by_id: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, run) in runs.iter().enumerate() {
+        for id in &run.skipped {
+            by_id.entry(id.clone()).or_default().push(i);
+            if id.contains('[') {
+                by_id.entry(base(id) + "[").or_default().push(i);
+            }
+        }
+        for file in &run.unnamed {
+            by_file.entry(file).or_default().push(i);
+        }
+    }
+    let (mut clean, mut out) = (BTreeSet::new(), BTreeSet::new());
+    if by_id.is_empty() && by_file.is_empty() {
+        return out;
+    }
+    for (i, run) in runs.iter().enumerate() {
+        for id in &run.passed {
+            if run.skipped.contains(id) {
+                out.insert(id.clone());
+                continue;
+            }
+            // Two runs with one `rootdir` are of one project.
+            let is_other =
+                |n: &usize| *n != i && (run.rootdir.is_none() || runs[*n].rootdir != run.rootdir);
+            let of = |found: Option<&Vec<usize>>, unless_passed: bool| {
+                found.is_some_and(|all| {
+                    let mut all_here = all.iter().take(MOST);
+                    all.len() > MOST
+                        || all_here.any(|n| {
+                            is_other(n) && !(unless_passed && runs[*n].passed.contains(id))
+                        })
+                })
+            };
+            let base = base(id);
+            let rows = if id.contains('[') { base } else { base + "[" };
+            let file = id.split("::").next().unwrap_or(id);
+            let starts = file.match_indices('/').map(|(i, _)| i + 1);
+            let mut around = starts.chain([0, file.len()]).map(|i| &file[..i]);
+            let is_unclear = !run.is_placed
+                && (of(by_id.get(id), false)
+                    || of(by_id.get(&rows), false)
+                    || around.any(|place| of(by_file.get(place), true)));
+            match is_unclear {
+                true => out.insert(id.clone()),
+                false => run.is_placed && clean.insert(id.clone()),
+            };
+        }
+    }
+    out.retain(|id| !clean.contains(id));
+    out
 }
 
 impl Sessions {
     fn line(&mut self, line: &str) {
+        if let Some(file) = pytest_skip_at(line) {
+            let file = file.replace('\\', "/");
+            let (dir, name) = file.split_at(file.rfind('/').map_or(0, |i| i + 1));
+            let place = match name {
+                "conftest.py" if !dir.starts_with("..") => dir,
+                _ if name.starts_with("test") || name.ends_with("_test.py") => &file,
+                _ => "",
+            };
+            self.run.unnamed.insert(place.to_string());
+        }
+        // With `-qq` a run has no last line, and one such list.
+        if line.contains(" short test summary info ") && std::mem::replace(&mut self.listed, true) {
+            self.settle(None);
+            self.listed = true;
+        }
         let begins = line.contains(" test session starts ");
         self.at_once |= begins && (self.open || !line.starts_with('='));
         if begins && line.starts_with('=') {
@@ -287,14 +380,20 @@ impl Sessions {
         if outcome == Outcome::Passed {
             self.counts.entry(id.to_string()).or_default()[usize::from(listed)] += 1;
         } else if outcome == Outcome::Ignored {
-            self.skipped.insert(id.to_string());
+            self.run.skipped.insert(id.to_string());
         }
+    }
+
+    fn placed(&mut self, rootdir: &str, is_known: bool) {
+        self.run.rootdir = Some(rootdir.to_string());
+        self.run.is_placed = is_known;
     }
 
     /// A run is over. Its passes count if they are as many as its last line
     /// says: a log that is printed again has more, and what follows has none.
     fn settle(&mut self, passed: Option<usize>) {
-        let skipped = std::mem::take(&mut self.skipped);
+        self.listed = false;
+        let mut run = std::mem::take(&mut self.run);
         let counts = std::mem::take(&mut self.counts);
         let all: u32 = counts.values().map(|[a, b]| a.max(b)).sum();
         let is_whole = passed == Some(all as usize);
@@ -304,18 +403,15 @@ impl Sessions {
                 let most = self.passes.entry(id.clone()).or_default();
                 *most = n.max(*most);
             }
-            match skipped.contains(&id) {
-                true => self.both.insert(id),
-                false => self.clean.insert(id),
-            };
+            run.passed.insert(id);
         }
+        self.runs.push(run);
     }
 
     fn end(mut self, found: &mut Pytest) {
         self.settle(None);
         found.passes.append(&mut self.passes);
-        let both = self.both.difference(&self.clean).cloned();
-        found.both.extend(both);
+        found.both.append(&mut both_in_pytest(&self.runs));
         self.others.append(&mut self.paths);
         match self.mixed || self.open {
             true => self.others.extend(self.done.into_iter().flatten()),
@@ -385,11 +481,15 @@ impl Found {
                 crate::go_json::Line::Event => continue,
                 crate::go_json::Line::End(package, results) => {
                     let modules = modules.get_or_insert_with(|| go_modules(root));
-                    self.go_package(modules, &package, results);
+                    self.go_package(modules, &package, results, false);
                     continue;
                 }
             }
             sessions.line(line);
+            // What another run prints without a header is of no known place.
+            if (at_root || from.is_known()) && pytest_end(line).is_some() {
+                (from, at_root) = (RootDir::default(), false);
+            }
             if let Some(name) = go_start(line) {
                 started.insert(name);
             }
@@ -438,7 +538,7 @@ impl Found {
             } else if let Some(package) = go_package(line).filter(|_| !of_package.is_empty()) {
                 let modules = modules.get_or_insert_with(|| go_modules(root));
                 started.clear();
-                self.go_package(modules, package, std::mem::take(&mut of_package));
+                self.go_package(modules, package, std::mem::take(&mut of_package), true);
             } else if let Some(dir) = line.strip_prefix("rootdir: ") {
                 let dir = dir.split(", ").next().unwrap_or(dir).trim();
                 from = root
@@ -448,6 +548,7 @@ impl Found {
                 let there = root.and_then(|_| crate::paths::canonicalize(Path::new(dir)).ok());
                 self.pytest.rootdirs.extend(there);
                 sessions.at_root = at_root;
+                sessions.placed(dir, at_root || from.is_known());
             } else if let Some(sub) = parse_subtest(line) {
                 let id = sub.id.map(|id| from.id(root, id));
                 if let Some(id) = id {
@@ -490,10 +591,11 @@ impl Found {
         }
         for (name, outcome) in of_package {
             self.add("go-test", &name, outcome, &nowhere);
+            self.by_place.push((name, outcome, nowhere.clone()));
         }
         for (package, results) in events.rest() {
             let modules = modules.get_or_insert_with(|| go_modules(root));
-            self.go_package(modules, &package, results);
+            self.go_package(modules, &package, results, false);
         }
         sessions.end(&mut self.pytest);
         nesting.flush(self);
@@ -501,12 +603,15 @@ impl Found {
         self.typed.1 += nesting.untyped;
     }
 
-    /// What the tests of a Go package did, when it has ended.
+    /// What the tests of a Go package did, when it has ended. In plain text a
+    /// test can have printed all of that, so another block of the package says
+    /// nothing of what this one skipped; an event has its own package.
     fn go_package(
         &mut self,
         modules: &[(String, String)],
         package: &str,
         mut results: Vec<(String, Outcome)>,
+        is_text: bool,
     ) {
         let dir = package_dir(modules, package).unwrap_or_default();
         let place = (dir, vec![package.to_string()]);
@@ -529,6 +634,13 @@ impl Found {
                 continue;
             }
             self.add("go-test", &name, outcome, &place);
+            if is_text {
+                self.by_place.push((name.clone(), outcome, place.clone()));
+                // It can be the one that passed where no package is named.
+                let anywhere = (name.clone(), outcome, Place::default());
+                self.by_place
+                    .extend((outcome == Outcome::Ignored).then_some(anywhere));
+            }
             self.ran.insert((package.to_string(), name, outcome));
         }
     }
@@ -565,20 +677,26 @@ impl Found {
         self.add("pytest", &name, sub.outcome, &nowhere);
     }
 
-    /// See [`crate::observed_match::both`]. A block of TAP is one run of a
-    /// suite; a title in none can be in several files.
+    /// See [`crate::observed_match::both`]. What TAP and `go test -v` print of
+    /// two runs does not say whether they are two, so they are one here.
     fn with_a_skip(&self) -> BTreeMap<LocatedResult, u32> {
-        let both = crate::observed_match::both(self.in_blocks.iter().map(|r| {
-            let (block, name, outcome, place) = r;
+        let both = crate::observed_match::both(self.by_place.iter().map(|r| {
+            let (name, outcome, place) = r;
             crate::observed_match::InRun {
-                at: (block.is_some() || !place.0.is_empty()).then_some((block, place)),
+                at: place,
                 name,
                 passed: *outcome == Outcome::Passed,
                 skipped: *outcome == Outcome::Ignored,
             }
         }));
+        // What is in a suite that was skipped is not listed.
+        let in_skipped = |(_, outcome, (file, within)): &(String, Outcome, Place)| {
+            let whole = &self.skipped_whole;
+            *outcome == Outcome::Passed && crate::observed_match::is_in_one(whole, file, within)
+        };
         let mut out = BTreeMap::new();
-        for ((_, name, outcome, place), _) in self.in_blocks.iter().zip(both).filter(|r| r.1) {
+        let all = self.by_place.iter().zip(both);
+        for ((name, outcome, place), _) in all.filter(|(r, both)| *both || in_skipped(r)) {
             let key = LocatedResult {
                 name: name.clone(),
                 file: place.0.clone(),
@@ -621,13 +739,16 @@ impl Found {
             });
         }
         let mut both = self.with_a_skip();
-        both.extend(self.pytest.both.into_iter().map(|name| {
+        let of_pytest = self.pytest.both.into_iter().flat_map(|name| {
+            [Outcome::Passed, Outcome::Ignored].map(|outcome| (name.clone(), outcome))
+        });
+        both.extend(of_pytest.map(|(name, outcome)| {
             let key = LocatedResult {
                 name,
                 file: String::new(),
                 within: Vec::new(),
                 suites: Vec::new(),
-                outcome: Outcome::Passed.word().to_string(),
+                outcome: outcome.word().to_string(),
                 line: None,
                 times: 1,
             };
@@ -1236,6 +1357,14 @@ fn pytest_sum(line: &str) -> Option<(usize, usize)> {
     (skips + others > 0).then_some((skips, others))
 }
 
+/// The file of `SKIPPED [2] tests/test_a.py:11: no database`, which names no
+/// test.
+fn pytest_skip_at(line: &str) -> Option<&str> {
+    let (_, at) = line.strip_prefix("SKIPPED [")?.split_once("] ")?;
+    let end = at.find(".py:")? + 3;
+    (!at[end..].starts_with("::")).then(|| &at[..end])
+}
+
 /// How many files pytest skipped whole when it read them, which it counts
 /// and does not list: `collecting ... collected 1 item / 1 skipped`.
 fn pytest_skipped_modules(line: &str) -> Option<usize> {
@@ -1251,12 +1380,12 @@ fn pytest_skipped_modules(line: &str) -> Option<usize> {
 /// The state of a TAP stream: what each indented line is inside of.
 #[derive(Default)]
 struct Tap {
-    /// Indentation and title, and which of all blocks it is.
-    open: Vec<(usize, String, usize)>,
-    blocks: usize,
-    /// The last result, held until its `type: 'suite'` would have come, and
-    /// the block that it is in.
-    held: Option<(String, Outcome, Place, Option<usize>)>,
+    /// Indentation and title, and whether there was a result in it.
+    open: Vec<(usize, String, bool)>,
+    /// The last result, held until its `type: 'suite'` would have come.
+    held: Option<(String, Outcome, Place)>,
+    /// It was skipped, and nothing in it is listed.
+    is_whole: bool,
     /// Whether it had its `type: 'test'`, and of how many results before it
     /// that is known and is not.
     is_test: bool,
@@ -1275,7 +1404,10 @@ impl Tap {
         }
         // node:test reports a `describe` as a test of this type.
         if matches!(text, "type: 'suite'" | "type: suite" | "type: \"suite\"") {
-            self.held = None;
+            if let Some((name, _, mut place)) = self.held.take().filter(|_| self.is_whole) {
+                place.1.push(name.trim().to_string());
+                found.skipped_whole.insert(place);
+            }
             return;
         }
         if matches!(text, "type: 'test'" | "type: test" | "type: \"test\"") {
@@ -1286,8 +1418,13 @@ impl Tap {
             return;
         };
         self.flush(found);
-        let around = self.open.iter().filter(|(i, ..)| *i < indent);
-        let block = around.clone().next_back().map(|(.., n)| *n);
+        let is_filled = |(i, t, filled): &(_, String, bool)| *i == indent && *t == name && *filled;
+        self.is_whole = outcome == Outcome::Ignored && !self.open.iter().any(is_filled);
+        self.open.retain(|o| o.0 != indent);
+        for (_, _, filled) in self.open.iter_mut().filter(|o| o.0 < indent) {
+            *filled = true;
+        }
+        let around = self.open.iter().filter(|o| o.0 < indent);
         let around: Vec<&String> = around.map(|(_, t, _)| t).collect();
         if opens {
             self.enter(indent, name);
@@ -1314,20 +1451,19 @@ impl Tap {
             place.0 = file.to_string();
             name = rest.to_string();
         }
-        self.held = Some((name, outcome, place, block));
+        self.held = Some((name, outcome, place));
     }
 
     fn enter(&mut self, indent: usize, title: String) {
-        self.open.retain(|(i, ..)| *i < indent);
-        self.blocks += 1;
-        self.open.push((indent, title, self.blocks));
+        self.open.retain(|o| o.0 < indent);
+        self.open.push((indent, title, false));
     }
 
     fn flush(&mut self, found: &mut Found) {
-        if let Some((name, outcome, place, block)) = self.held.take() {
+        if let Some((name, outcome, place)) = self.held.take() {
             found.add("tap", &name, outcome, &place);
             let name = name.trim().to_string();
-            found.in_blocks.push((block, name, outcome, place));
+            found.by_place.push((name, outcome, place));
             match std::mem::take(&mut self.is_test) {
                 true => self.typed += 1,
                 false => self.untyped += 1,

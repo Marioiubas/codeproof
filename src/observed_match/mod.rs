@@ -17,8 +17,9 @@
 //! - A title is a test's when no other call can have it ([`titles`]).
 //! - A test that the runner says was skipped did not pass because of a result
 //!   that says less about where it is from.
-//! - A name with a skip and a pass in one run of one suite credits nobody,
-//!   whatever the source says ([`both`]).
+//! - A name with a skip and a pass credits nobody, whatever the source and the
+//!   command say, unless the results tell the two apart: by a file, a class, a
+//!   package, the whole path of titles or a results file each ([`both`]).
 
 mod advice;
 mod classes;
@@ -81,26 +82,28 @@ struct Seen<'a> {
     of: Option<usize>,
     /// Known only by its subtests: it is not listed itself.
     as_suite: bool,
-    /// Its name was skipped and passed in one run of its suite: see [`both`].
+    /// Its name was skipped and passed in one place: see [`both`].
     both: bool,
 }
 
 /// A result as [`both`] needs it.
 pub(crate) struct InRun<'a, At> {
-    /// Its suite, in one run of it, where the results tell.
-    pub at: Option<At>,
+    /// All that the results say of where it is.
+    pub at: At,
     pub name: &'a str,
     pub passed: bool,
     pub skipped: bool,
 }
 
-/// For each result, whether its name has a skip and a pass in one run of one
-/// suite. A runner gives a test one of the two, so such a name is that of two
-/// tests, or of two cases, and what the source says of titles does not matter:
-/// neither result credits anybody.
+/// For each result, whether its name has a skip and a pass in one place. A
+/// runner gives a test one of the two, so such a name is that of two tests, or
+/// of two cases, and what the source or the command says of titles does not
+/// matter: neither result credits anybody.
 ///
-/// Two runs, as of two tasks or two commands, are two suites here: what one of
-/// them skipped the other can have run.
+/// Two runs, as of two tasks or two commands, are two suites here where the
+/// results say that they are two, as two reports do: what one of them skipped
+/// the other can have run. Where they do not, as in TAP, where a title has no
+/// file, all that is printed is one run.
 pub(crate) fn both<'a, At: Eq + std::hash::Hash>(
     results: impl Iterator<Item = InRun<'a, At>>,
 ) -> Vec<bool> {
@@ -109,13 +112,11 @@ pub(crate) fn both<'a, At: Eq + std::hash::Hash>(
     let mut all: Vec<(usize, &str, bool, bool)> = Vec::new();
     for r in results {
         let n = places.len();
-        // Of no known suite: a place of its own.
-        let at = r.at.map_or(usize::MAX, |at| *places.entry(at).or_insert(n));
-        let known = at != usize::MAX;
-        if r.skipped && known {
+        let at = *places.entry(r.at).or_insert(n);
+        if r.skipped {
             skipped.insert((at, one_name(r.name)), false);
         }
-        all.push((at, r.name, r.passed && known, r.skipped && known));
+        all.push((at, r.name, r.passed, r.skipped));
     }
     if skipped.is_empty() {
         return vec![false; all.len()];
@@ -138,6 +139,17 @@ pub(crate) fn both<'a, At: Eq + std::hash::Hash>(
         *out |= skip && skipped[&(at, one_name(name))];
     }
     out
+}
+
+/// Whether something in the suites `within` of `file` is in one of `whole`,
+/// the paths of those that were skipped with all in them: it is another's.
+pub(crate) fn is_in_one(
+    whole: &HashSet<(String, Vec<String>)>,
+    file: &str,
+    within: &[String],
+) -> bool {
+    let mut above = (1..=within.len()).map(|n| (file.to_string(), within[..n].to_vec()));
+    !whole.is_empty() && above.any(|path| whole.contains(&path))
 }
 
 /// `refunds()` and `refunds` are one name: Gradle writes the first for a
@@ -392,7 +404,7 @@ const NOT_DECLARED: &str = "no `mod` declaration that CodeProof can read leads t
 const OTHER_CRATE: &str = "several files of the project can have a test of this module path. Keep what cargo prints about each binary (`Running …`, on stderr) beside the results, or give the test a name of its own";
 const ONLY_AS_SUITE: &str = "the report shows it only as the suite of its subtests, which does not tell whether it was skipped or is marked `todo` itself. Use node's `tap` reporter";
 const A_SUITE: &str = "a suite of the project can have its title, and the result can be that of the suite. Give the test a title of its own";
-const SKIPPED_TOO: &str = "in one run of its suite the results have a skip and a pass under its name, and do not tell which of the two is its own. Give the test and the cases beside it names of their own";
+const SKIPPED_TOO: &str = "the results have a skip and a pass under its name, and do not tell which of the two is its own. Give the test and the cases beside it names of their own, or, if the other is of another file or project, use results that name the file of each test (`pytest -v` with its header, `--junitxml`, `go test -json`, a reporter that prints the file) and run each project's tests by a command of its own";
 const OUTSIDE_FILE: &str = "the command runs tests outside of this project, too, and the path in its result can be that of a file there. Run the tests of this project by a command of their own that starts in its directory and is given no other one, with a results file of their own";
 const OUTSIDE_NAME: &str = "the command starts the runner outside of this project or gives it files that are none of its own, and its result names no file, so it can be that of a test there. Start the runner in the directory of this project, and give it only the tests of the project";
 const OTHER_FILE: &str = "its result names no file, and a test of another file can have its title";

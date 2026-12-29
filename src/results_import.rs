@@ -235,7 +235,7 @@ pub fn import_new(
                     ));
                     complete = false;
                 }
-                let both = with_a_skip(&parsed.results);
+                let both = with_a_skip(&parsed);
                 // By class and place in this report.
                 let mut first: BTreeMap<(String, Vec<String>, Option<usize>), u32> =
                     BTreeMap::new();
@@ -590,21 +590,33 @@ impl Reported {
 
 /// Which of a report's results have a name that was skipped and passed in one
 /// suite. A suite element is one run of that suite: two tasks that run a class
-/// write two, in one file or in two. Other formats have one run in a file.
-/// Where nothing is said of a file, class or suite, as node does of what is in
-/// no `describe`, a name can be in several files.
-fn with_a_skip(results: &[Reported]) -> Vec<bool> {
-    crate::observed_match::both(results.iter().map(|r| {
-        let of_suite = r.suite.filter(|&n| n > 0 || r.place != Place::default());
+/// write two, in one file or in two. Other formats have one run in a file, and
+/// so does node, whose suites of one title are two files' that it does not name.
+fn with_a_skip(p: &Parsed) -> Vec<bool> {
+    let both = crate::observed_match::both(p.results.iter().map(|r| {
+        let nth = r.suite.filter(|_| !p.by_node).unwrap_or(0);
         // A method has its rows, which are told apart by what they are called.
         let method = r.shown.as_ref().map(|_| r.name.as_str());
         crate::observed_match::InRun {
-            at: of_suite.map(|n| (n, &r.place, method)),
+            at: (nth, &r.place, method),
             name: r.shown.as_deref().unwrap_or(&r.name),
             passed: r.outcome == Outcome::Passed,
             skipped: r.outcome == Outcome::Ignored,
         }
-    }))
+    }));
+    // Node lists a suite that was skipped like a test, without those in it.
+    let skipped = p.results.iter().filter(|r| r.outcome == Outcome::Ignored);
+    let path = |r: &Reported| {
+        let path = r.place.suites.iter().chain([&r.name]).cloned().collect();
+        (r.place.file.clone(), path)
+    };
+    let whole = skipped.filter(|_| p.by_node).map(path).collect();
+    let is_in = |r: &Reported| {
+        let (file, suites) = (&r.place.file, &r.place.suites);
+        r.outcome == Outcome::Passed && crate::observed_match::is_in_one(&whole, file, suites)
+    };
+    let both = both.into_iter().zip(&p.results);
+    both.map(|(both, r)| both || is_in(r)).collect()
 }
 
 /// Where the format says that a test is.
@@ -699,7 +711,7 @@ pub(crate) fn on_console(text: &str) -> [Option<ObservedTests>; 2] {
             hints: ResultHints::default(),
         });
         out.complete &= p.contradiction.is_none() && p.short.is_none() && p.hides_skips.is_none();
-        let both = with_a_skip(&p.results);
+        let both = with_a_skip(&p);
         for (r, both) in p.results.into_iter().zip(both) {
             let (list, outcome) = match r.outcome {
                 Outcome::Passed => (&mut out.passed, "passed"),
