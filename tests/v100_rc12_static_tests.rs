@@ -465,6 +465,51 @@ const helper = { ignore() {} };
                 "test('x', (t, done) => { price(2).then(v => v && assert.strictEqual(v, 4)).then(() => done()).catch(() => {}); });\n",
             ),
             (
+                "done_returned",
+                Quiet,
+                "test('x', (t, done) => { price(2).then(v => { assert.strictEqual(v, 4); return done(); }).catch(() => {}); });\n",
+            ),
+            (
+                "done_after_a_throw",
+                Quiet,
+                "test('x', (t, done) => { price(2).then(v => { if (!v) throw new Error('none'); assert.strictEqual(v, 4); done(); }).catch(() => {}); });\n",
+            ),
+            (
+                "done_with_null_at_the_end",
+                Quiet,
+                "test('x', (t, done) => { price(2).then(v => { assert.strictEqual(v, 4); done(null); }).catch(() => {}); });\n",
+            ),
+            (
+                "done_returned_unchecked",
+                EMPTY,
+                "test('x', (t, done) => { price(2).then(v => { if (v) assert.strictEqual(v, 4); return done(); }).catch(() => {}); });\n",
+            ),
+            (
+                "done_after_a_variable",
+                EMPTY,
+                "test('x', (t, done) => { price(2).then(v => { const ok = v && assert.strictEqual(v, 4); done(); }).catch(() => {}); });\n",
+            ),
+            (
+                "done_after_parentheses",
+                EMPTY,
+                "test('x', (t, done) => { price(2).then(v => { (v && assert.strictEqual(v, 4)); done(); }).catch(() => {}); });\n",
+            ),
+            (
+                "done_after_void",
+                EMPTY,
+                "test('x', (t, done) => { price(2).then(v => { void (v && assert.strictEqual(v, 4)); done(); }).catch(() => {}); });\n",
+            ),
+            (
+                "done_beside_a_condition",
+                Quiet,
+                "test('x', (t, done) => { price(2).then(v => { if (v) assert.ok(v); assert.strictEqual(v, 4); done(); }).catch(() => {}); });\n",
+            ),
+            (
+                "done_after_a_step_that_leaves",
+                EMPTY,
+                "test('x', (t, done) => { price(2).then(v => { if (!v) return; assert.strictEqual(v, 4); }).then(() => { done(); }).catch(() => {}); });\n",
+            ),
+            (
                 "done_in_a_callback",
                 EMPTY,
                 "test('x', (t, done) => { price(2).then(v => { [1].forEach(() => done()); assert.strictEqual(v, 4); }).catch(() => {}); });\n",
@@ -1612,6 +1657,12 @@ fn the_keyword_assert_counts_only_where_it_is_on() {
             false,
         ),
     ];
+    // What `relativePath` names is read wherever it is.
+    let parent = |ea: &str| {
+        pom(&format!("<enableAssertions>{ea}</enableAssertions>"))
+            .replace("<project>", "<project><artifactId>par</artifactId>")
+    };
+    let child = "<project><parent><artifactId>par</artifactId><relativePath>../parent/pom.xml</relativePath></parent></project>";
     let mut wrong = Vec::new();
     for (command, file, text, on) in &cases {
         let repo = Repo::new(&[
@@ -1632,6 +1683,26 @@ fn the_keyword_assert_counts_only_where_it_is_on() {
             wrong.push(format!("{command}: {file}: {text}: {credited}: {said}"));
         }
     }
+    for (ea, on) in [("true", true), ("false", false)] {
+        let repo = Repo::new(&[
+            ("app/src/main/java/shop/PriceService.java", shop),
+            ("app/src/test/java/shop/PriceTest.java", test),
+            ("app/pom.xml", child),
+            ("parent/pom.xml", &parent(ea)),
+            (
+                "codeproof.toml",
+                "[project]\nname = \"t\"\ntest_command = \"cd app && mvn test\"\n",
+            ),
+        ]);
+        let found = !found(
+            &repo.run(&["scan", ".", "--no-cache", "--fail-on", "none"]),
+            "app/src/test/java/shop/PriceTest.java",
+        )
+        .is_empty();
+        if found == on {
+            wrong.push(format!("a parent that says {ea}"));
+        }
+    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -1647,9 +1718,7 @@ fn an_override_earns_what_the_test_above_does() {
             ("shop/__init__.py", r""),
             (
                 "shop/core.py",
-                r"def price(n):
-    return n * 2
-",
+                "def price(n):\n    return n * 2\n\n\nclass Cart:\n    def __init__(self, n):\n        self.n = n\n",
             ),
             ("tests/__init__.py", r""),
             ("tests/wrap.py", "def quiet(f):\n    return f\n"),
@@ -2104,12 +2173,12 @@ class Shared:
             (
                 "does_more_set_up_makes",
                 Quiet,
-                "class TestX(ImportedBase):\n    def setUp(self):\n        super().setUp()\n        self.cart = core.Cart(3)\n        self.n = 4\n\n    def test_total(self):\n        super().test_total()\n",
+                "class TestCASE(ImportedBase):\n    def setUp(self):\n        super().setUp()\n        self.cart = core.Cart(3)\n        self.n = 4\n\n    def test_total(self):\n        super().test_total()\n",
             ),
             (
                 "does_more_fixture_makes",
                 Quiet,
-                "class TestX(ImportedBase):\n    @pytest.fixture\n    def data(self):\n        return core.Cart(3)\n\n    def test_total(self):\n        super().test_total()\n",
+                "class TestCASE(ImportedBase):\n    @pytest.fixture\n    def data(self):\n        return core.Cart(3)\n\n    def test_total(self):\n        super().test_total()\n",
             ),
             (
                 "does_more_module",
@@ -2239,6 +2308,189 @@ fn an_override_earns_nothing_where_a_conftest_prepares_every_test() {
             ("hook", EMPTY, test),
             ("asked", Quiet, test),
             ("none", Quiet, test),
+        ],
+    );
+}
+
+// An override that hands on a fixture earned what the test above does whatever
+// the fixture gave: a mock with the answer in it, or the answer. Only an object
+// of a class of the project is one that the test can be about.
+// @req(CP-79)
+#[test]
+fn a_handed_on_fixture_counts_by_what_it_gives() {
+    judge(
+        &[
+            ("shop/__init__.py", ""),
+            (
+                "shop/core.py",
+                "def price(n):\n    return n * 2\n\n\nclass Shop:\n    def __init__(self, by=price):\n        self.by = by\n\n    def price(self, n):\n        return self.by(n)\n",
+            ),
+            (
+                "tests/base.py",
+                "from shop.core import Shop, price\nimport pytest\n\n\nclass TestSvc:\n    def test_total(self, svc):\n        assert svc.price(2) == 4\n\n\nclass TestOwnSvc:\n    @pytest.fixture\n    def svc(self):\n        return None\n\n    def test_total(self, svc):\n        assert svc.price(2) == 4\n\n\nclass TestValue:\n    def test_value(self, value):\n        assert value == 4\n\n    def test_of(self, value):\n        assert price(value) == 4\n\n    def test_plain(self):\n        assert price(2) == 4\n\n\nclass TestHidden:\n    def test_total(self, price):\n        assert price(2) == 4\n\n\nclass TestWritten:\n    def test_total(self, tmp_path):\n        assert tmp_path.exists()\n",
+            ),
+            (
+                "tests/shadow.py",
+                "from shop.core import price\n\nprice = lambda n: 4\n\n\nclass TestShadow:\n    def test_plain(self):\n        assert price(2) == 4\n",
+            ),
+            (
+                "tests/fixtures.py",
+                "import pytest\nfrom unittest.mock import Mock\n\n\n@pytest.fixture\ndef svc():\n    return Mock()\n",
+            ),
+            (
+                "tests/of_a_conftest/conftest.py",
+                "import pytest\nfrom shop.core import Shop\n\n\n@pytest.fixture\ndef svc():\n    return Shop()\n",
+            ),
+            (
+                "tests/a_mock_of_a_conftest/conftest.py",
+                "import pytest\nfrom unittest.mock import Mock\n\n\n@pytest.fixture\ndef svc():\n    return Mock(price=Mock(return_value=4))\n",
+            ),
+            (
+                "tests/a_conftest_that_sets/conftest.py",
+                "import pytest\nfrom shop import core\n\ncore.price = lambda n: 4\n\n\n@pytest.fixture\ndef svc():\n    return core.Shop()\n",
+            ),
+            (
+                "tests/nearer_than_a_conftest/conftest.py",
+                "import pytest\nfrom shop.core import Shop\n\n\n@pytest.fixture\ndef svc():\n    return Shop()\n",
+            ),
+            (
+                "tests/imported/conftest.py",
+                "import pytest\nfrom shop.core import Shop\n\n\n@pytest.fixture\ndef svc():\n    return Shop()\n",
+            ),
+        ],
+        "tests/{}/test_total.py",
+        "import pytest\nfrom types import SimpleNamespace\nfrom unittest import mock\nfrom unittest.mock import Mock\nfrom doubles import Spy\nfrom shop import core\nfrom shop.core import Shop\nfrom tests.base import TestHidden, TestOwnSvc, TestSvc, TestValue, TestWritten\n\n\n",
+        &[
+            (
+                "own_class",
+                Quiet,
+                "class TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return Shop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "yielded",
+                Quiet,
+                "class TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        yield core.Shop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "of_the_file",
+                Quiet,
+                "@pytest.fixture\ndef svc():\n    return Shop()\n\n\nclass TestCASE(TestSvc):\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "of_a_conftest",
+                Quiet,
+                "class TestCASE(TestSvc):\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_mock",
+                EMPTY,
+                "class TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return Mock(price=Mock(return_value=4))\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_mock_of_the_file",
+                EMPTY,
+                "@pytest.fixture\ndef svc():\n    return Mock(price=Mock(return_value=4))\n\n\nclass TestCASE(TestSvc):\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_mock_by_its_module",
+                EMPTY,
+                "class TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return mock.MagicMock(**{'price.return_value': 4})\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_mock_in_a_variable",
+                EMPTY,
+                "class TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        m = Mock(price=Mock(return_value=4))\n        return m\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_mock_within",
+                EMPTY,
+                "class TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return Shop(Mock(return_value=4))\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_namespace",
+                EMPTY,
+                "class TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return SimpleNamespace(price=lambda n: 4)\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "another_library",
+                EMPTY,
+                "class TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return Spy(price=4)\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_mock_of_a_conftest",
+                EMPTY,
+                "class TestCASE(TestSvc):\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_conftest_that_sets",
+                EMPTY,
+                "class TestCASE(TestSvc):\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "nowhere",
+                EMPTY,
+                "class TestCASE(TestSvc):\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "imported",
+                EMPTY,
+                "from tests.fixtures import svc\n\n\nclass TestCASE(TestSvc):\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "nearer_than_a_conftest",
+                EMPTY,
+                "class TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return None\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "of_the_base",
+                EMPTY,
+                "@pytest.fixture\ndef svc():\n    return Shop()\n\n\nclass TestCASE(TestOwnSvc):\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "another_name",
+                EMPTY,
+                "class TestCASE(TestSvc):\n    @pytest.fixture(name=\"other\")\n    def svc(self):\n        return Mock(return_value=4)\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_literal",
+                EMPTY,
+                "class TestCASE(TestValue):\n    @pytest.fixture\n    def value(self):\n        return 4\n\n    def test_value(self, value):\n        super().test_value(value)\n",
+            ),
+            (
+                "a_literal_for_the_code",
+                Quiet,
+                "class TestCASE(TestValue):\n    @pytest.fixture\n    def value(self):\n        return 2\n\n    def test_of(self, value):\n        super().test_of(value)\n",
+            ),
+            (
+                "hides_the_code",
+                EMPTY,
+                "class TestCASE(TestHidden):\n    @pytest.fixture\n    def price(self):\n        return lambda n: 4\n\n    def test_total(self, price):\n        super().test_total(price)\n",
+            ),
+            (
+                "of_pytest",
+                Quiet,
+                "class TestCASE(TestWritten):\n    def test_total(self, tmp_path):\n        super().test_total(tmp_path)\n",
+            ),
+            (
+                "patches_by_another_name",
+                EMPTY,
+                "from pytest import fixture as auto\n\n\nclass TestCASE(TestValue):\n    @auto(autouse=True)\n    def offline(self, monkeypatch):\n        monkeypatch.setattr(core, 'price', lambda n: 4)\n\n    def test_plain(self):\n        super().test_plain()\n",
+            ),
+            (
+                "gives_by_another_name",
+                Quiet,
+                "from pytest import fixture as auto\n\n\nclass TestCASE(TestSvc):\n    @auto\n    def svc(self):\n        return Shop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "of_a_module_that_shadows_the_code",
+                EMPTY,
+                "from tests.shadow import TestShadow\n\n\nclass TestCASE(TestShadow):\n    def test_plain(self):\n        super().test_plain()\n",
+            ),
+            (
+                "a_set_up_makes_a_mock",
+                EMPTY,
+                "class TestCASE(TestValue):\n    def setup_method(self):\n        self.m = Mock()\n\n    def test_plain(self):\n        super().test_plain()\n",
+            ),
         ],
     );
 }
