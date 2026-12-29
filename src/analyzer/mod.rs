@@ -2039,6 +2039,7 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
         unread_handlers: Vec::new(),
+        by_keyword: Vec::new(),
         unsure_output: Vec::new(),
         unanalyzed: Some(why),
     }
@@ -2112,6 +2113,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
         unread_handlers: Vec::new(),
+        by_keyword: Vec::new(),
         unsure_output: Vec::new(),
         unanalyzed: None,
     };
@@ -2170,6 +2172,7 @@ pub struct PackageIndex {
     py_plain_cases: std::collections::BTreeSet<String>,
     py_test_mixins: std::collections::BTreeSet<String>,
     py_test_cases: std::collections::BTreeSet<String>,
+    py_steady: std::collections::BTreeSet<String>,
     /// See [`collected::bare_classes`].
     py_bare: std::collections::BTreeSet<String>,
     /// See [`collected::refused_classes`].
@@ -2567,6 +2570,7 @@ impl PackageIndex {
             py_plain_cases: helpers::python_plain_cases(&py_classes),
             py_test_mixins: helpers::python_test_mixins(&py_classes, &py_test_cases),
             py_test_cases,
+            py_steady: helpers::python_steady(&py_classes),
             py_bare: collected::bare_classes(&py_classes),
             py_refused: collected::refused_classes(&py_classes),
             py_renamed,
@@ -2661,6 +2665,10 @@ impl PackageIndex {
         if file.language == Language::Python && !self.py_test_cases.is_empty() {
             let used = idents().iter().filter(|i| self.py_test_cases.contains(**i));
             out.test_cases.extend(used.map(|i| i.to_string()));
+        }
+        if file.language == Language::Python && !self.py_steady.is_empty() {
+            let used = idents().iter().filter(|i| self.py_steady.contains(**i));
+            out.steady.extend(used.map(|i| i.to_string()));
         }
         if file.language == Language::Python && !self.py_bare.is_empty() {
             let idents = idents();

@@ -2831,6 +2831,10 @@ pub(crate) fn verdicts<'a>(
             nodes.len() - 1
         })
     };
+    let test_at = |d: DefRef| {
+        let judged = (d.0 != GROUP).then(|| e.def(d).judged.as_ref());
+        judged.flatten().and_then(|j| j.test.clone())
+    };
     // The file, what the call runs, whether that is certain, what it is given.
     type Made<'a> = (usize, &'a Call, Vec<usize>, bool, Vec<usize>);
     let mut calls: Vec<Made> = Vec::new();
@@ -3005,6 +3009,10 @@ pub(crate) fn verdicts<'a>(
             // One of the project's, and not known which.
             r.open |= !certain && ran.is_some();
             for n in ran.into_iter().flat_map(|r| r.nodes) {
+                // A helper that runs a test is no check: it may do more.
+                if j.test.is_none() && test_at(n.0).is_some() {
+                    continue;
+                }
                 let n = id_given(n, &given, &mut nodes);
                 r.calls.push(n);
                 if way || plain {
@@ -3067,10 +3075,7 @@ pub(crate) fn verdicts<'a>(
         let v = Verdict {
             asserts: found.iter().filter(runs).any(|n| asserts[*n]),
             fails: found.iter().filter(runs).any(|n| fails[*n]),
-            test: found.iter().any(|n| {
-                let d = nodes[*n].0.0;
-                d.0 != GROUP && e.def(d).judged.as_ref().is_some_and(|j| j.test)
-            }),
+            test: found.iter().find_map(|n| test_at(nodes[*n].0.0)),
         };
         // Against a test only what is certain: its name decides.
         let known = certain
@@ -3088,7 +3093,7 @@ pub(crate) fn verdicts<'a>(
             let v = Verdict {
                 asserts: asserts[n],
                 fails: runs,
-                test: false,
+                test: None,
             };
             out[file].insert(span, v);
         }

@@ -26,6 +26,10 @@ pub(crate) fn analyze(
     h.overridden.extend(hp::python_overridden(&classes));
     h.plain_cases.extend(hp::python_plain_cases(&classes));
     h.test_cases.extend(hp::python_test_cases(&classes, None));
+    hp::python_steady_here(&classes, &mut h.steady);
+    if super::setup::current().prepared {
+        h.steady.clear();
+    }
     h.test_mixins
         .extend(hp::python_test_mixins(&classes, &h.test_cases));
     analyze_with(root, source, file, is_test_file, &h, out);
@@ -123,11 +127,7 @@ fn walk<'t>(
                 let assertions = if unawaited {
                     0
                 } else if let Some(body) = node.child_by_field_name("body") {
-                    let plain = if py_base_tests::plainly_decorated(node, fam, source) {
-                        py_base_tests::plain_calls(body, source)
-                    } else {
-                        BTreeSet::new()
-                    };
+                    let plain = py_base_tests::relays(node, fam, source, h);
                     let count =
                         count_python_assertions(body, source, file, &fn_name, h, &plain, out);
                     let decorator_mocks = decorators.iter().filter(|d| d.contains("patch")).count();
@@ -373,7 +373,10 @@ fn count_python_assertions(
     preorder(body, |node, _| {
         let (mut here, inside) = python_assertions_at(node, source, file, fn_name, h, out);
         // `super().test_total()`: see `py_base_tests`.
-        if here > 0 && !plain.contains(&node.id()) && h.verdict(node).is_some_and(|v| v.test) {
+        if here > 0
+            && !plain.contains(&node.id())
+            && h.verdict(node).is_some_and(|v| v.test.is_some())
+        {
             here = 0;
         }
         count += inert.credit(node, here);

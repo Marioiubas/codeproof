@@ -56,8 +56,8 @@ pub(crate) struct Judged {
     pub counts: bool,
     /// Python: what it calls with arguments spread like that.
     pub spreads: BTreeSet<String>,
-    /// Python: it is a test by itself.
-    pub test: bool,
+    /// Python: it is a test by itself, and has these parameters.
+    pub test: Option<String>,
 }
 
 /// Go: the type of testify's assertion objects.
@@ -87,14 +87,15 @@ impl Judged {
 }
 
 /// The verdict on the definition a call names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Verdict {
     /// Calling it checks something.
     pub asserts: bool,
     /// Something in it can fail a test: not for an `assertPaid` left empty.
     pub fails: bool,
-    /// Python: it is a test by itself (see [`super::py_base_tests`]).
-    pub test: bool,
+    /// Python: it is a test by itself (see [`super::py_base_tests`]), and has
+    /// these parameters.
+    pub test: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -1218,6 +1218,11 @@ impl<'t, 's> Chains<'t, 's> {
         let mut named_so = usize::from(error == Some("it"));
         let mut silent = self.futures && error.is_some();
         preorder(*f, |n, _| {
+            // Only prints it.
+            let prints = self.text(n).strip_suffix(".printStackTrace()");
+            if prints.is_some() && prints == error {
+                return Visit::Skip;
+            }
             named_so += usize::from(n.child_count() == 0 && Some(self.text(n)) == error);
             silent &= named_so < 2
                 && !matches!(

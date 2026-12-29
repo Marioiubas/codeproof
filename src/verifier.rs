@@ -166,6 +166,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let mut tests: Vec<TestCase> = analyses.iter().flat_map(|a| a.tests.clone()).collect();
     let unwaited = lines_of(&analyses, |a| &a.unwaited);
     let unread_handlers = lines_of(&analyses, |a| &a.unread_handlers);
+    let by_keyword = lines_of(&analyses, |a| &a.by_keyword);
     let unsure_output = lines_of(&analyses, |a| &a.unsure_output);
     let declared_tests = crate::analyzer::declared_test_modules(&scanned_files);
     let prod_files: Vec<String> = scanned_files
@@ -442,6 +443,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             left_out: left_out(&root, &config)?,
             unwaited,
             unread_handlers,
+            by_keyword,
             unsure_output,
             focuses,
             skips,
@@ -1206,6 +1208,7 @@ struct Beside<'a> {
     /// The tests that check only in tasks nothing visibly waits for.
     unwaited: BTreeSet<(String, usize)>,
     unread_handlers: BTreeSet<(String, usize)>,
+    by_keyword: BTreeSet<(String, usize)>,
     unsure_output: BTreeSet<(String, usize)>,
     root: &'a Path,
     /// What a run that exited 0 says of failures.
@@ -1933,7 +1936,13 @@ fn evaluate_single_requirement(
         }
         if beside.unread_handlers.contains(&(t.file.clone(), t.line)) {
             limitations.push(format!(
-                "{} ({}:{}) checks only inside a promise that hands a failure to a function of another file; if that does not throw, the test passes whatever the code does. Leave the handler out, or write it in the test.",
+                "{} ({}:{}) checks only inside a promise that hands a failure to a function that was not read; if that does not throw, the test passes whatever the code does. Leave the handler out, or write it in the test.",
+                t.name, t.file, t.line
+            ));
+        }
+        if beside.by_keyword.contains(&(t.file.clone(), t.line)) {
+            limitations.push(format!(
+                "{} ({}:{}) checks only by Java's `assert`, which does nothing where assertions are switched off. Use an assertion of the test library: `assertEquals(4, price(2))`.",
                 t.name, t.file, t.line
             ));
         }

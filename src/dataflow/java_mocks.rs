@@ -26,6 +26,14 @@ const LIBRARY: &[&str] = &[
     "OptionalInt", "Set", "Stream", "String", "TimeUnit", "UUID",
 ];
 
+/// Its exceptions that need no import. Any other is the project's.
+#[rustfmt::skip]
+const THROWN: &[&str] = &[
+    "ArithmeticException", "Error", "Exception", "IllegalArgumentException",
+    "IllegalStateException", "IndexOutOfBoundsException", "NullPointerException",
+    "NumberFormatException", "RuntimeException", "UnsupportedOperationException",
+];
+
 /// What is asked of a value of the language.
 #[rustfmt::skip]
 const OF_VALUES: &[&str] = &[
@@ -57,8 +65,39 @@ struct Class<'s> {
 }
 
 /// The classes of a file, by their node, each read once.
-#[derive(Default)]
-pub(super) struct Classes<'s>(HashMap<usize, Class<'s>>);
+pub(super) struct Classes<'s> {
+    read: HashMap<usize, Class<'s>>,
+    imports: Imports<'s>,
+}
+
+/// What a file imports by name, and whether from a library.
+struct Imports<'s>(HashMap<&'s str, bool>);
+
+impl<'s> Imports<'s> {
+    fn new(root: Node<'_>, source: &'s str) -> Self {
+        let all = named(root).into_iter();
+        let all = all.filter(|n| n.kind() == "import_declaration");
+        Self(
+            all.filter_map(|n| {
+                let path = text(n, source).strip_prefix("import")?;
+                let path = path.trim().trim_end_matches(';').trim();
+                let library = ["java.", "javax.", "jakarta.", "reactor."];
+                let library = library.iter().any(|l| path.starts_with(l));
+                Some((path.rsplit('.').next()?, library))
+            })
+            .collect(),
+        )
+    }
+
+    /// Whether the class `name` is not the project's.
+    fn is_library(&self, name: &str) -> bool {
+        let listed = LIBRARY.contains(&name) || THROWN.contains(&name);
+        let imported = self.0.get(name).copied();
+        imported.map_or(listed, |library| {
+            library && (listed || name.ends_with("Exception"))
+        })
+    }
+}
 
 fn text<'s>(n: Node<'_>, source: &'s str) -> &'s str {
     short(n, source).unwrap_or("")
@@ -85,6 +124,7 @@ fn makes_mock(n: Node<'_>, source: &str) -> bool {
 struct Reading<'a, 't, 's> {
     source: &'s str,
     helpers: &'a helpers::FileHelpers,
+    imports: &'a Imports<'s>,
     mocks: HashSet<&'s str>,
     stubs: HashSet<Member<'s>>,
     /// Everything is on the list.
@@ -106,10 +146,16 @@ struct Reading<'a, 't, 's> {
 }
 
 impl<'a, 't, 's> Reading<'a, 't, 's> {
-    fn new(source: &'s str, helpers: &'a helpers::FileHelpers, mocks: HashSet<&'s str>) -> Self {
+    fn new(
+        source: &'s str,
+        helpers: &'a helpers::FileHelpers,
+        imports: &'a Imports<'s>,
+        mocks: HashSet<&'s str>,
+    ) -> Self {
         Self {
             source,
             helpers,
+            imports,
             mocks,
             stubs: HashSet::new(),
             closed: true,
@@ -195,9 +241,7 @@ impl<'a, 't, 's> Reading<'a, 't, 's> {
                     .child_by_field_name("type")
                     .map_or("", |t| text(t, self.source));
                 let of = of.split('<').next().unwrap_or(of);
-                let ours =
-                    !(LIBRARY.contains(&of) || of.ends_with("Exception") || of.ends_with("Error"));
-                self.plain &= !ours;
+                self.plain &= self.imports.is_library(of);
                 !named(n).iter().any(|c| c.kind() == "class_body")
             }
             "lambda_expression" => n.start_byte() < self.runs,
@@ -385,17 +429,14 @@ impl<'a, 't, 's> Reading<'a, 't, 's> {
             {
                 self.helpers.verdict(links[0]).is_none()
             }
-            _ if LIBRARY.contains(&receiver) => true,
+            _ if LIBRARY.contains(&receiver) => {
+                self.plain &= self.imports.is_library(receiver);
+                true
+            }
             // Of a value: `found.get()`.
             _ => {
                 on.is_some_and(|o| o.kind() == "string_literal")
-                    || self.plain
-                        && self
-                            .locals
-                            .iter()
-                            .rev()
-                            .take(64)
-                            .any(|(l, _)| *l == receiver)
+                    || (self.locals.iter().rev().take(64)).any(|(l, _)| *l == receiver)
                         && names.iter().all(|n| OF_VALUES.contains(n))
             }
         }
@@ -411,8 +452,20 @@ pub(super) enum Of<'t> {
 }
 
 impl<'s> Classes<'s> {
+    pub(super) fn new(root: Node<'_>, source: &'s str) -> Self {
+        Self {
+            read: HashMap::new(),
+            imports: Imports::new(root, source),
+        }
+    }
+
     /// Reads the fields and the set-up of a class.
-    fn read(class: Node<'_>, source: &'s str, helpers: &helpers::FileHelpers) -> Class<'s> {
+    fn read(
+        class: Node<'_>,
+        source: &'s str,
+        helpers: &helpers::FileHelpers,
+        imports: &Imports<'s>,
+    ) -> Class<'s> {
         let mut of = Class {
             open: class.child_by_field_name("superclass").is_some(),
             ..Class::default()
@@ -448,7 +501,7 @@ impl<'s> Classes<'s> {
                 || m.child_by_field_name("name")
                     .is_some_and(|n| text(n, source) == "setUp");
             if let Some(body) = m.child_by_field_name("body").filter(|_| sets_up) {
-                let r = Reading::new(source, helpers, of.mocks.clone()).body(body);
+                let r = Reading::new(source, helpers, imports, of.mocks.clone()).body(body);
                 of.open |= !(r.closed && r.plain && r.calls.is_empty());
                 of.mocks = r.mocks;
                 of.stubs.extend(r.stubs);
@@ -468,13 +521,13 @@ impl<'s> Classes<'s> {
     ) -> Option<Of<'t>> {
         let (mut mocks, mut stubs, mut open) = (HashSet::new(), HashSet::new(), false);
         for class in around.iter().rev().take(NEAR) {
-            let of =
-                (self.0.entry(class.id())).or_insert_with(|| Self::read(*class, source, helpers));
+            let of = (self.read.entry(class.id()))
+                .or_insert_with(|| Self::read(*class, source, helpers, &self.imports));
             mocks.extend(&of.mocks);
             stubs.extend(&of.stubs);
             open |= of.open;
         }
-        let mut r = Reading::new(source, helpers, mocks);
+        let mut r = Reading::new(source, helpers, &self.imports, mocks);
         // The rows of a table are written out.
         let given = method.child_by_field_name("parameters").map(named);
         for p in given.unwrap_or_default() {
