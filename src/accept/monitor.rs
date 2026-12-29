@@ -14,11 +14,12 @@
 //!   paired data.
 //! - Any other pair of rate estimates (values and intervals inside
 //!   [0, 1], e.g. a clustered bootstrap over repeated trials) is compared
-//!   through the uncertainty each interval reports: the standard error is
-//!   read back from the interval's half-width at its own confidence level,
-//!   and the difference gets a normal interval from the two. That keeps the
-//!   clustering a trials-based interval accounted for, which re-deriving
-//!   counts from `value × n` would throw away. Rates are read as
+//!   in the same way, with bounds that are nowhere nearer to the value than
+//!   Newcombe's and than what the report's own interval implies ([`reach`]).
+//!   An interval that is wider than that of so many items (a clustered one)
+//!   counts as one of fewer items. To stretch a normal interval to the level
+//!   alone passed a drop as large as the margin up to 6 times as often as
+//!   stated, and 17 times over a series, near 100% (1.0.0-rc.12 audit). Rates are read as
 //!   higher-is-better.
 //! - An estimate with a defect (zero-width interval, n = 0, …) on either
 //!   side makes the drift check INCONCLUSIVE.
@@ -43,7 +44,9 @@ use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, Subject,
 };
 use crate::accept::policy::percent;
-use crate::accept::stats::{sequential_confidence, wilson_interval_of, z_for_confidence};
+use crate::accept::stats::{
+    required_sample_size, sequential_confidence, wilson_interval_of, z_for_confidence,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -73,13 +76,30 @@ fn is_rate(e: &Estimate) -> bool {
         .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
 }
 
-/// Difference `current − baseline` of two rate estimates, with a normal
-/// interval built from the standard errors their own intervals imply.
-fn se_difference(be: &Estimate, ce: &Estimate, confidence: f64) -> (f64, f64, f64) {
-    let se = |e: &Estimate| (e.upper - e.lower) / (2.0 * z_for_confidence(e.confidence));
+/// How far below and above its value the rate `e` can be at `confidence`: the
+/// farther of two on each side. One is Wilson's bound for as many items as
+/// make an interval as wide as the one of `e`, and never for more than it has.
+/// The other is the interval of `e` stretched to the level, taken as if its
+/// longer side were on both: near 0 and 1 the shorter one says nothing of a
+/// value that is a little further in.
+fn reach(e: &Estimate, confidence: f64) -> (f64, f64) {
+    let half = (e.upper - e.lower) / 2.0;
+    let n = required_sample_size(e.value, half, e.confidence).min(e.n);
+    let (lo, hi) = wilson_interval_of(e.value, n, confidence);
+    let stretch = z_for_confidence(confidence) / z_for_confidence(e.confidence);
+    let own = |side: f64| side.max(half) * stretch;
+    (
+        (e.value - lo).max(own(e.value - e.lower)),
+        (hi - e.value).max(own(e.upper - e.value)),
+    )
+}
+
+/// Difference `current − baseline` of two rate estimates, combined from their
+/// [`reach`] as in Newcombe's method.
+fn difference_of_intervals(be: &Estimate, ce: &Estimate, confidence: f64) -> (f64, f64, f64) {
+    let ((b_down, b_up), (c_down, c_up)) = (reach(be, confidence), reach(ce, confidence));
     let d = ce.value - be.value;
-    let half = z_for_confidence(confidence) * (se(be).powi(2) + se(ce).powi(2)).sqrt();
-    (d, d - half, d + half)
+    (d, d - c_down.hypot(b_up), d + c_up.hypot(b_down))
 }
 
 /// Newcombe's hybrid score interval for `p1 - p2` (method 10).
@@ -286,8 +306,8 @@ pub fn monitor(
                     if let (Some(was), Some(is)) = (proportion(be), proportion(ce)) {
                         Some((newcombe_difference_of(is, was, confidence), "newcombe"))
                     } else if is_rate(be) && is_rate(ce) {
-                        let d = se_difference(be, ce, confidence);
-                        Some((d, "interval-se-difference"))
+                        let d = difference_of_intervals(be, ce, confidence);
+                        Some((d, "newcombe-of-intervals"))
                     } else {
                         None
                     }
@@ -467,7 +487,7 @@ pub fn monitor(
     }
     let mut report = AcceptanceReport::new(current.subject.clone(), checks);
     report.limitations = vec![
-        "Proportions are compared as independent samples (Newcombe, or the standard errors the intervals imply); for the same items use `eval compare`".into(),
+        "Proportions are compared as independent samples (Newcombe; an interval that is wider than its number of items makes it counts as one of fewer); for the same items use `eval compare`".into(),
         "Rates are read as higher-is-better; a metric where lower is better is not monitored correctly".into(),
         "Only checks present in the baseline are monitored".into(),
     ];

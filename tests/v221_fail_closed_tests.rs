@@ -351,11 +351,14 @@ fn reports_are_trusted_only_as_far_as_their_integrity_holds() {
 fn estimate_report(value: f64, n: usize, method: &str) -> AcceptanceReport {
     let mut c = Check::new("model.exact_match", "acc", EvidenceKind::Statistical)
         .verdict(CheckVerdict::Info);
+    // That of so many items: one from 0 to 1 says that nothing is known, and
+    // counts since 1.0.0-rc.13.
+    let (lower, upper) = codeproof::accept::stats::wilson_interval_of(value, n, 0.95);
     c.estimate = Some(Estimate {
         metric: "exact_match".into(),
         value,
-        lower: 0.0,
-        upper: 1.0,
+        lower,
+        upper,
         confidence: 0.95,
         n,
         trials: 1,
@@ -386,9 +389,8 @@ fn statistics_that_measured_nothing_are_never_a_pass() {
     assert_eq!(cohen_kappa(&mixed), Some(1.0));
 
     // A drop from 1.0 to 0.1 between a Wilson and a clustered estimate.
-    // Since 0.24.0 rates are compared through the standard errors their
-    // intervals imply, so the drop is seen (0.22.1 could only say
-    // INCONCLUSIVE).
+    // Since 0.24.0 rates are compared through their intervals, so the drop is
+    // seen (0.22.1 could only say INCONCLUSIVE).
     let r = monitor(
         &estimate_report(1.0, 200, "wilson"),
         &estimate_report(0.1, 200, "clustered-bootstrap+wilson"),
@@ -403,10 +405,7 @@ fn statistics_that_measured_nothing_are_never_a_pass() {
         .find(|c| c.id == "monitor.drift.model.exact_match")
         .unwrap();
     assert_eq!(d.verdict, CheckVerdict::Fail, "{:?}", d.reasons);
-    assert_eq!(
-        d.estimate.as_ref().unwrap().method,
-        "interval-se-difference"
-    );
+    assert_eq!(d.estimate.as_ref().unwrap().method, "newcombe-of-intervals");
     assert_ne!(r.report.verdict, CheckVerdict::Pass);
     // Comparable estimates are still compared.
     let r = monitor(

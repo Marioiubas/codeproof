@@ -329,7 +329,8 @@ verification report ──evidence──▶ acceptance report (subject + checks)
 - `remediation`: re-evaluation of a fix from two signed gate decisions
   (same policy, newer, accepting, independent of the proposer's keys).
 - `monitor`: drift between a baseline and a current report (Newcombe
-  intervals for proportions); confirmed regressions become incidents.
+  intervals for proportions, and wider ones where a report's own interval
+  is); confirmed regressions become incidents.
 - `golden`: digest locks for reference datasets.
 - `infra`: infrastructure health probes.
 - `remote`: test execution on ComputeMesh workers via the `cmesh` CLI. The
