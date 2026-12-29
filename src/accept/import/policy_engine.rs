@@ -698,9 +698,12 @@ pub fn import(path: &Path, opts: &PolicyImportOptions) -> Result<AcceptanceRepor
         }
         Engine::Kyverno => {
             let reports: Vec<&Value> = match v.get("kind").and_then(Value::as_str) {
-                // The last two are the same in the group `openreports.io`, to
-                // which Kyverno has moved.
-                Some("PolicyReport" | "ClusterPolicyReport" | "Report" | "ClusterReport") => {
+                Some("PolicyReport" | "ClusterPolicyReport") => vec![&v],
+                // The same in the group to which Kyverno has moved.
+                Some("Report" | "ClusterReport")
+                    if (v.get("apiVersion").and_then(Value::as_str))
+                        .is_some_and(|g| g.starts_with("openreports.io/")) =>
+                {
                     vec![&v]
                 }
                 Some(k) if k.ends_with("List") => v
