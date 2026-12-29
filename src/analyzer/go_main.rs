@@ -136,6 +136,8 @@ struct Live<'t, 's> {
     bare: HashSet<usize>,
     /// Calls whose result a variable is given: the call, and its name.
     bound: Vec<(usize, &'s str)>,
+    /// The variables that `m.Run()` gives its result.
+    results: HashSet<&'s str>,
     /// The `os.Exit` the body ends with, deferred or not.
     last_exit: Option<Node<'t>>,
 }
@@ -148,6 +150,7 @@ impl<'t, 's> Live<'t, 's> {
             names: HashSet::new(),
             bare: HashSet::new(),
             bound: Vec::new(),
+            results: HashSet::new(),
             last_exit: None,
         };
         // A closure only runs where something uses its name.
@@ -219,9 +222,12 @@ impl<'t, 's> Live<'t, 's> {
                     }
                 }
                 "if_statement" => {
-                    let never = n
-                        .child_by_field_name("condition")
-                        .is_some_and(|c| node_text(c, source) == "false");
+                    // It is 1 if a test failed: `if code > 1` is not for that.
+                    let plain = n.child_by_field_name("initializer").is_none();
+                    let never = n.child_by_field_name("condition").is_some_and(|c| {
+                        let c = node_text(c, source);
+                        c == "false" || plain && self.is_past_a_failure(c)
+                    });
                     if never && n.child_by_field_name("alternative").is_none() {
                         return Visit::Skip;
                     }
@@ -261,6 +267,19 @@ impl<'t, 's> Live<'t, 's> {
         });
     }
 
+    /// `code > 1`, `code >= 2` or `code == 2` of the result of `m.Run()`.
+    fn is_past_a_failure(&self, condition: &str) -> bool {
+        let at = condition.find(['>', '=']).unwrap_or(0);
+        let (name, rest) = condition.split_at(at);
+        let digits = rest.trim_start_matches(['>', '=']);
+        let least = match &rest[..rest.len() - digits.len()] {
+            ">" => 1,
+            ">=" | "==" => 2,
+            _ => return false,
+        };
+        self.results.contains(name.trim()) && digits.trim().parse::<u32>().is_ok_and(|n| n >= least)
+    }
+
     /// `code := m.Run()`, `_ = code`, `run := func() { … }`.
     fn read_binding(
         &mut self,
@@ -296,6 +315,9 @@ impl<'t, 's> Live<'t, 's> {
                         self.bare.insert(value.id());
                     } else {
                         self.bound.push((value.id(), name));
+                        if node_text(value, source).ends_with(".Run()") {
+                            self.results.insert(name);
+                        }
                     }
                 }
                 open.push(value);
