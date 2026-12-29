@@ -387,6 +387,15 @@ impl Outside {
         own(Said::File).or_else(|| own(Said::Module))
     }
 
+    /// The same, or else the file of the project with the longest end of it.
+    pub fn own_or_like(&self, path: &str) -> Option<String> {
+        self.own(path).or_else(|| {
+            let of = parts(path);
+            let n = self.longest_own(&of);
+            (n > 0).then(|| of[of.len() - n..].join("/"))
+        })
+    }
+
     fn of_path(&self, path: &str, said: Said) -> Option<Whose> {
         let key = (path.to_string(), said);
         if let Some(known) = self.known.borrow().get(&key) {

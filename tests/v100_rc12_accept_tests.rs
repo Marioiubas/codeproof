@@ -1003,6 +1003,208 @@ fn a_tag_over_no_test_is_told() {
     }
 }
 
+/// A report whose cases are these names in these files.
+fn cases(of: &[(&str, &str)]) -> String {
+    let case = |(name, file): &(&str, &str)| match file.is_empty() {
+        true => format!("<testcase name=\"{name}\"/>"),
+        false => format!("<testcase name=\"{name}\" file=\"{file}\"/>"),
+    };
+    let all: String = of.iter().map(case).collect();
+    format!("<testsuites><testsuite name=\"tests\">{all}</testsuite></testsuites>")
+}
+
+// A call that declared nothing had the pass of a test that is only called
+// like it: one of another file or language, or of a loop.
+// @req(CP-79)
+#[test]
+fn a_namesake_is_no_pass_of_a_call() {
+    let (traced, tested) = (EvidenceLevel::Traced, EvidenceLevel::Tested);
+    let rest = ("gives the rest", "pay.test.js");
+    let own = js!(
+        "const { later } = require('./it-if');\n// @req(R1)\nlater('limits', () => { assert.throws(() => refund(10, 11)); });\n"
+    );
+    let other = "const { it } = require('node:test');\nit('more', () => { require('./pay').refund(1, 1); });\n";
+    // The file that the result names: another one, its own, and that of the
+    // wrapper, where `it` is called.
+    for (file, level) in [
+        ("b.test.js", traced),
+        ("pay.test.js", tested),
+        ("it-if.js", tested),
+        ("/ci/build/pay.test.js", tested),
+        ("dist/b.test.js", traced),
+        ("", tested),
+    ] {
+        let files = [("pay.test.js", own), ("b.test.js", other)];
+        let (is, _, why) = told(&files, &cases(&[rest, ("limits", file)]));
+        assert_eq!(is, level, "{file}: {why}");
+    }
+    let spec = "require_relative '../pay'\nRSpec.describe 'refund' do\n  # @req(R1)\n  it 'gives' do\n    expect(refund(10, 4)).to eq 6\n  end\nend\n# @req(R1)\nit_slow 'limits' do\n  expect(refund(3, 1)).to eq 2\nend\n";
+    for (file, level) in [("b.test.js", traced), ("./spec/pay_spec.rb", tested)] {
+        let files = [
+            ("pay.rb", "def refund(p, a) = p - a\n"),
+            ("spec/pay_spec.rb", spec),
+            ("b.test.js", other),
+        ];
+        let of = [("refund gives", "./spec/pay_spec.rb"), ("limits", file)];
+        let (is, _, why) = told(&files, &cases(&of));
+        assert_eq!(is, level, "{file}: {why}");
+    }
+    // pytest, which names its file, and a report that does not.
+    let py = "from pay import refund\n\ndef test_limits():\n    assert refund(3, 1) == 2\n";
+    let call = own.replace("'limits'", "'test_limits'");
+    let pytest = format!(
+        "{REST_TAP}test_pay.py::test_limits PASSED [100%]\n\n============ 1 passed in 0.01s ============\n"
+    );
+    let nameless = cases(&[rest, ("test_limits", "")]);
+    for (test, output, level) in [
+        (&*call, &pytest, traced),
+        (&*call, &nameless, traced),
+        (own, &cases(&[rest, ("limits", "")]), tested),
+    ] {
+        let files = [PAY_PY, ("test_pay.py", py), ("pay.test.js", test)];
+        let (is, _, why) = told(&files, output);
+        assert_eq!(is, level, "{output}\n{why}");
+    }
+    // A call that is itself read as one with a title that can be any.
+    let prop = own.replace("later('limits'", "it.prop([require('fc').nat()])('limits'");
+    let (is, _, why) = told(&[("pay.test.js", &*prop)], LIMITS_OK);
+    assert_eq!(is, tested, "{why}");
+    // A loop that can have the title, and one that cannot.
+    const BODY: &str = "() => { assert.equal(refund(1, 1), 0); }";
+    for (code, level) in [
+        ("for (const n of ['limits', 'b']) it(n, $);\n", traced),
+        (
+            "for (const [n] of [['limits', 1]]) it(`${n}`, $);\n",
+            traced,
+        ),
+        ("['limits'].forEach((n) => it('' + n, $));\n", traced),
+        ("for (const n of ['a', 'b']) it(n, $);\n", tested),
+        ("for (const n of ['limits']) it(`more ${n}`, $);\n", tested),
+    ] {
+        let code = code.replace("$)", &format!("{BODY})"));
+        let text = format!("{own}{code}");
+        let beside = format!(
+            "{}{code}",
+            js!("")
+                .replace("// @req(R1)", "")
+                .replace("gives the rest", "more")
+        );
+        for files in [
+            vec![("pay.test.js", &*text)],
+            vec![("pay.test.js", own), ("b.test.js", &*beside)],
+        ] {
+            let (is, _, why) = told(&files, LIMITS_OK);
+            assert_eq!(is, level, "{files:?}\n{why}");
+        }
+    }
+}
+
+// A tag over a suite that a wrapper left out was only told, though none of
+// the tests in it ran.
+// @req(CP-79)
+#[test]
+fn a_suite_of_a_wrapper_must_have_run() {
+    let (traced, tested) = (EvidenceLevel::Traced, EvidenceLevel::Tested);
+    let nested = |line: &str| {
+        format!(
+            "TAP version 13\n# Subtest: gives the rest\nok 1 - gives the rest\n# Subtest: A\n    # Subtest: nev\n    {line}\n    1..1\nok 2 - A\n1..2\n"
+        )
+    };
+    for head in [
+        "const { dIf } = require('./lib');\n// @req(R1)\ndIf(false)(",
+        "const dN = (c) => (c ? describe : () => {});\n// @req(R1)\ndN(false)(",
+        "// @req(R1)\n(process.env.CI ? describe : () => {})(",
+    ] {
+        let text = format!(
+            "{}{head}'A', () => {{\n  it('nev', () => {{ assert.equal(refund(1, 1), 0); }});\n  it('two', () => {{ assert.equal(refund(3, 1), 2); }});\n}});\n",
+            js!("")
+        );
+        let files = [("pay.test.js", &*text)];
+        for (output, level) in [
+            (nested("ok 1 - nev"), tested),
+            (nested("ok 1 - nev # SKIP"), traced),
+            (REST_TAP.to_string(), traced),
+            (LIMITS_SKIP.replace("limits", "A"), traced),
+        ] {
+            let (is, noted, why) = told(&files, &output);
+            assert_eq!((is, noted), (level, level == tested), "{text}{output}{why}");
+        }
+        // Where no result names a test, it is only told.
+        let p = Project {
+            name: "nameless",
+            files: Vec::leak(vec![PAY_JS, ("pay.test.js", String::leak(text.clone()))]),
+            output: "all good\n",
+            budget: 0,
+            skipped: "",
+        };
+        let why = verify(&p, 0).requirements[0].limitations.join("\n");
+        assert!(why.contains("bind to no test"), "{text}{why}");
+        assert!(!why.contains("stand over"), "{text}{why}");
+    }
+}
+
+// A suite, a step or a route of the same title was a second test of it, so
+// the wrapped test that ran and passed did not count.
+// @req(CP-79)
+#[test]
+fn what_declares_no_test_has_no_title_of_one() {
+    let (traced, tested) = (EvidenceLevel::Traced, EvidenceLevel::Tested);
+    for (code, level) in [
+        ("describe('limits', () => { it('a', $); });\n", tested),
+        ("function prep() { step('limits', $); }\n", tested),
+        (
+            "const app = require('./app');\napp.get('limits', $);\n",
+            tested,
+        ),
+        (
+            "const log = { note: (n, g) => g() };\nlog.note('limits', $);\n",
+            tested,
+        ),
+        // One that can be a test: by the word, and from another file.
+        (
+            "const u = require('./it-if');\nu.itIf(true)('limits', $);\n",
+            traced,
+        ),
+        (
+            "const u = require('./it-if');\nu.now('limits', $);\n",
+            traced,
+        ),
+        ("const u = { now: it };\nu.now('limits', $);\n", traced),
+        ("const u = {\n  now: it,\n};\nu.now('limits', $);\n", traced),
+        ("now('limits', $);\n", traced),
+    ] {
+        let text = format!(
+            "{}const {{ later, now }} = require('./it-if');\n// @req(R1)\nlater('limits', $);\n{code}",
+            js!("")
+        );
+        let text = text.replace('$', "() => { assert.equal(refund(1, 1), 0); }");
+        let (is, _, why) = told(&[("pay.test.js", &text)], LIMITS_OK);
+        assert_eq!(is, level, "{code}\n{why}");
+    }
+}
+
+// A test that is commented out was taken for an old copy of one that has its
+// name in another suite.
+// @req(CP-79)
+#[test]
+fn an_old_copy_is_in_the_suite_of_the_test() {
+    let (traced, tested) = (EvidenceLevel::Traced, EvidenceLevel::Tested);
+    const LIVE: &str = "  // @req(R1)\n  it('limits', () => { assert.equal(refund(1, 1), 0); });\n";
+    const DEAD: &str = "  // @req(R1)\n  // it('limits', () => {});\n";
+    let suite = |name: &str, body: &str| format!("describe('{name}', () => {{\n{body}}});\n");
+    for (code, level) in [
+        (suite("A", LIVE) + &suite("B", DEAD), traced),
+        (suite("A", LIVE) + &suite("A", DEAD), tested),
+        (suite("A", &format!("{DEAD}{LIVE}")), tested),
+        (suite("A", LIVE) + DEAD, tested),
+        (LIVE.to_string() + &suite("B", DEAD), tested),
+    ] {
+        let text = format!("{}{code}", js!(""));
+        let (is, _, why) = told(&[("pay.test.js", &text)], LIMITS_OK);
+        assert_eq!(is, level, "{code}\n{why}");
+    }
+}
+
 // The way out that the gate and `verify` gave was a reporter that names each
 // test, also when the results named them all and one was skipped.
 // @req(CP-79)

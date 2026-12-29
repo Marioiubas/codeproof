@@ -59,11 +59,26 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    the requirement, `verify` judges each tag on its own: one over a test that
    is commented out, or over a call with a title and a function that is not
    read as a test (`itIf(ci)("pays", () => …)`), keeps the evidence level at
-   `traced`. A copy of a test that has the requirement and an example in a doc
-   comment are no test that is commented out. For the call, a result can show
+   `traced`. A copy of a test that has the requirement, in a suite of the same
+   title, and an example in a doc comment are no test that is commented out.
+   For the call, a result can show
    that it passed: it has the title, and its suites where it names them, no
-   result of that title is a skip or a failure, and no other call of the
-   project has the title (in the same suites, where the result names them).
+   result of that title is a skip or a failure, and nothing else can have the
+   title: another call of the project (in the same suites, where the result
+   names them), a test in another language, or a test in a loop of JavaScript
+   whose titles can turn out so. A result that names another test file or a
+   file in another language is none of the call. A suite, a step, a route and
+   a method of an object that the file makes itself (`log.group("pays", …)`)
+   have no title of a test.
+   *Gaps.* A second call is not seen when its title is a variable that a
+   wrapper is given (`now(T, () => …)`), when its loop stands in a function
+   with a name, which looks like the wrapper itself (`const itDb = (n, f) =>
+   it(n, f)`), or when the loop is in another language. If the call declared
+   nothing and such a test passed under its title, it counts as passed.
+   The same call with tests in its body is a suite of a wrapper
+   (`describeIf(ci)("pay", () => { it(…) })`). A tag over one is a limitation,
+   and keeps the level at `traced` where the results name tests and none of
+   those in its body passed.
    Other tags that bind to no test (a title that is not written out, a call
    without a function, a hook, a helper) are only a limitation of the
    requirement. One at the head of a file or directly over a suite, whose
