@@ -331,7 +331,9 @@ fn reaches_files(query: &str) -> Option<&'static str> {
     for (i, t) in tokens.iter().enumerate() {
         let follows = |words: &[&str]| i > 0 && is(i - 1, words);
         let listed = tables.last() == Some(&true) && follows(&[",", "("]);
-        let table = listed || follows(&["from", "join", "in", "."]);
+        // `IS DISTINCT FROM` compares.
+        let from = follows(&["from"]) && !(i > 1 && is(i - 2, &["distinct"]));
+        let table = listed || from || follows(&["join", "in", "."]);
         match *t {
             "(" => tables.push(listed || follows(&["from", "join"])),
             ")" if tables.len() > 1 => {
@@ -372,15 +374,18 @@ fn tokens(query: &str) -> Vec<&str> {
             found.map_or(rest.len(), |i| from + i + end.len())
         };
         let comment = rest.starts_with("--") || rest.starts_with("/*");
+        // SQLite skips a byte order mark before a token, and takes one within
+        // a name, like any other sign that is not ASCII, for a part of it.
+        let space = c.is_ascii_whitespace() || c == '\u{feff}';
         let len = match c {
             '-' if comment => through(2, "\n"),
             '/' if comment => through(2, "*/"),
             '[' => through(1, "]"),
             '\'' | '"' | '`' => through(1, &rest[..1]),
-            _ if is_name(c) => rest.find(|c| !is_name(c)).unwrap_or(rest.len()),
+            _ if is_name(c) && !space => rest.find(|c| !is_name(c)).unwrap_or(rest.len()),
             _ => c.len_utf8(),
         };
-        if !comment && !c.is_whitespace() {
+        if !comment && !space {
             out.push(&rest[..len]);
         }
         rest = &rest[len..];

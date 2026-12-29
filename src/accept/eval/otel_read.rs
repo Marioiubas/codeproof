@@ -87,6 +87,9 @@ pub(super) struct Call {
     /// The `id` that OpenAI's Responses API gives the item beside the
     /// `call_id`. Some instrumentations record this one.
     pub item: String,
+    /// The field that `id` is from, when it is the id of a call for sure and
+    /// not that of an event or a span.
+    pub id_of: &'static str,
     pub name: String,
     /// The arguments; with `unread`, whatever text there is of them.
     pub args: Value,
@@ -1339,7 +1342,8 @@ impl Read {
             && let (Some(Value::String(name)), Some(args)) =
                 (m.get("action"), m.get("action_input"))
         {
-            if !name.eq_ignore_ascii_case("final answer") {
+            let ends = ["final answer", "finish"];
+            if !ends.contains(&name.to_lowercase().as_str()) {
                 self.calls
                     .push(made(String::new(), name.clone(), Some(args)));
             }
@@ -1401,14 +1405,24 @@ impl Read {
                     if self.plain
                         && v.as_array().is_some_and(|a| a.iter().all(Value::is_string)) =>
                 {
+                    let named = |n: &String| {
+                        n.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                            && !n.contains(char::is_whitespace)
+                    };
                     let names = v.as_array().into_iter().flatten().map(text_of);
+                    let names = names.filter(named);
                     let calls = names.map(|n| made(String::new(), n, None));
                     self.calls.extend(calls);
                 }
                 // A message as JSON text. A model may write about calls, and
                 // what a tool returned is not read.
                 _ if self.plain && by == Author::Unsaid && v.is_string() => {
-                    let returned = |w: &String| w == "observation" || w == "result";
+                    let of_call = IDS.iter().any(|k| *k != "id" && m.contains_key(*k));
+                    let returned = |w: &String| {
+                        w == "observation"
+                            || w == "result"
+                            || (of_call && (w == "output" || w == "content"))
+                    };
                     let inner = Some(decoded(v)).filter(is_container);
                     match inner.filter(|_| !words(k).iter().any(returned)) {
                         Some(inner) => self.walk(&inner, k, false),
@@ -1477,6 +1491,7 @@ impl Call {
         // The `call_id` is the one that the tool's own span has.
         if self.id.is_empty() || self.id == other.item {
             self.id = other.id;
+            self.id_of = other.id_of;
             self.item = other.item;
         }
     }
@@ -1531,6 +1546,16 @@ fn holds_calls(s: &str) -> bool {
         .iter()
         .any(|key| s.match_indices(key).any(|(at, _)| set(at, key)))
 }
+
+/// Where a call, or its result, has the id of the call.
+const IDS: &[&str] = &[
+    "call_id",
+    "toolCallId",
+    "toolUseId",
+    "tool_call_id",
+    "tool_use_id",
+    "id",
+];
 
 /// The tool that Vercel's AI SDK names in the type of a part: `tool-Read`.
 fn named_by_kind<'a>(m: &Map<String, Value>, kind: &'a str) -> Option<&'a str> {
@@ -1644,17 +1669,12 @@ fn call_in(
     }
     // OpenAI's Responses API has an `id` for the item, too, which only that
     // form of the call carries.
-    let id = text(
-        m,
-        &[
-            "call_id",
-            "toolCallId",
-            "toolUseId",
-            "tool_call_id",
-            "tool_use_id",
-            "id",
-        ],
-    );
+    let id = text(m, IDS);
+    let from = IDS
+        .iter()
+        .find(|k| m.get(**k).is_some_and(Value::is_string));
+    let sure = |k: &&&str| **k != "id" || asked || function.is_some() || kind == "tool_use";
+    let id_of = from.filter(sure).copied().unwrap_or_default();
     let item = text(m, &["id"]);
     if name.is_empty() {
         let known = provider.filter(|_| !is_call_kind);
@@ -1666,6 +1686,7 @@ fn call_in(
                 Ok(Call {
                     id,
                     item,
+                    id_of,
                     name: tool.to_string(),
                     args: Value::Object(args),
                     unread: None,
@@ -1683,6 +1704,7 @@ fn call_in(
     let args = args.or_else(|| may_lack.then_some(&none));
     let mut call = made(id, name, args);
     call.item = item;
+    call.id_of = id_of;
     Some(Ok(call))
 }
 
