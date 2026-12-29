@@ -1796,8 +1796,12 @@ pub fn bind_evidence(
         match crate::git::resolve_commit(&owner, c) {
             Ok(resolved) if Some(&resolved) == head.as_ref() => {}
             _ if untold => {
+                let strictly = match report.subject.kind {
+                    SubjectKind::Infrastructure => "gate the fix with `gate --strict` and ",
+                    _ => "",
+                };
                 return Ok(Some(format!(
-                    "{named} rests on a decision at commit {c}, the repository at {} is at {at}, and it does not say whether that decision was about code: run `codeproof remediation` again",
+                    "{named} rests on a decision at commit {c}, the repository at {} is at {at}, and it does not say whether that decision was about code: {strictly}run `codeproof remediation` again",
                     owner.display()
                 )));
             }

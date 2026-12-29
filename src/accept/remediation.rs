@@ -759,11 +759,14 @@ pub fn reevaluate_in(input: &RemediationInput, repo: Option<&Path>) -> Result<Ac
         c = c.attr(JUDGED_COMMIT, head.clone());
     }
     // Infrastructure without a commit may be a cluster or files. A strict gate
-    // does not accept files that name no commit.
+    // does not accept files that name no commit. And a remediation that was
+    // judged may rest on code that its subject does not name.
     let infra = |s: &Subject| s.kind == SubjectKind::Infrastructure;
+    let mut matched = f.rules.iter().flat_map(|r| &r.matched_checks);
+    let nested = matched.any(|c| c.starts_with("remediation."));
     if f.subjects.iter().any(about_code) {
         c = c.attr(JUDGED_CODE, "true");
-    } else if f.protection.strict || !f.subjects.iter().any(infra) {
+    } else if !nested && (f.protection.strict || !f.subjects.iter().any(infra)) {
         c = c.attr(JUDGED_CODE, "false");
     }
     checks.push(match f.outcome {
