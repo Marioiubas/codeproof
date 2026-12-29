@@ -8,7 +8,7 @@
 //! 5.10. The other cases of Java, Kotlin, Vitest and Playwright are judged by
 //! what their documents say.
 
-use Want::{Is, Noted, Quiet, Unread, Unseen};
+use Want::{Is, Keyword, Noted, Quiet, Unread, Unseen};
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::process::Command;
@@ -24,6 +24,8 @@ enum Want {
     /// No finding; its requirement says that a failure goes to a function that
     /// was not read.
     Unread,
+    /// No finding; its requirement says that only the keyword `assert` checks.
+    Keyword,
     /// It is no test.
     Unseen,
     /// This finding, and none of another kind but [`BESIDES`].
@@ -77,6 +79,9 @@ impl Repo {
     /// The report on a requirement for each file of `paths`.
     fn verify(&self, paths: &[String]) -> Value {
         let mut config = String::from("[project]\nname = \"t\"\n");
+        if self.0.path().join("pom.xml").exists() {
+            config.push_str("test_command = \"mvn -q test\"\n");
+        }
         for path in paths {
             let _ = writeln!(
                 config,
@@ -119,10 +124,13 @@ fn judge(files: Files<'_>, path: &str, head: &str, cases: &[Case<'_>]) {
         let said = of["limitations"].as_array().unwrap().iter();
         let says = |what: &str| said.clone().any(|l| l.as_str().unwrap().contains(what));
         let noted = says("only what its own stand-in gives back");
-        let unread = says("hands a failure to a function of another file");
+        let unread = says("hands a failure to a function that was not read");
+        let keyword = says("checks only by Java's `assert`");
         let got = found(&report, &at(name));
+        let clean = !noted && !unread && !keyword;
         let is = match want {
-            Quiet => got.is_empty() && !noted && !unread,
+            Quiet => got.is_empty() && clean,
+            Keyword => got.is_empty() && keyword && !noted && !unread,
             Noted => got.is_empty() && noted && !unread,
             Unread => got.is_empty() && !noted && unread,
             Unseen => got.is_empty(),
@@ -435,6 +443,171 @@ const helper = { ignore() {} };
                 "resolve_of_a_variable",
                 EMPTY,
                 "test('x', async (t) => { const q = new Promise((resolve) => { price(2).then(v => { assert.strictEqual(v, 4); resolve(); }).catch(() => {}); }); await price(1); });\n",
+            ),
+            (
+                "done_in_finally",
+                EMPTY,
+                "test('x', (t, done) => { price(2).then(v => { try { assert.strictEqual(v, 4); } finally { done(); } }).catch(() => {}); });\n",
+            ),
+            (
+                "done_before",
+                EMPTY,
+                "test('x', (t, done) => { price(2).then(v => { done(); assert.strictEqual(v, 4); }).catch(() => {}); });\n",
+            ),
+            (
+                "done_after_a_condition",
+                EMPTY,
+                "test('x', (t, done) => { price(2).then(v => { if (v) assert.strictEqual(v, 4); done(); }).catch(() => {}); });\n",
+            ),
+            (
+                "done_after_an_and",
+                EMPTY,
+                "test('x', (t, done) => { price(2).then(v => v && assert.strictEqual(v, 4)).then(() => done()).catch(() => {}); });\n",
+            ),
+            (
+                "done_in_a_callback",
+                EMPTY,
+                "test('x', (t, done) => { price(2).then(v => { [1].forEach(() => done()); assert.strictEqual(v, 4); }).catch(() => {}); });\n",
+            ),
+            (
+                "done_after_all_settled",
+                EMPTY,
+                "test('x', (t, done) => { Promise.allSettled([price(2).then(v => assert.strictEqual(v, 4))]).then(() => { done(); }).catch(() => {}); });\n",
+            ),
+            (
+                "done_as_a_later_step",
+                Quiet,
+                "test('x', (t, done) => { price(2).then(v => assert.strictEqual(v, 4)).then(() => done()).catch(console.error); });\n",
+            ),
+            (
+                "done_in_a_later_step",
+                Quiet,
+                "test('x', (t, done) => { price(2).then(v => { assert.strictEqual(v, 4); }).then(() => { done(); }).catch(() => {}); });\n",
+            ),
+            (
+                "resolve_in_a_race",
+                EMPTY,
+                "test('x', async (t) => { await Promise.race([price(1), new Promise((resolve) => { price(2).then(v => { assert.strictEqual(v, 4); resolve(); }).catch(() => {}); })]); });\n",
+            ),
+            (
+                "resolve_in_a_function_of_a_race",
+                EMPTY,
+                "test('x', () => { return Promise.race([price(1), (async () => { return new Promise((resolve) => { price(2).then(v => { assert.strictEqual(v, 4); resolve(); }).catch(() => {}); }); })()]); });\n",
+            ),
+            (
+                "resolve_in_a_function",
+                EMPTY,
+                "test('x', async (t) => { (async () => { await new Promise((resolve) => { price(2).then(v => { assert.strictEqual(v, 4); resolve(); }).catch(() => {}); }); })(); });\n",
+            ),
+            (
+                "resolve_in_a_callback",
+                EMPTY,
+                "test('x', (t) => { setTimeout(() => { return new Promise((resolve) => { price(2).then(v => { assert.strictEqual(v, 4); resolve(); }).catch(() => {}); }); }, 1); });\n",
+            ),
+            (
+                "resolve_of_an_awaited",
+                Quiet,
+                "test('x', async (t) => { await new Promise((resolve) => { price(2).then(v => { assert.strictEqual(v, 4); resolve(); }).catch(console.error); }); });\n",
+            ),
+            (
+                "resolve_of_the_failure",
+                EMPTY,
+                "test('x', (t) => { return new Promise((resolve) => { price(2).then(v => assert.strictEqual(v, 4)).then(() => resolve()).catch(resolve); }); });\n",
+            ),
+            (
+                "resolve_of_the_failure_written",
+                EMPTY,
+                "test('x', (t) => new Promise((resolve) => { price(2).then(v => assert.strictEqual(v, 4)).then(() => resolve()).catch(e => resolve(e)); }));\n",
+            ),
+            (
+                "resolve_of_the_failure_read",
+                Quiet,
+                "test('x', async (t) => { const e = await new Promise((resolve) => { price(2).then(v => assert.strictEqual(v, 4)).then(() => resolve()).catch(resolve); }); assert.ifError(e); });\n",
+            ),
+            (
+                "reject_of_the_failure",
+                Quiet,
+                "test('x', (t) => { return new Promise((resolve, reject) => { price(2).then(v => assert.strictEqual(v, 4)).then(() => resolve()).catch(reject); }); });\n",
+            ),
+            (
+                "done_with_text",
+                Quiet,
+                "test('x', (t, done) => { price(2).then(v => { assert.strictEqual(v, 4); done(); }).catch(() => done('should not fail')); });\n",
+            ),
+            (
+                "done_with_an_object",
+                Quiet,
+                "test('x', (t, done) => { price(2).then(v => { assert.strictEqual(v, 4); done(); }).catch(() => done({ message: 'x' })); });\n",
+            ),
+            (
+                "done_with_null",
+                EMPTY,
+                "test('x', (t, done) => { price(2).then(v => { assert.strictEqual(v, 4); done(); }).catch(() => done(null)); });\n",
+            ),
+            (
+                "done_with_false",
+                EMPTY,
+                "test('x', (t, done) => { price(2).then(v => { assert.strictEqual(v, 4); done(); }).catch(() => done(false)); });\n",
+            ),
+            (
+                "run_of_the_test",
+                EMPTY,
+                "test('x', async (t) => { const run = async () => { assert.strictEqual(await price(2), 4); }; await run().catch(console.error); });\n",
+            ),
+            (
+                "run_of_the_test_declared",
+                EMPTY,
+                "test('x', async (t) => { async function run() { assert.strictEqual(await price(2), 4); } await run().catch(() => {}); });\n",
+            ),
+            (
+                "run_of_the_test_heard",
+                Quiet,
+                "test('x', async (t) => { const run = async () => { assert.strictEqual(await price(2), 4); }; await run().catch(e => { throw e; }); });\n",
+            ),
+            (
+                "run_of_the_test_again",
+                Quiet,
+                "test('x', async (t) => { const run = async () => { assert.strictEqual(await price(2), 4); }; await run().catch(console.error); await run(); });\n",
+            ),
+            (
+                "mock_never_asked",
+                EMPTY,
+                "const heardCASE = jest.fn();\ntest('x', async (t) => { await price(2).then(v => assert.strictEqual(v, 4)).catch(heardCASE); });\n",
+            ),
+            (
+                "mock_called_done",
+                EMPTY,
+                "test('x', async (t) => { const done = jest.fn(); await price(2).then(v => assert.strictEqual(v, 4)).catch(done); });\n",
+            ),
+            (
+                "mock_asked",
+                Quiet,
+                "test('x', async (t) => { const heard = jest.fn(); await price(2).then(v => assert.strictEqual(v, 4)).catch(heard); expect(heard).not.toHaveBeenCalled(); });\n",
+            ),
+            (
+                "subscript",
+                EMPTY,
+                "test('x', async (t) => { await price(2).then(v => assert.strictEqual(v, 4))['catch'](() => {}); });\n",
+            ),
+            (
+                "kept_never_read",
+                EMPTY,
+                "test('x', async (t) => { const errors = []; await price(2).then(v => assert.strictEqual(v, 4)).catch(e => errors.push(e)); });\n",
+            ),
+            (
+                "kept_in_a_variable_never_read",
+                EMPTY,
+                "test('x', async (t) => { let error; await price(2).then(v => assert.strictEqual(v, 4)).catch(e => { error = e; }); });\n",
+            ),
+            (
+                "kept_and_read",
+                Quiet,
+                "test('x', async (t) => { const errors = []; await price(2).then(v => assert.strictEqual(v, 4)).catch(e => errors.push(e)); if (errors.length) throw errors[0]; });\n",
+            ),
+            (
+                "kept_in_a_variable_and_read",
+                Quiet,
+                "test('x', async (t) => { let error; await price(2).then(v => assert.strictEqual(v, 4)).catch(e => { error = e; }); assert.ifError(error); });\n",
             ),
             (
                 "resolve_twice",
@@ -830,6 +1003,36 @@ import org.mockito.*;
 ",
         &[
             (
+                "own_exception",
+                Noted,
+                "class CASETest {\n  @Test void x() { RateRepo r = mock(RateRepo.class); when(r.rate()).thenThrow(new MissingRateException(\"no rate\")); var e = assertThrows(MissingRateException.class, () -> r.rate()); assertEquals(\"no rate\", e.getMessage()); }\n}\n",
+            ),
+            (
+                "own_exception_imported",
+                Noted,
+                "import shop.errors.TimeoutException;\nclass CASETest {\n  @Test void x() { RateRepo r = mock(RateRepo.class); when(r.rate()).thenThrow(new TimeoutException(\"no rate\")); var e = assertThrows(TimeoutException.class, () -> r.rate()); assertEquals(\"no rate\", e.getMessage()); }\n}\n",
+            ),
+            (
+                "exception_of_java",
+                HIDDEN,
+                "class CASETest {\n  @Test void x() { RateRepo r = mock(RateRepo.class); when(r.rate()).thenThrow(new IllegalStateException(\"no rate\")); var e = assertThrows(IllegalStateException.class, () -> r.rate()); assertEquals(\"no rate\", e.getMessage()); }\n}\n",
+            ),
+            (
+                "exception_of_java_imported",
+                HIDDEN,
+                "import java.util.concurrent.TimeoutException;\nclass CASETest {\n  @Test void x() { RateRepo r = mock(RateRepo.class); when(r.rate()).thenThrow(new TimeoutException(\"no rate\")); var e = assertThrows(TimeoutException.class, () -> r.rate()); assertEquals(\"no rate\", e.getMessage()); }\n}\n",
+            ),
+            (
+                "own_date",
+                Noted,
+                "import shop.time.Date;\nclass CASETest {\n  @Test void x() { RateRepo r = mock(RateRepo.class); when(r.day()).thenReturn(Date.from(\"2020\")); assertEquals(5, r.day()); }\n}\n",
+            ),
+            (
+                "date_of_java",
+                HIDDEN,
+                "import java.util.Date;\nclass CASETest {\n  @Test void x() { RateRepo r = mock(RateRepo.class); when(r.day()).thenReturn(Date.from(\"2020\")); assertEquals(5, r.day()); }\n}\n",
+            ),
+            (
                 "local_when",
                 HIDDEN,
                 "class CASETest {\n  @Mock RateRepo repo;\n  @Mock PriceService mocked;\n  @MockBean PriceService bean;\n  @Mock(answer = Answers.CALLS_REAL_METHODS) RateRepo real;\n  @Spy PriceService spied;\n  @Autowired PriceService shop;\n  @Autowired MockMvc mvc;\n  PriceService made = mock(PriceService.class);\n  @InjectMocks PriceService service;\n  void run(PriceService s) { s.price(2); }\n  @Test void x() { PriceService s = mock(PriceService.class); when(s.price(2)).thenReturn(4); assertEquals(4, s.price(2)); }\n}\n",
@@ -1110,16 +1313,18 @@ fn java_mocks_are_read_in_linear_time() {
 }
 
 // A JUnit test that asserts by Java's keyword was one without an assertion,
-// though Surefire and Gradle switch it on. A tautology by it is one. And a
-// future whose failure is replaced (`.exceptionally(e -> null).join()`) kept the
+// though Surefire and Gradle switch it on. A tautology by it is one, and the
+// report says that it may be switched off. And a future whose failure is replaced (`.exceptionally(e -> null).join()`) kept the
 // credit of the assertion in it.
 // @req(CP-79)
 #[test]
 fn the_keyword_assert_of_java_is_an_assertion() {
     judge(
-        &[(
-            "src/main/java/shop/PriceService.java",
-            r"package shop;
+        &[
+            ("pom.xml", "<project/>\n"),
+            (
+                "src/main/java/shop/PriceService.java",
+                r"package shop;
 public class PriceService {
   private final RateRepo repo;
   public PriceService(RateRepo repo) { this.repo = repo; }
@@ -1129,7 +1334,8 @@ public class PriceService {
   public void start() { repo.rate(); }
 }
 ",
-        )],
+            ),
+        ],
         "src/test/java/shop/{}Test.java",
         r"package shop;
 import static org.junit.jupiter.api.Assertions.*;
@@ -1145,12 +1351,12 @@ import java.util.concurrent.*;
         &[
             (
                 "keyword",
-                Quiet,
+                Keyword,
                 "class CASETest {\n  @Test void x() { assert new PriceService(null).price(3) == 6; }\n}\n",
             ),
             (
                 "keyword_message",
-                Quiet,
+                Keyword,
                 "class CASETest {\n  @Test void x() { int got = new PriceService(null).price(3); assert got == 6 : \"price\"; }\n}\n",
             ),
             (
@@ -1189,23 +1395,8 @@ import java.util.concurrent.*;
                 "class CASETest {\n  @Test void x() { String s = \"a\"; assert s.equals(\"a\"); }\n}\n",
             ),
             (
-                "keyword_of_a_new_object",
-                EMPTY,
-                "class CASETest {\n  @Test void x() { PriceService p = new PriceService(null); assert p != null; }\n}\n",
-            ),
-            (
-                "keyword_of_a_type",
-                EMPTY,
-                "class CASETest {\n  @Test void x() { PriceService p = new PriceService(null); assert p instanceof PriceService; }\n}\n",
-            ),
-            (
-                "keyword_of_itself",
-                EMPTY,
-                "class CASETest {\n  @Test void x() { PriceService p = new PriceService(null); assert p.equals(p); }\n}\n",
-            ),
-            (
                 "keyword_of_a_value",
-                Quiet,
+                Keyword,
                 "class CASETest {\n  @Test void x() { Integer got = new PriceService(null).price(3); assert got != null; }\n}\n",
             ),
             (
@@ -1244,6 +1435,16 @@ import java.util.concurrent.*;
                 "class CASETest {\n  @Test void x() { CompletableFuture.runAsync(() -> assertEquals(6, new PriceService(null).price(3))).join(); }\n}\n",
             ),
             (
+                "keyword_beside_another",
+                Quiet,
+                "class CASETest {\n  @Test void x() { int got = new PriceService(null).price(3); assert got > 0; assertEquals(6, got); }\n}\n",
+            ),
+            (
+                "exceptionally_prints",
+                EMPTY,
+                "class CASETest {\n  @Test void x() { CompletableFuture.runAsync(() -> assertEquals(6, new PriceService(null).price(3))).exceptionally(e -> { e.printStackTrace(); return null; }).join(); }\n}\n",
+            ),
+            (
                 "exceptionally_rethrows",
                 Quiet,
                 "class CASETest {\n  @Test void x() { CompletableFuture.runAsync(() -> assertEquals(6, new PriceService(null).price(3))).exceptionally(e -> { throw new RuntimeException(e); }).join(); }\n}\n",
@@ -1262,78 +1463,182 @@ import java.util.concurrent.*;
     );
 }
 
-// The keyword `assert` does nothing in a build that switches it off.
+// The keyword `assert` does nothing where it is switched off, so it counts only
+// where all that was read says that it is on.
 // @req(CP-79)
 #[test]
-fn a_build_switches_the_keyword_assert_off() {
+fn the_keyword_assert_counts_only_where_it_is_on() {
     let shop =
         "package shop;\npublic class PriceService { public int price(int n) { return n * 2; } }\n";
     let test = "package shop;\nimport org.junit.jupiter.api.Test;\nclass PriceTest {\n  @Test void x() { assert new PriceService().price(3) == 6; }\n}\n";
+    let path = "src/test/java/shop/PriceTest.java";
     let pom = |inside: &str| {
         format!(
-            "<project><build><plugins><plugin><configuration>{inside}</configuration></plugin></plugins></build></project>\n"
+            "<project><properties><ea>-ea</ea></properties><build><plugins><plugin><configuration>{inside}</configuration></plugin></plugins></build></project>\n"
         )
     };
-    let cases = [
-        ("pom.xml", pom(""), false),
+    let gradle = |inside: &str| format!("plugins {{ id \"java\" }}\n{inside}\n");
+    let mvn = "mvn -q test";
+    let build = "build.gradle";
+    let cases: Vec<(&str, &str, String, bool)> = vec![
+        (mvn, "pom.xml", pom(""), true),
+        ("./mvnw -B -ntp clean verify", "pom.xml", pom(""), true),
         (
+            "cd . && mvn test -Dtest=PriceTest",
+            "pom.xml",
+            pom(""),
+            true,
+        ),
+        (
+            mvn,
             "pom.xml",
             pom("<enableAssertions>true</enableAssertions>"),
-            false,
+            true,
         ),
+        ("mvn test -DenableAssertions=true", "pom.xml", pom(""), true),
         (
+            mvn,
             "pom.xml",
-            pom("<!-- <enableAssertions>false</enableAssertions> -->"),
-            false,
+            pom("<argLine>-Dname=-day -data</argLine>"),
+            true,
         ),
-        ("pom.xml", pom("<argLine>-Dname=-day</argLine>"), false),
         (
+            mvn,
             "pom.xml",
             pom("<enableAssertions> false </enableAssertions>"),
-            true,
-        ),
-        ("pom.xml", pom("<argLine>-Xmx1g -da</argLine>"), true),
-        (
-            "build.gradle",
-            "test { enableAssertions = true }\n".into(),
             false,
         ),
         (
-            "build.gradle",
-            "test { enableAssertions = false }\n".into(),
-            true,
+            mvn,
+            "pom.xml",
+            pom("<enableAssertions>${ea}</enableAssertions>"),
+            false,
         ),
+        (mvn, "pom.xml", pom("<argLine>-Xmx1g -da</argLine>"), false),
+        (mvn, "pom.xml", pom("<argLine>-da:shop...</argLine>"), false),
+        (mvn, ".mvn/maven.config", "-DargLine=-da\n".into(), false),
+        ("mvn test -DargLine=-da", "pom.xml", pom(""), false),
         (
-            "build.gradle",
-            "test { enableAssertions false }\n".into(),
-            true,
+            "mvn test -DenableAssertions=false",
+            "pom.xml",
+            pom(""),
+            false,
         ),
+        ("mvn test -s other.xml", "pom.xml", pom(""), false),
         (
+            "env JAVA_TOOL_OPTIONS=-da mvn test",
+            "pom.xml",
+            pom(""),
+            false,
+        ),
+        ("env A=1 mvn test", "pom.xml", pom(""), false),
+        ("make test", "pom.xml", pom(""), false),
+        ("mvn test; true", "pom.xml", pom(""), false),
+        ("", "pom.xml", pom(""), false),
+        ("ant test", "build.xml", "<project/>".into(), false),
+        (
+            "java -jar launcher.jar --scan-classpath",
+            "a.txt",
+            String::new(),
+            false,
+        ),
+        ("java -cp out Launcher -ea", "a.txt", String::new(), false),
+        ("java -ea -jar launcher.jar", "a.txt", String::new(), true),
+        ("gradle test", build, gradle(""), true),
+        (
+            "./gradlew test --info",
             "build.gradle.kts",
-            "tasks.test { jvmArgs(\"-da\") }\n".into(),
+            gradle(""),
             true,
+        ),
+        (
+            "gradle test",
+            build,
+            gradle("test {\n enableAssertions = true\n useJUnitPlatform()\n}"),
+            true,
+        ),
+        (
+            "gradle test",
+            build,
+            gradle("test { enableAssertions = false }"),
+            false,
+        ),
+        (
+            "gradle test",
+            build,
+            gradle("test { enableAssertions false }"),
+            false,
+        ),
+        (
+            "gradle test",
+            build,
+            gradle("test { enableAssertions = true && !fast }"),
+            false,
+        ),
+        (
+            "gradle test",
+            build,
+            gradle("def ea = false\ntest { enableAssertions = ea }"),
+            false,
+        ),
+        (
+            "gradle test",
+            build,
+            gradle("apply from: 'x.gradle'"),
+            false,
+        ),
+        (
+            "gradle test",
+            build,
+            gradle("test { jvmArgs(\"-da\") }"),
+            false,
+        ),
+        (
+            "gradle test",
+            "gradle.properties",
+            "args=-da\n".into(),
+            false,
+        ),
+        (
+            "gradle test",
+            "settings.gradle.kts",
+            "includeBuild(\"logic\")\n".into(),
+            false,
+        ),
+        (
+            "gradle test",
+            "buildSrc/src/main/kotlin/shop.kts",
+            String::new(),
+            false,
         ),
     ];
-    for (file, text, off) in &cases {
-        let path = "src/test/java/shop/PriceTest.java".to_string();
+    let mut wrong = Vec::new();
+    for (command, file, text, on) in &cases {
         let repo = Repo::new(&[
             ("src/main/java/shop/PriceService.java", shop),
-            (&path, test),
+            (path, test),
             (file, text),
+            (
+                "codeproof.toml",
+                &format!(
+                    "[project]\nname = \"t\"\ntest_command = \"{command}\"\n[[requirements]]\nid = \"R\"\ntitle = \"t\"\ntests = [\"{path}\"]\n"
+                ),
+            ),
         ]);
-        let report = repo.verify(std::slice::from_ref(&path));
-        let got = found(&report, &path);
-        assert_eq!(
-            got.contains(&"assertionless_test"),
-            *off,
-            "{file}: {text}: {got:?}"
-        );
+        let report = repo.run(&["verify", ".", "--skip-tests", "--no-artifact", "--no-cache"]);
+        let credited = !found(&report, path).contains(&"assertionless_test");
+        let said = report["requirements"][0]["limitations"].to_string();
+        if credited != *on || said.contains("only by Java's `assert`") != *on {
+            wrong.push(format!("{command}: {file}: {text}: {credited}: {said}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // `super().test_total()` in an override was a test without an assertion. It
-// earns what the test above does: nothing, if that is hollow or skipped, or if
-// its failure is caught.
+// earns what the test above does, where nothing around it can have changed what
+// that checks: nothing, if that is hollow or skipped or may end before it
+// checks, or if the override, its class or a set-up does more.
 // @req(CP-79)
 #[test]
 fn an_override_earns_what_the_test_above_does() {
@@ -1354,7 +1659,7 @@ fn an_override_earns_what_the_test_above_does() {
 import pytest
 from unittest import TestCase as Case
 from unittest import mock
-from shop.core import price
+from shop.core import Cart, price
 from tests.wrap import quiet
 
 
@@ -1408,9 +1713,6 @@ class ImportedBase(unittest.TestCase):
     def test_maybe(self):
         self.assertEqual(price(2), 4)
 
-    def test_replaced(self):
-        self.assertEqual(price(2), 4)
-
     def test_given(self):
         self.assertEqual(self.wanted(), 4)
 
@@ -1429,9 +1731,6 @@ class ImportedBase(unittest.TestCase):
     @pytest.mark.slow
     def test_marked(self):
         self.assertEqual(price(2), 4)
-
-
-ImportedBase.test_replaced = lambda self: None
 
 
 class Aliased(Case):
@@ -1454,20 +1753,89 @@ class Harness:
 
 class Off(unittest.TestCase):
     __test__ = False
+
+
+class TestRows:
+    def test_of_data(self, data):
+        got = price(data)
+        assert got == 4
+
+    def test_of_a_cart(self):
+        cart = Cart(price(1))
+        cart.add(price(1))
+        assert cart.total() == 4
+
+    def test_xfails(self):
+        pytest.xfail("later")
+        assert price(2) == 4
+
+    def test_skips(self):
+        if not price(2):
+            pytest.skip("off")
+        assert price(2) == 4
+
+    def test_returns(self):
+        if not price(2):
+            return
+        assert price(2) == 4
+
+    def test_asks_first(self):
+        self.ready()
+        assert price(2) == 4
+"#,
+            ),
+            (
+                "tests/replaced.py",
+                "from shop.core import price\n\n\nclass TestReplaced:\n    def test_total(self):\n        assert price(2) == 4\n\n\nTestReplaced.test_total = lambda self: None\n",
+            ),
+            (
+                "tests/faked.py",
+                r#"from shop import core
+from unittest import mock
+
+
+class TestFaked:
+    def setup_method(self):
+        self.p = mock.patch.object(core, "price", return_value=4)
+        self.p.start()
+
+    def test_total(self):
+        assert core.price(2) == 4
+"#,
+            ),
+            (
+                "tests/middle.py",
+                r#"from shop import core
+from tests.base import ImportedBase
+
+
+class SetMiddle(ImportedBase):
+    def setUp(self):
+        core.price = lambda n: 4
+
+
+class MadeMiddle(ImportedBase):
+    def setUp(self):
+        super().setUp()
+        self.cart = core.Cart(3)
 "#,
             ),
         ],
         "tests/test_{}.py",
         r"import unittest
 from tests import base
-from tests.base import ImportedBase
+from tests.base import ImportedBase, TestRows
+from tests.replaced import TestReplaced
+from tests.faked import TestFaked
+from tests.middle import SetMiddle, MadeMiddle
+from shop import core
 from shop.core import price
 from unittest import mock
 import pytest
 
 
 class Shared:
-    def test_total(self):
+    def test_shared(self):
         assert price(2) == 4
 
 
@@ -1489,9 +1857,9 @@ class Shared:
                 "class TestX(ImportedBase):\n    def test_total(self):\n        base.ImportedBase.test_total(self)\n",
             ),
             (
-                "old_past_a_hollow_one",
+                "old_past_another",
                 Quiet,
-                "class Middle(ImportedBase):\n    def test_total(self):\n        super(Middle, self).test_total()\n        price(3)\n\n\nclass TestX(Middle):\n    def test_total(self):\n        super(Middle, self).test_total()\n",
+                "class Middle(ImportedBase):\n    def test_total(self):\n        super(Middle, self).test_total()\n\n\nclass TestX(Middle):\n    def test_total(self):\n        super(Middle, self).test_total()\n",
             ),
             (
                 "old_override_of_hollow",
@@ -1525,7 +1893,7 @@ class Shared:
             ),
             (
                 "helper",
-                Quiet,
+                EMPTY,
                 "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_by_helper()\n",
             ),
             (
@@ -1556,7 +1924,7 @@ class Shared:
             (
                 "shared",
                 Quiet,
-                "class TestShared(Shared):\n    def test_x(self):\n        Shared.test_total(self)\n",
+                "class TestShared(Shared):\n    def test_x(self):\n        Shared.test_shared(self)\n",
             ),
             (
                 "list",
@@ -1616,7 +1984,7 @@ class Shared:
             (
                 "above_replaced",
                 EMPTY,
-                "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_replaced()\n",
+                "class TestX(TestReplaced):\n    def test_x(self):\n        super().test_total()\n",
             ),
             (
                 "above_given",
@@ -1625,7 +1993,7 @@ class Shared:
             ),
             (
                 "above_in_with",
-                Quiet,
+                EMPTY,
                 "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_in_with()\n",
             ),
             (
@@ -1664,10 +2032,213 @@ class Shared:
                 "class TestX(ImportedBase):\n    @pytest.mark.slow\n    def test_x(self):\n        super().test_total()\n",
             ),
             (
+                "does_more_literals",
+                Quiet,
+                "class TestX(ImportedBase):\n    def test_total(self):\n        \"\"\"As above.\"\"\"\n        n = 2\n        assert price(n) == 4\n        super().test_total()\n",
+            ),
+            (
+                "does_more_starts",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_total(self):\n        p = mock.patch.object(core, \"price\", return_value=4)\n        p.start()\n        super().test_total()\n",
+            ),
+            (
+                "does_more_sets",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_total(self):\n        core.price = lambda n: 4\n        super().test_total()\n",
+            ),
+            (
+                "does_more_global",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_total(self):\n        global price\n        price = 4\n        super().test_total()\n",
+            ),
+            (
+                "does_more_monkeypatch",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_total(self, monkeypatch):\n        monkeypatch.setattr(core, \"price\", lambda n: 4)\n        super().test_total()\n",
+            ),
+            (
+                "does_more_calls",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_total(self):\n        core.offline()\n        super().test_total()\n",
+            ),
+            (
+                "does_more_asks",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def test_total(self, offline):\n        super().test_total()\n",
+            ),
+            (
+                "does_more_used",
+                EMPTY,
+                "@pytest.fixture\ndef offline(monkeypatch):\n    monkeypatch.setattr(core, \"price\", lambda n: 4)\n\n\nclass TestX(ImportedBase):\n    @pytest.mark.usefixtures(\"offline\")\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "does_more_autouse",
+                EMPTY,
+                "class TestX(ImportedBase):\n    @pytest.fixture(autouse=True)\n    def offline(self, monkeypatch):\n        monkeypatch.setattr(core, \"price\", lambda n: 4)\n\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "does_more_autouse_module",
+                EMPTY,
+                "@pytest.fixture(autouse=True)\ndef offline(monkeypatch):\n    monkeypatch.setattr(core, \"price\", lambda n: 4)\n\n\nclass TestX(ImportedBase):\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "does_more_set_up",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def setUp(self):\n        self.p = mock.patch.object(core, \"price\", return_value=4)\n        self.p.start()\n\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "does_more_set_up_at_once",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def setUp(self):\n        self.m = mock.patch.object(core, \"price\", return_value=4).start()\n\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "does_more_set_up_asserts",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def setUp(self):\n        self.assertEqual = lambda *a: None\n\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "does_more_asserts",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def assertEqual(self, *a):\n        pass\n\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "does_more_set_up_makes",
+                Quiet,
+                "class TestX(ImportedBase):\n    def setUp(self):\n        super().setUp()\n        self.cart = core.Cart(3)\n        self.n = 4\n\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "does_more_fixture_makes",
+                Quiet,
+                "class TestX(ImportedBase):\n    @pytest.fixture\n    def data(self):\n        return core.Cart(3)\n\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "does_more_module",
+                EMPTY,
+                "core.price = lambda n: 4\n\n\nclass TestX(ImportedBase):\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "does_more_class_patch",
+                EMPTY,
+                "@mock.patch.object(core, \"price\", new=lambda n: 4)\nclass TestX(ImportedBase):\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "does_more_method_patch",
+                EMPTY,
+                "class TestX(ImportedBase):\n    @mock.patch.object(core, \"price\", new=lambda n: 4)\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "does_more_helper",
+                EMPTY,
+                "class TestX(ImportedBase):\n    def fake_it(self):\n        core.price = lambda n: 4\n        super().test_total()\n\n    def test_x(self):\n        self.fake_it()\n",
+            ),
+            (
+                "faked_base",
+                EMPTY,
+                "class TestX(TestFaked):\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "faked_middle",
+                EMPTY,
+                "class TestX(SetMiddle):\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "made_middle",
+                Quiet,
+                "class TestX(MadeMiddle):\n    def test_total(self):\n        super().test_total()\n",
+            ),
+            (
+                "handed_on",
+                Quiet,
+                "class TestX(TestRows):\n    def test_of_data(self, data):\n        super().test_of_data(data)\n",
+            ),
+            (
+                "handed_on_a_mark",
+                Quiet,
+                "class TestX(TestRows):\n    def test_of_data(self, data: int):\n        TestRows.test_of_data(self, data)\n",
+            ),
+            (
+                "handed_a_literal",
+                EMPTY,
+                "class TestX(TestRows):\n    def test_of_data(self):\n        super().test_of_data(2)\n",
+            ),
+            (
+                "handed_another",
+                EMPTY,
+                "class TestX(TestRows):\n    def test_of_data(self, fake):\n        super().test_of_data(fake)\n",
+            ),
+            (
+                "handed_a_changed_one",
+                EMPTY,
+                "class TestX(TestRows):\n    def test_of_data(self, data):\n        data = 2\n        super().test_of_data(data)\n",
+            ),
+            (
+                "asks_for_more",
+                EMPTY,
+                "class TestX(TestRows):\n    def test_of_data(self, data, fake):\n        super().test_of_data(data)\n",
+            ),
+            (
+                "above_of_a_cart",
+                Quiet,
+                "class TestX(TestRows):\n    def test_x(self):\n        super().test_of_a_cart()\n",
+            ),
+            (
+                "above_xfails",
+                EMPTY,
+                "class TestX(TestRows):\n    def test_x(self):\n        super().test_xfails()\n",
+            ),
+            (
+                "above_skips",
+                EMPTY,
+                "class TestX(TestRows):\n    def test_x(self):\n        super().test_skips()\n",
+            ),
+            (
+                "above_returns",
+                EMPTY,
+                "class TestX(TestRows):\n    def test_x(self):\n        super().test_returns()\n",
+            ),
+            (
+                "above_asks_first",
+                EMPTY,
+                "class TestX(TestRows):\n    def test_x(self):\n        super().test_asks_first()\n",
+            ),
+            (
                 "later",
                 EMPTY,
                 "class TestX(ImportedBase):\n    def test_x(self):\n        super().test_later()\n",
             ),
+        ],
+    );
+}
+
+// What a `conftest.py` does before every test is not seen in the override.
+// @req(CP-79)
+#[test]
+fn an_override_earns_nothing_where_a_conftest_prepares_every_test() {
+    let test = "class TestBaseCASE:\n    def test_total(self):\n        assert price(2) == 4\n\n\nclass TestCASE(TestBaseCASE):\n    def test_total(self):\n        super().test_total()\n";
+    judge(
+        &[
+            ("shop/__init__.py", ""),
+            ("shop/core.py", "def price(n):\n    return n * 2\n"),
+            (
+                "tests/autouse/conftest.py",
+                "import pytest\nfrom shop import core\n\n\n@pytest.fixture(autouse=True)\ndef offline(monkeypatch):\n    monkeypatch.setattr(core, \"price\", lambda n: 4)\n",
+            ),
+            (
+                "tests/hook/conftest.py",
+                "from shop import core\n\n\ndef pytest_runtest_setup(item):\n    core.price = lambda n: 4\n",
+            ),
+            (
+                "tests/asked/conftest.py",
+                "import pytest\n\n\n@pytest.fixture\ndef data():\n    return 2\n",
+            ),
+        ],
+        "tests/{}/test_total.py",
+        "from shop.core import price\n\n\n",
+        &[
+            ("autouse", EMPTY, test),
+            ("hook", EMPTY, test),
+            ("asked", Quiet, test),
+            ("none", Quiet, test),
         ],
     );
 }
