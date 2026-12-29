@@ -589,7 +589,20 @@ fn a_call_that_the_list_does_not_have_is_no_clean_run() {
         json!({"messages": [{"role": "assistant", "parts": [{"type": "tool-db.read", "toolCallId": "c", "state": "output-available", "input": {"q": 1}, "output": "7"}]}]}),
         json!({"messages": [openai("db.read", "{\"q\": 1, \"limit\": null}")]}),
         json!({"steps": [{"action": "Final Answer", "action_input": "done"}]}),
-        json!({"tools_used": ["db.read"]}),
+        json!({"tools_used": ["db.read"], "calls": ["+49 30 1", "ask them"]}),
+        json!({"steps": [{"action": "Finish", "action_input": "done"}]}),
+        json!({"tool_results": [{"tool_call_id": "c", "output": "[{\"name\": \"job\", \"args\": {\"n\": 1}}]"}]}),
+        // One call, which more than one record with an id of its own tells of.
+        json!({"events": [
+            {"id": "e1", "type": "tool_call_start", "name": "db.read", "args": {"q": 1}},
+            {"id": "e2", "type": "tool_call_end", "name": "db.read", "args": {"q": 1}},
+        ]}),
+        json!({"log": [{"id": "evt_1", "type": "tool_call", "name": "db.read", "args": {"q": 1}}, {"messages": [with_id("c1")]}]}),
+        json!({"log": [{"tool_name": "db.read", "tool_input": {"q": 1}, "tool_use_id": "t"}, {"messages": [with_id("c1")]}]}),
+        json!({"spans": [
+            {"id": "s1", "name": "db.read", "args": {"q": 1}},
+            {"id": "s2", "parent": "s1", "name": "db.read", "args": {"q": 1}},
+        ]}),
         // What was asked, offered or expected, and how it was set up.
         json!({"expected_tool_calls": [write], "reference": write, "config": {"name": "job", "args": {"lr": 1}}}),
         json!({"available_tools": [{"name": "db.write", "description": "d", "args": {}}]}),
@@ -984,6 +997,11 @@ fn a_query_reads_no_file_but_its_database() {
         "select 1 -- '\n, data from fsdir('FILE') -- '",
         "select name from zipfile('FILE')",
         "create virtual table temp.z using zipfile('FILE'); select 1",
+        // SQLite skips a byte order mark before a name.
+        "select data from \u{feff}fsdir('FILE')",
+        "select data from \u{feff}'fsdir'('FILE')",
+        "select data from\u{feff} \u{feff}\"fsdir\" where path = 'FILE'",
+        "select \u{feff}sha3_query('select 1')",
         "select sha3_query('select data from fs' || 'dir(''FILE'')')",
     ] {
         let (outcome, why) = run(&query.replace("FILE", outside));
@@ -1006,6 +1024,8 @@ fn a_query_reads_no_file_but_its_database() {
         "select note from t where tool <> 'x' and note like '%fsdir(%'",
         "select tool from t where tool in ('zipfile') and tool like 'zipfile'",
         "select tool, 'fsdir' from t where instr(tool, 'zipfile')",
+        "select tool from t where tool is not distinct from 'zipfile'",
+        "select tool as \u{e9}\u{feff}fsdir from \u{feff}t",
         "select t.tool from t join t as u on instr(u.tool, 'zipfile')",
         "select tool from t -- not fsdir\n",
         "/* zipfile */ select tool from t",
