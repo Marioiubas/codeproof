@@ -8,6 +8,8 @@
 //! - Any program can print `✓ done`. So a line counts only if the command
 //!   starts that runner, by its name, or if no other program writes it so
 //!   (`test_a (test_app.TestA.test_a) ... ok`).
+//! - Each run is asked by itself: of `pytest -q a && pytest -qq b`, the first is
+//!   due a sum, and the second only its points up to `[100%]`.
 //! - A runner that is told to be quiet (`mvn -q`, `pytest -qq`) or to report in
 //!   a form that has no sum (`mocha -R xunit`) says nothing by leaving it out.
 //!   But of pytest an `F` among the points is a failure, and points that stop
@@ -174,6 +176,10 @@ pub(crate) struct Lines {
     pub ends: usize,
     /// How many times its points went up to 100 % without a failure.
     full: usize,
+    /// How many of these had no sum before the next ones, and whether the last
+    /// has none yet.
+    alone: usize,
+    is_full: bool,
     /// Whether it shows a command that starts pytest.
     starts_pytest: bool,
     /// Whether that starts it many times, in a loop: no sum is the last then.
@@ -211,6 +217,9 @@ impl Lines {
         if count("at") == Some(all) {
             how = How::Full;
             self.full += usize::from(!is_red);
+            if !is_red {
+                self.alone += usize::from(std::mem::replace(&mut self.is_full, true));
+            }
             self.open.remove(&(*by, How::Sure));
             self.open
                 .retain(|(b, h), l| (*b, *h) != (*by, How::Points) || l.is_red);
@@ -278,6 +287,7 @@ impl Lines {
         if by == By::Pytest {
             self.is_over = Some(!self.repeats);
             self.has_header = false;
+            self.is_full = false;
         }
         self.open.retain(|(b, _), _| !ends(by, *b));
         self.before_cut.retain(|(b, _), _| !ends(by, *b));
@@ -302,6 +312,7 @@ impl Lines {
         self.empty += part.empty;
         self.ends += part.ends;
         self.full += part.full;
+        self.alone += part.alone + usize::from(part.is_full && !is_after(By::Pytest));
         self.starts_pytest |= part.starts_pytest;
         self.repeats |= part.repeats;
         self.is_part |= !all_read;
@@ -403,6 +414,11 @@ fn has_sum(run: &Run) -> bool {
         _ => true,
     };
     is_runner && !is_told_none(run)
+}
+
+/// Whether it runs tests, and is told to print no sum of them.
+pub(crate) fn is_quiet(run: &Run) -> bool {
+    is_told_none(run) && !runs_no_test(run)
 }
 
 /// Whether it is told to print no sum, or does something else than to test.
@@ -574,6 +590,14 @@ pub(crate) fn without_sum(
             }
         }
     }
+    // Points up to 100 % without a sum are all that a run prints which is due
+    // none (`pytest -q a && pytest -qq b`).
+    let quiet = || runs.iter().filter(|r| r.by == By::Pytest && is_quiet(r));
+    let alone: usize = streams
+        .iter()
+        .map(|s| s.alone + usize::from(s.is_full))
+        .sum();
+    let is_whole = alone <= taken(quiet()) || quiet().any(Run::is_several);
     let mut counted = BTreeSet::new();
     for run in runs.iter().filter(|r| !r.is_several() && !r.is_gone()) {
         let by = run.by;
@@ -585,7 +609,7 @@ pub(crate) fn without_sum(
             // the points of each run went up to 100 %.
             let full: usize = streams.iter().map(|s| s.full).sum();
             if by == By::Pytest && full < taken(runs.iter().filter(|r| r.by == by)) {
-                let points = of(&[How::Points], by).into_iter();
+                let points = of(&[How::Points, How::Full], by).into_iter();
                 found.extend(points.filter(|(_, l)| l.is_red));
                 found.extend(of(&[How::Sure], by));
             }
@@ -597,7 +621,8 @@ pub(crate) fn without_sum(
             found.extend(of(&[How::Points], by));
         }
         if run.is_shown() {
-            found.extend(of(&[How::Full], by));
+            let full = of(&[How::Full], by).into_iter();
+            found.extend(full.filter(|(_, l)| l.is_red || !is_whole));
         }
         // Its titles are any text. That it was asked for them says enough.
         let words: Vec<&str> = run.text.split_whitespace().collect();
