@@ -716,10 +716,12 @@ fn without_seen(
     (files, tests): (&[ScannedFile], &[TestCase]),
     focuses: &[crate::analyzer::subtests::Focus],
 ) {
-    let titled = |tag: &crate::analyzer::LooseTag| match &tag.over {
-        Over::Call(call) => Some(call.clone()),
-        _ => None,
-    };
+    fn titled(tag: &crate::analyzer::LooseTag) -> Option<&crate::analyzer::TitledCall> {
+        match &tag.over {
+            Over::Call(call) => Some(call),
+            _ => None,
+        }
+    }
     let calls: Vec<_> = loose.iter().filter_map(|(_, t)| titled(t)).collect();
     if calls.is_empty() {
         return;
@@ -748,7 +750,7 @@ fn without_seen(
     let matches =
         crate::observed_match::match_results_about(Some(root), command, observed, &all, focuses);
     let of = |t: &TestCase| matches.of(t) == Observation::Passed;
-    let seen: Vec<_> = calls.iter().zip(own.iter().map(of)).collect();
+    let seen: Vec<_> = calls.iter().copied().zip(own.iter().map(of)).collect();
     let titles = calls.iter().map(|c| &*c.title).collect();
     let every = crate::analyzer::calls_titled(files, tests, &titles);
     let files = all.iter().map(|t| t.file.as_str());

@@ -78,6 +78,7 @@ struct Called {
 impl Called {
     fn of(&self, all: &[Called]) -> TitledCall {
         let around = std::iter::successors(self.up, |i| all[*i].up);
+        let around = around.take(super::scope::MAX_AROUND);
         let mut suites: Vec<String> = around.map(|i| all[i].title.clone()).collect();
         suites.reverse();
         TitledCall {
