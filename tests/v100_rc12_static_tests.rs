@@ -2405,7 +2405,8 @@ fn an_override_earns_nothing_where_a_conftest_prepares_every_test() {
 
 // An override that hands on a fixture earned what the test above does whatever
 // the fixture gave: a mock with the answer in it, or the answer. Only an object
-// of a class of the project is one that the test can be about.
+// of a class of the project is one that the test can be about: one that extends a
+// mock is not, nor is one known by its name where a `*` may bring another.
 // @req(CP-79)
 #[test]
 fn a_handed_on_fixture_counts_by_what_it_gives() {
@@ -2427,6 +2428,27 @@ fn a_handed_on_fixture_counts_by_what_it_gives() {
             (
                 "tests/fixtures.py",
                 "import pytest\nfrom unittest.mock import Mock\n\n\n@pytest.fixture\ndef svc():\n    return Mock()\n",
+            ),
+            (
+                "shop/till.py",
+                "class Till:\n    def price(self, n):\n        return n\n",
+            ),
+            ("tests/tools.py", "from unittest.mock import Mock as Till\n"),
+            (
+                "tests/fakes.py",
+                "from abc import ABC\nfrom unittest.mock import Mock\nfrom shop.core import Shop\n\n\nclass FakeShop(Mock):\n    pass\n\n\nclass FarShop(FakeShop):\n    pass\n\n\nclass OpenShop(Shop, ABC):\n    pass\n",
+            ),
+            (
+                "tests/a_star_below_a_fixture/conftest.py",
+                "import pytest\nfrom shop.core import Shop\n\n\n@pytest.fixture\ndef svc():\n    return Shop()\n\n\nfrom tests.fixtures import *\n",
+            ),
+            (
+                "tests/a_star_above_a_fixture/conftest.py",
+                "import pytest\nfrom shop.core import Shop\nfrom tests.fixtures import *\n\n\n@pytest.fixture\ndef svc():\n    return Shop()\n",
+            ),
+            (
+                "tests/besideconftest.py",
+                "import pytest\nfrom shop.core import Shop\n\n\n@pytest.fixture\ndef svc():\n    return Shop()\n",
             ),
             (
                 "tests/of_a_conftest/conftest.py",
@@ -2581,6 +2603,56 @@ fn a_handed_on_fixture_counts_by_what_it_gives() {
                 "a_set_up_makes_a_mock",
                 EMPTY,
                 "class TestCASE(TestValue):\n    def setup_method(self):\n        self.m = Mock()\n\n    def test_plain(self):\n        super().test_plain()\n",
+            ),
+            (
+                "a_class_that_is_a_mock",
+                EMPTY,
+                "from tests.fakes import FakeShop\n\n\nclass TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return FakeShop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_class_that_extends_one",
+                EMPTY,
+                "from tests.fakes import FarShop\n\n\nclass TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return FarShop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_class_of_the_file_that_is_a_mock",
+                EMPTY,
+                "class HereShop(mock.MagicMock):\n    pass\n\n\nclass TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return HereShop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_mock_by_the_name_of_a_class",
+                EMPTY,
+                "from tests.tools import Till\n\n\nclass TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return Till(**{'price.return_value': 4})\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_class_that_extends_the_code",
+                Quiet,
+                "from tests.fakes import OpenShop\n\n\nclass TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return OpenShop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_star_import",
+                EMPTY,
+                "from tests.fixtures import *\n\n\nclass TestCASE(TestSvc):\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_star_import_and_its_own",
+                Quiet,
+                "from tests.fixtures import *\n\n\nclass TestCASE(TestSvc):\n    @pytest.fixture\n    def svc(self):\n        return Shop()\n\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_star_below_a_fixture",
+                EMPTY,
+                "class TestCASE(TestSvc):\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "a_star_above_a_fixture",
+                Quiet,
+                "class TestCASE(TestSvc):\n    def test_total(self, svc):\n        super().test_total(svc)\n",
+            ),
+            (
+                "beside_another_file",
+                EMPTY,
+                "class TestCASE(TestSvc):\n    def test_total(self, svc):\n        super().test_total(svc)\n",
             ),
         ],
     );

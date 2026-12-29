@@ -3764,6 +3764,7 @@ pub fn python_test_cases(
 /// The names of the classes of a project that are [`PyClass::steady`], as all
 /// are that they extend; and `TestCase`, where the project has none of its own.
 pub fn python_steady(classes: &[PyClass]) -> BTreeSet<String> {
+    let written = python_written(classes);
     let all: BTreeSet<&str> = classes.iter().map(|c| c.name.as_str()).collect();
     let mut extends: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for c in classes {
@@ -3774,7 +3775,7 @@ pub fn python_steady(classes: &[PyClass]) -> BTreeSet<String> {
     let known = |b: &str| all.contains(b) || matches!(b, PLAIN_CASE | "TestCase" | "object");
     let mut asked: Vec<&str> = (classes.iter())
         .filter(|c| {
-            let made = c.makes.iter().all(|m| all.contains(m.as_str()));
+            let made = c.makes.is_subset(&written);
             !c.steady || !made || !c.bases.iter().all(|b| known(b))
         })
         .map(|c| c.name.as_str())
@@ -3789,14 +3790,40 @@ pub fn python_steady(classes: &[PyClass]) -> BTreeSet<String> {
     left.into_iter().map(str::to_string).collect()
 }
 
-/// The same for the classes of one file, which others may have the names of.
+/// The names among `classes` of those that are the project's own all the way:
+/// what they extend is too, as far as it has a name, or is one of Python's that
+/// add nothing. `class FakeShop(Mock)` is not.
+pub fn python_written(classes: &[PyClass]) -> BTreeSet<String> {
+    const EMPTY: &[&str] = &["object", "ABC", "ABCMeta", "metaclass", "Exception"];
+    let mut left: BTreeSet<&str> = classes.iter().map(|c| c.name.as_str()).collect();
+    let mut extends: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut asked = Vec::new();
+    for c in classes {
+        for b in c.bases.iter().chain(&c.mentions).filter(|b| !b.is_empty()) {
+            if left.contains(b.as_str()) {
+                extends.entry(b).or_default().push(&c.name);
+            } else if !EMPTY.contains(&b.as_str()) {
+                asked.push(c.name.as_str());
+            }
+        }
+    }
+    while let Some(name) = asked.pop() {
+        if left.remove(name) {
+            asked.extend(extends.get(name).into_iter().flatten());
+        }
+    }
+    left.into_iter().map(str::to_string).collect()
+}
+
+/// [`python_steady`] for the classes of one file, which others may have the
+/// names of.
 pub fn python_steady_here(classes: &[PyClass], steady: &mut BTreeSet<String>) {
-    let here: BTreeSet<&str> = classes.iter().map(|c| c.name.as_str()).collect();
+    let here = python_written(classes);
     // The last of a file comes first.
     for c in classes.iter().rev() {
         let plain = |b: &String| matches!(b.as_str(), PLAIN_CASE | "object") || steady.contains(b);
         // What is made of another file's is known where the project is.
-        let made = c.makes.iter().all(|m| here.contains(m.as_str()));
+        let made = c.makes.is_subset(&here);
         if c.steady && c.bases.iter().all(plain) && (made || steady.contains(&c.name)) {
             steady.insert(c.name.clone());
         } else {
@@ -3856,7 +3883,9 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
         ..PyClass::default()
     };
     for (local, what) in &aliases {
-        if local.starts_with("Test") && !testcase.contains(*local) {
+        // `from unittest.mock import Mock as Shop`, beside a class `Shop`.
+        let double = modules.get(local) == Some(&"mock");
+        if local.starts_with("Test") && !testcase.contains(*local) || double {
             out.push(also(local, vec![(*what).to_string()]));
         }
     }

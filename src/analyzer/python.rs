@@ -27,8 +27,8 @@ pub(crate) fn analyze(
     h.plain_cases.extend(hp::python_plain_cases(&classes));
     h.test_cases.extend(hp::python_test_cases(&classes, None));
     hp::python_steady_here(&classes, &mut h.steady);
-    h.fixtures
-        .extend(py_base_tests::Module::new(root, source).fixtures);
+    let own = py_base_tests::Module::new(root, source).fixtures;
+    py_base_tests::nearer(&mut h.fixtures, own);
     if super::setup::current().prepared {
         h.steady.clear();
     }

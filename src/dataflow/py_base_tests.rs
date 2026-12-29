@@ -102,7 +102,7 @@ pub(crate) fn relays(
     let given = |p: &str| {
         let near = h.fixtures.get(&format!("{class}.{p}"));
         let known = near.or_else(|| h.fixtures.get(p)).copied();
-        known.unwrap_or_else(|| among(PYTESTS, p))
+        known.unwrap_or_else(|| among(PYTESTS, p) && !h.fixtures.contains_key(ANY))
     };
     let (true, Some(own), Some(body)) = (
         h.steady.contains(&class),
@@ -170,6 +170,18 @@ fn hands_on(call: Node<'_>, source: &str) -> Option<String> {
     Some(names.join(","))
 }
 
+/// In [`Module::fixtures`]: `from tests.fixtures import *` may bring one of any
+/// name, instead of those above it in the file and those of a `conftest.py`.
+const ANY: &str = "*";
+
+/// Adds the fixtures of a module to those of the directories above.
+pub(crate) fn nearer(all: &mut BTreeMap<String, bool>, own: BTreeMap<String, bool>) {
+    if own.contains_key(ANY) {
+        all.clear();
+    }
+    all.extend(own);
+}
+
 /// What a module defines, for the tests of its classes.
 pub(crate) struct Module<'s> {
     source: &'s str,
@@ -198,7 +210,10 @@ impl<'s> Module<'s> {
             fixtures: from.iter().map(|n| (n.to_string(), false)).collect(),
             from,
         };
-        if !source.contains("class ") && !source.contains("fixture") {
+        if !["class ", "fixture", ANY]
+            .iter()
+            .any(|w| source.contains(w))
+        {
             return m;
         }
         let name = |s: Node<'_>| s.child_by_field_name("name").map(|n| text(n, source));
@@ -207,6 +222,13 @@ impl<'s> Module<'s> {
         m.from.extend(own.filter_map(|s| name(*s)));
         let mut fine = true;
         for s in all {
+            if s.kind() == "import_from_statement"
+                && children(s).iter().any(|c| c.kind() == "wildcard_import")
+            {
+                let above = m.fixtures.iter_mut().filter(|(n, _)| !n.contains('.'));
+                above.for_each(|(_, gives)| *gives = false);
+                m.fixtures.insert(ANY.to_string(), false);
+            }
             fine &= match s.kind() {
                 "import_statement" | "import_from_statement" | "future_import_statement" => true,
                 "class_definition" => {

@@ -2632,12 +2632,16 @@ impl PackageIndex {
         }
         index_timing.micros += started.elapsed().as_micros() as u64;
         let py_overridden = helpers::python_overridden(&py_classes);
+        let written = helpers::python_written(&py_classes);
         let conftests = files.iter().filter_map(|f| {
             let dir = f.rel_path.strip_suffix("conftest.py")?;
+            // Not `myconftest.py`.
+            if !dir.is_empty() && !dir.ends_with('/') {
+                return None;
+            }
             let tree = parse_guarded(f.language, &f.source).ok()?;
             let m = crate::dataflow::py_base_tests::Module::new(tree.root_node(), &f.source);
-            let known = |name: &String| py_classes.iter().any(|c| c.name == *name);
-            let known = m.made.iter().all(known);
+            let known = m.made.is_subset(&written);
             let gives = m.fixtures.into_iter().map(|(n, gives)| (n, gives && known));
             Some((dir.to_string(), gives.collect()))
         });
@@ -2772,7 +2776,7 @@ impl PackageIndex {
             // The nearest is the last, and has the last word.
             for (dir, all) in &self.py_fixtures {
                 if file.rel_path.starts_with(dir.as_str()) {
-                    out.fixtures.extend(all.clone());
+                    crate::dataflow::py_base_tests::nearer(&mut out.fixtures, all.clone());
                 }
             }
         }
