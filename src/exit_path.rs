@@ -42,6 +42,59 @@ pub(crate) enum Fate {
     Unread(String),
 }
 
+/// Where a program prints one of its two streams to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum To {
+    /// The streams of the command itself.
+    Out,
+    Err,
+    /// A file that the command shows behind it: `> log; cat log`.
+    Shown,
+    /// A file that it names again, or, without a name, a program that may not
+    /// show it.
+    Away(String),
+    /// A file that it does not name again, but for a run that failed.
+    Gone(String),
+}
+
+/// When a command runs that stands behind a runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum When {
+    /// Where the runner ended with 0.
+    Passed,
+    /// Only where something failed: `|| cat log`.
+    Failed,
+    /// It depends on a question, or cannot be told: `[ $r = 0 ] || cat log`.
+    Maybe,
+}
+
+/// Whether what a pipe says is an answer: `[ … ] && cat log`.
+fn is_question(pipe: &Pipe) -> bool {
+    let first = |c: &Command| match c {
+        Command::Simple(words) => words.first().map(|w| w.text.clone()),
+        Command::Block(_) => None,
+    };
+    let first = pipe.commands.iter().find_map(first);
+    matches!(first.as_deref(), Some("[" | "test" | "[[" | "grep"))
+}
+
+/// A file as it is named, to compare it by: `./log`, `"${LOG}"`.
+fn file(name: &str) -> String {
+    let name = name.trim_start_matches(['>', '<', '|', '&']);
+    name.trim_start_matches("./").replace(['{', '}'], "")
+}
+
+type Streams = [To; 2];
+
+/// Where the streams end up of what runs within something that has its own.
+fn through(within: Streams, own: Streams) -> Streams {
+    within.map(|to| match to {
+        To::Out => own[0].clone(),
+        To::Err => own[1].clone(),
+        to => to,
+    })
+}
+
 /// A run of a runner; inside of this file also of a program that is not known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Run {
@@ -49,10 +102,9 @@ pub(crate) struct Run {
     pub fate: Fate,
     /// The command as it stands.
     pub text: String,
-    /// What it prints goes to a file, or to a program that may not show it.
-    pub away: bool,
-    /// It goes to a file that the command does not name again.
-    pub gone: bool,
+    streams: Streams,
+    /// Of what it prints only the end is shown: `| tail -1`.
+    pub is_cut: bool,
     /// It runs the tests of another once more, if that failed: `pytest -n auto
     /// || pytest`.
     pub again: bool,
@@ -63,6 +115,9 @@ pub(crate) struct Run {
     pub keeps: bool,
     /// What decides whether it runs.
     pub asked: Option<String>,
+    /// pytest prints no sum, as it is told to by its options, those in its
+    /// configuration included; or it may, as not all of them could be read.
+    pub is_mute: bool,
 }
 
 impl Run {
@@ -71,12 +126,13 @@ impl Run {
             by,
             fate,
             text,
-            away: false,
-            gone: false,
+            streams: [To::Out, To::Err],
+            is_cut: false,
             again: false,
             way: None,
             keeps: true,
             asked: None,
+            is_mute: false,
         }
     }
 
@@ -85,6 +141,37 @@ impl Run {
             keeps: false,
             ..Self::new(by, Fate::Unread(why.to_string()), text)
         }
+    }
+
+    /// Whether it is only the first runner that the text names: there may be others.
+    pub(crate) fn is_a_name(&self) -> bool {
+        matches!(&self.fate, Fate::Unread(why) if why == NAMED)
+    }
+
+    /// Where its sum goes: pytest prints it to the first of the streams, and
+    /// unittest to the second. Of others that is not asked, and both count.
+    fn sum_goes(&self) -> To {
+        let [out, err] = self.streams.clone();
+        match self.by {
+            By::Pytest => out,
+            By::Unittest if self.text.contains("unittest") => err,
+            _ => out.max(err.min(To::Away(String::new()))),
+        }
+    }
+
+    /// Its sum goes to a file, or to a program that may not show it.
+    pub(crate) fn is_away(&self) -> bool {
+        self.sum_goes() >= To::Shown
+    }
+
+    /// It is on the console all the same, or never left it.
+    pub(crate) fn is_shown(&self) -> bool {
+        self.sum_goes() <= To::Shown
+    }
+
+    /// It goes to a file that the command does not name again.
+    pub(crate) fn is_gone(&self) -> bool {
+        matches!(self.sum_goes(), To::Gone(_))
     }
 
     /// It is one of several, or many: nobody knows how many sums there are.
@@ -104,6 +191,7 @@ pub(crate) struct Started {
     pub alone: Option<By>,
 }
 
+const ESCAPED: &str = "a `\\` in the name of a program";
 const NAMED: &str = "it names a runner, and no run of it is seen";
 const SEVERAL: &str = "scripts of several packages, or several at once";
 /// Programs that get others: they start none of what they name.
@@ -229,19 +317,21 @@ impl Scripts<'_> {
         let mut walk = Walk {
             scripts: self,
             depth,
-            source: text,
             text: self.texts.get(),
             lost,
             sites: Vec::new(),
             trap: false,
         };
+        let mut place = place.clone();
+        place.may_set_more |= text.contains(run_config::PYTEST_ADDOPTS);
         let state = State {
-            place: place.clone(),
+            place,
             strict: false,
             is_muted: false,
             pipefail: false,
-            away: false,
-            gone: false,
+            streams: [To::Out, To::Err],
+            when: When::Passed,
+            may_be_over: false,
         };
         walk.list(&list, state, true);
         let trap = walk.trap;
@@ -331,15 +421,16 @@ struct State {
     is_muted: bool,
     pipefail: bool,
     /// `exec > log`
-    away: bool,
-    gone: bool,
+    streams: Streams,
+    when: When,
+    /// The text may have ended before, with 0: `[ $r = 0 ] && exit 0`.
+    may_be_over: bool,
 }
 
 /// Finds what a text starts, and follows it to the end of the text.
 struct Walk<'a> {
     scripts: &'a Scripts<'a>,
     depth: usize,
-    source: &'a str,
     /// Which of the texts this is.
     text: usize,
     lost: Option<Lost>,
@@ -350,12 +441,23 @@ struct Walk<'a> {
 impl Walk<'_> {
     fn list(&mut self, list: &[Chain], mut state: State, is_outer: bool) -> State {
         let mut moved = false;
+        let when = state.when;
         for (i, chain) in list.iter().enumerate() {
             // What the pipe before starts.
             let mut last = 0..0;
             let start = state.clone();
+            let lost = self.lost.as_ref().filter(|_| is_outer);
+            let is_lost = lost.is_some_and(|l| l.at <= i && !l.is_plain);
             for (j, pipe) in chain.pipes.iter().enumerate() {
                 let is_last = j + 1 == chain.pipes.len();
+                state.when = match when {
+                    When::Passed if is_lost || chain.pipes[..j].iter().any(is_question) => {
+                        When::Maybe
+                    }
+                    When::Passed if pipe.or => When::Failed,
+                    When::Passed if state.may_be_over => When::Maybe,
+                    when => when,
+                };
                 let first = self.sites.len();
                 for (k, command) in pipe.commands.iter().enumerate() {
                     let from = self.sites.len();
@@ -366,18 +468,20 @@ impl Walk<'_> {
                         Command::Simple(words) => {
                             let is_sure = j == 0 && pipe.commands.len() == 1 && !chain.beside;
                             self.simple(words, is_sure, &mut state);
+                            self.look_at(words, &pipe.commands[k + 1..], &state);
                         }
                         Command::Block(block) => {
                             let mut within = state.clone();
                             within.strict &= is_last;
                             within.is_muted |= !is_last;
-                            within.away |= block.redirects.iter().any(is_away);
-                            within.gone |= self.is_gone(&block.redirects);
+                            let own = self.streams(&block.redirects);
+                            within.streams = through(own, state.streams.clone());
                             let after = self.list(&block.list, within, false);
                             if !block.own_shell {
                                 state.place = after.place;
                                 state.strict &= after.strict;
                                 state.pipefail &= after.pipefail;
+                                state.may_be_over |= after.may_be_over;
                             }
                         }
                     }
@@ -408,20 +512,55 @@ impl Walk<'_> {
         state
     }
 
-    /// Notes of what was found in one command where it prints to, and which
-    /// of several ways it is on. What was `tried` before it failed then.
-    fn show(&mut self, from: usize, chain: &Chain, next: &[Command], tried: Range<usize>) {
-        let (before, new) = self.sites.split_at_mut(from);
+    /// Whether what goes to these by a pipe is shown, and whether only its end.
+    fn shows(&self, next: &[Command]) -> (bool, bool) {
+        let mut is_cut = false;
         let shows = |c: &Command| match c {
             Command::Simple(words) => {
                 let name = unwrapped(words).first().map(|w| name_of(&w.text));
-                matches!(name, Some("tee" | "cat" | "tail" | "head")) && !words.iter().any(is_away)
+                is_cut |= name == Some("tail");
+                matches!(name, Some("tee" | "cat" | "tail" | "head"))
+                    && self.streams(words)[0] == To::Out
             }
             Command::Block(_) => false,
         };
-        let away = !next.iter().all(shows);
+        (next.iter().all(shows), is_cut)
+    }
+
+    /// Notes of the runs before whose output is in a file that this command
+    /// names. It counts as shown only if `cat` or `tail` surely runs where the
+    /// runner passed: many show a log only if it failed.
+    fn look_at(&mut self, words: &[Word], next: &[Command], state: &State) {
+        let first = words.first().map(|w| w.text.as_str());
+        if state.when == When::Failed || self.sites.is_empty() {
+            return;
+        }
+        let shows = matches!(first, Some("cat" | "tail")) && state.when == When::Passed;
+        let [to, _] = through(self.streams(words), state.streams.clone());
+        let to = (shows && self.shows(next).0).then_some(to.max(To::Shown));
+        let is_file = |w: &&Word| !w.redirects || w.text.starts_with('<');
+        for name in words.iter().filter(is_file).map(|w| file(&w.text)) {
+            for run in self.sites.iter_mut().map(|s| &mut s.run) {
+                for stream in &mut run.streams {
+                    if matches!(stream, To::Away(f) | To::Gone(f) if !f.is_empty() && *f == name) {
+                        *stream = to.clone().unwrap_or_else(|| To::Away(name.clone()));
+                        run.is_cut |= first == Some("tail");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Notes of what was found in one command where it prints to, and which
+    /// of several ways it is on. What was `tried` before it failed then.
+    fn show(&mut self, from: usize, chain: &Chain, next: &[Command], tried: Range<usize>) {
+        let (shows, is_cut) = self.shows(next);
+        let (before, new) = self.sites.split_at_mut(from);
         for run in new.iter_mut().map(|s| &mut s.run) {
-            run.away |= away;
+            if !shows {
+                run.streams = through(run.streams.clone(), [To::Away(String::new()), To::Err]);
+            }
+            run.is_cut |= is_cut;
             run.way = run
                 .way
                 .or(chain.way.map(|(i, way)| (i + self.text * 10_000, way)));
@@ -516,10 +655,18 @@ impl Walk<'_> {
         match texts.first().copied() {
             None => {}
             Some("exec") if texts.len() == 1 => {
-                state.away |= all.iter().any(is_away);
-                state.gone |= self.is_gone(all);
+                state.streams = through(self.streams(all), state.streams.clone());
+            }
+            Some(_) if words.iter().all(|w| listing::setting(w).is_some()) => {
+                state.place.set_again(&words);
+            }
+            // `exit 1` ends no run that passed.
+            Some("exit") if state.when != When::Failed => {
+                let code = texts.get(1).and_then(|code| code.parse::<u8>().ok());
+                state.may_be_over |= code.is_none_or(|code| code == 0);
             }
             Some("cd") => state.place.go(texts.get(1).copied()),
+            Some("export") => state.place.set(&words),
             Some("pushd" | "popd") => state.place.go(None),
             Some("set") => {
                 let mut given = texts[1..].iter();
@@ -553,37 +700,53 @@ impl Walk<'_> {
         }
         let from = self.sites.len();
         self.program(all, &words, &state.place);
-        let away = state.away || all.iter().any(is_away);
-        let gone = state.gone || self.is_gone(all);
+        let own = through(self.streams(all), state.streams.clone());
         for run in self.sites[from..].iter_mut().map(|s| &mut s.run) {
-            run.away |= away;
-            run.gone |= gone;
+            run.streams = through(run.streams.clone(), own.clone());
         }
         let from = self.sites.len();
         for text in all.iter().flat_map(|w| &w.runs) {
             self.unread(text, "what `$(…)` runs", &state.place);
         }
-        self.sites[from..]
-            .iter_mut()
-            .for_each(|s| s.run.away = true);
+        for run in self.sites[from..].iter_mut().map(|s| &mut s.run) {
+            let own = [To::Away(String::new()), state.streams[1].clone()];
+            run.streams = through(run.streams.clone(), own);
+        }
     }
 
-    /// Whether the output goes to a file that is not looked at behind this: it
-    /// is the last that names it. What it held before is not of this run.
-    fn is_gone(&self, words: &[Word]) -> bool {
-        words.iter().filter(|w| is_away(w)).any(|word| {
-            let to = word.text.trim_start_matches('1');
-            let to = to.strip_prefix('&').unwrap_or(to);
-            let Some(file) = to.strip_prefix('>') else {
-                return false; // `2> log`
+    /// Where these redirects send the two streams. They are read in turn:
+    /// `2>&1 > log` leaves the second on the console.
+    fn streams(&self, words: &[Word]) -> Streams {
+        let mut to = [To::Out, To::Err];
+        for word in words.iter().filter(|w| w.redirects) {
+            let of = word.text.trim_start_matches(|c: char| c.is_ascii_digit());
+            let number = &word.text[..word.text.len() - of.len()];
+            let both = of.starts_with('&');
+            let Some(name) = of.trim_start_matches('&').strip_prefix('>') else {
+                continue;
             };
-            let file = file.trim_start_matches('|');
-            let is_named = |text: &str| {
-                let before = text.rfind(file).map(|at| &text[..at]);
-                before.is_some_and(|b| !b.trim_end_matches([' ', '"', '\'', '|']).ends_with('>'))
+            let goes = match name.trim_start_matches('|') {
+                "&1" | "/dev/stdout" => to[0].clone(),
+                "&2" | "/dev/stderr" => to[1].clone(),
+                "/dev/tty" => To::Out,
+                // What stands behind a `>>` is not all of this run.
+                name if name.starts_with('>') => To::Gone(String::new()),
+                name => To::Gone(file(name)),
             };
-            file.starts_with('>') || !is_named(self.source) && !is_named(self.scripts.command)
-        })
+            // `>& log`
+            let both = both
+                || number.is_empty()
+                    && name.starts_with('&')
+                    && !name[1..].starts_with(|c: char| c.is_ascii_digit());
+            if both {
+                to = [goes.clone(), goes];
+            } else if let "" | "1" = number {
+                to[0] = goes;
+            } else if number == "2" {
+                to[1] = goes;
+            }
+        }
+        to
     }
 
     /// Adds the runs in a text whose exit code is not followed.
@@ -620,6 +783,16 @@ impl Walk<'_> {
             place.go(Some(dir));
         }
         let place = &place;
+        // To a shell `py\test` is `pytest`; as it stands it may be a path of
+        // Windows.
+        if bare[0].text.trim_start_matches('\\').contains('\\') {
+            let plain: Vec<String> = bare.iter().map(|w| w.text.replace('\\', "")).collect();
+            if let Some(by) = tests_of(&plain) {
+                let run = Run::unread(by, ESCAPED, plain.join(" "));
+                self.sites.push(Site::new(run));
+                return;
+            }
+        }
         if let Some((Some(script), _)) = in_shell(bare) {
             // It stands below the options.
             let is_it = |w: &&Word| script.ends_with(&format!("\n{}", w.text));
@@ -678,7 +851,10 @@ impl Walk<'_> {
         let plan = listing::part(words, &mut Place::new(None));
         let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
         let looks_up = matches!(texts[..], ["command", "-v" | "-V", ..]);
-        if !(plan.other || !plan.scripts.is_empty()) || QUIET.contains(&first) || looks_up {
+        // `for t in a b`
+        let is_head = self.lost.is_some() && matches!(texts[..], [_, "in", ..]);
+        let is_program = plan.other || !plan.scripts.is_empty();
+        if !is_program || QUIET.contains(&first) || looks_up || is_head {
             return;
         }
         let forks = matches!(texts[..], ["setsid", "-f" | "--fork", ..]);
@@ -692,7 +868,17 @@ impl Walk<'_> {
         let is_named = known.is_none() && !texts.windows(2).any(installs);
         let run = is_named.then(named).flatten();
         let own = || Run::new(known.unwrap_or(By::Other), Fate::Own, text.clone());
-        self.sites.push(Site::new(run.unwrap_or_else(own)));
+        let mut run = run.unwrap_or_else(own);
+        if run.by == By::Pytest {
+            let mut place = place.clone();
+            place.set(before);
+            let given = bare.get(1..).unwrap_or_default();
+            // `env $VARS pytest`
+            let is_open = before.iter().any(|w| w.text.starts_with(['$', '`']));
+            let level = run_config::pytest_level(given, &place).filter(|_| !is_open);
+            run.is_mute = level.is_none_or(|level| level < -1);
+        }
+        self.sites.push(Site::new(run));
     }
 }
 
@@ -735,9 +921,11 @@ impl Tail {
 
     fn list(&mut self, list: &[Chain]) {
         for chain in list {
-            self.pipes(&chain.pipes, None);
+            // It ends another shell, and this one goes on: `exit $rc &`.
             if chain.beside && !self.left {
                 self.ended = Some(true);
+            } else {
+                self.pipes(&chain.pipes, None);
             }
         }
     }
@@ -906,13 +1094,4 @@ fn is_second_try(first: &Run, next: &Run) -> bool {
         && next_words[1.min(next_words.len())..]
             .iter()
             .all(|w| is_option(w) || is_number(w) || known.contains(w))
-}
-
-/// Whether this sends what a program prints to somewhere else: `> log`; not
-/// `2>&1`.
-fn is_away(word: &Word) -> bool {
-    let to = word.text.trim_start_matches(|c: char| c.is_ascii_digit());
-    let to = to.strip_prefix('&').unwrap_or(to);
-    let shown = ["&1", "&2", "/dev/stdout", "/dev/stderr", "/dev/tty"];
-    word.redirects && to.starts_with('>') && !shown.contains(&to.trim_start_matches(['>', '|']))
 }

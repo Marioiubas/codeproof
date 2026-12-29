@@ -973,7 +973,8 @@ fn a_run_under_a_condition_is_named_and_not_refused() {
             );
             expect(
                 project(&on, green, silent),
-                &["pass"],
+                // Else the exit code shows that it ran, and it has a sum then.
+                &[if is_open { "pass" } else { "inconclusive" }],
                 is_open,
                 told("silent", &on),
             );

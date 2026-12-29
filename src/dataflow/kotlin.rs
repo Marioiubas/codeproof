@@ -77,7 +77,21 @@ pub fn analyze_kotlin_tests(
         }
         cx.seed_enclosing(t.node, &links, &properties, &mut st);
         collect_escaped(&cx, t.body, &links, &mut st.escaped);
-        st.own_questions = cx.own_questions(t.body).unwrap_or_default();
+        // The mocks of the class, unless its set-up may have asked them too, and
+        // what they were told there.
+        let open = cx.in_open(t.node.start_byte());
+        let (mut fields, mut told) = (BTreeSet::new(), BTreeSet::new());
+        if real.is_empty() && !open {
+            fields.clone_from(&st.mocks);
+            let of = members_placed
+                .applying(body.clone())
+                .map(|i| &cx.members[i]);
+            told.extend(
+                of.filter(|(m, ..)| fields.contains(m))
+                    .map(|(m, member, _)| (m.clone(), member.clone())),
+            );
+        }
+        st.own_questions = cx.own_questions(t.body, fields, told).unwrap_or_default();
         cx.body(t.body, &mut st);
         // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
         if st.budget.exceeded() {
@@ -127,12 +141,26 @@ struct Kt<'a> {
     real: Vec<(String, usize)>,
     /// The members those stubs give behaviour: (mock, member, position).
     members: Vec<(String, String, usize)>,
+    /// What the set-up of each class does, by the class's body.
+    set_up: std::collections::HashMap<usize, SetUp>,
+    /// Where the outermost classes are whose set-up is [`SetUp::open`].
+    open: Vec<std::ops::Range<usize>>,
     /// What [`Kt::seed_enclosing`] found (the environment and the mocks),
     /// by the mocks stubbed where the test runs and the innermost scope
     /// around it (which fixes the scopes around that).
     seeds: std::cell::RefCell<BTreeMap<BTreeSet<String>, std::collections::HashMap<usize, Seed>>>,
     /// Chain walks of [`assertion_in`], shared across the file's nodes.
     chains: crate::analyzer::common::ChainMemo,
+}
+
+/// What the `@BeforeEach` functions of a class do.
+#[derive(Default)]
+struct SetUp {
+    /// The properties they give a mock: `repo = mockk()`.
+    made: BTreeSet<String>,
+    /// They do more than make mocks and tell them what to answer, or may: the
+    /// class extends another. What a mock was asked is then not known.
+    open: bool,
 }
 
 /// How deep the scopes are nested of which each has its seed kept.
@@ -511,6 +539,92 @@ fn asked<'t>(n: Node<'t>, source: &str) -> Node<'t> {
         .unwrap_or(n)
 }
 
+/// The name that an assignment sets, and whether it sets it to a mock.
+fn assigned(n: Node<'_>, source: &str) -> (Option<String>, bool) {
+    let mut w = n.walk();
+    let kids: Vec<Node<'_>> = n.named_children(&mut w).collect();
+    let (Some(l), Some(r)) = (kids.first(), kids.last()) else {
+        return (None, false);
+    };
+    let name = node_text(*l, source).trim();
+    let name = name.strip_prefix("this.").unwrap_or(name);
+    (Some(name.to_string()), is_mock_creation(*r, source))
+}
+
+/// See [`SetUp`].
+fn set_up_of<'t>(class_body: Node<'t>, links: &Links<'t>, source: &str) -> SetUp {
+    // What only makes mocks, or tells them something.
+    const TELLS: &[&str] = &[
+        "clearAllMocks",
+        "clearMocks",
+        "coEvery",
+        "every",
+        "given",
+        "initMocks",
+        "init",
+        "openMocks",
+        "reset",
+        "unmockkAll",
+        "when",
+        "whenever",
+    ];
+    let mut of = SetUp::default();
+    let mut above = links.parent(class_body).into_iter().flat_map(children_of);
+    of.open = above.any(|c| c.kind() == "delegation_specifiers");
+    for f in children_of(class_body).filter(|f| f.kind() == "function_declaration") {
+        let marks = annotations_of(f, source);
+        let sets_up = marks.iter().any(|a| a.starts_with("Before"));
+        let body = children_of(f).find(|c| c.kind() == "function_body");
+        for s in body.filter(|_| sets_up).map(statements).unwrap_or_default() {
+            if s.kind() == "assignment" {
+                match assigned(s, source) {
+                    (Some(name), true) => drop(of.made.insert(name)),
+                    // `service = PriceService(repo)` asks a mock nothing.
+                    _ => {
+                        let made = children_of(s).last().and_then(|v| call_parts(v, source));
+                        of.open |= !made.is_some_and(|(name, on)| {
+                            on.is_none() && name.starts_with(char::is_uppercase)
+                        });
+                    }
+                }
+                continue;
+            }
+            let mut first = s;
+            while let Some(c) = first
+                .named_child(0)
+                .filter(|_| first.kind() != "call_expression")
+            {
+                first = c;
+            }
+            let mut names = Vec::new();
+            while let Some((name, _)) = call_parts(first, source) {
+                names.push(name.trim_matches('`').to_string());
+                let Some(on) = first.child(0).and_then(|f| f.child(0)) else {
+                    break;
+                };
+                first = on;
+            }
+            of.open |= !names.last().is_some_and(|n| TELLS.contains(&n.as_str()));
+        }
+    }
+    of
+}
+
+/// Whether a `verify` asks for another number of calls than one.
+fn counts(question: Node<'_>, source: &str) -> bool {
+    let text = node_text(question, source);
+    let head = text.split('{').next().unwrap_or(text);
+    let has = |all: &[&str]| all.iter().any(|w| head.contains(w));
+    has(&["exactly", "times(", "atLeast", "atMost", "inverse"])
+        && !has(&["exactly = 1)", "times(1)", "atLeastOnce"])
+}
+
+fn children_of(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    let mut w = n.walk();
+    let all: Vec<Node<'_>> = n.named_children(&mut w).collect();
+    all.into_iter()
+}
+
 /// Calls creating a mock (not a spy: a spy runs the real code).
 fn is_mock_creation(n: Node<'_>, source: &str) -> bool {
     // `mock(T::class.java, CALLS_REAL_METHODS)` runs the real code.
@@ -735,6 +849,9 @@ impl<'a> Kt<'a> {
         let mut stubs = Vec::new();
         let mut real = Vec::new();
         let mut members = Vec::new();
+        let mut set_up: std::collections::HashMap<usize, SetUp> = Default::default();
+        let mut set_again: BTreeSet<String> = BTreeSet::new();
+        let mut open: Vec<std::ops::Range<usize>> = Vec::new();
         let all = crate::analyzer::common::descendants(root);
         for n in &all {
             match n.kind() {
@@ -753,6 +870,22 @@ impl<'a> Kt<'a> {
                                 }
                             }
                         }
+                    }
+                }
+                // A property set to anything but a mock may be the code: in
+                // whichever class of the file, not to climb from each.
+                "assignment" => {
+                    if let (Some(name), false) = assigned(*n, source) {
+                        set_again.insert(name);
+                    }
+                }
+                "class_body" => {
+                    let of = set_up_of(*n, links, source);
+                    if of.open {
+                        open.push(n.byte_range());
+                    }
+                    if !of.made.is_empty() {
+                        set_up.insert(n.id(), of);
                     }
                 }
                 "import" => {
@@ -819,6 +952,11 @@ impl<'a> Kt<'a> {
             production = h.production.clone();
         }
         production.retain(|n| !declared.contains(n));
+        open.sort_unstable_by_key(|o| o.start);
+        open.dedup_by(|inner, o| inner.end <= o.end);
+        for of in set_up.values_mut() {
+            of.made.retain(|name| !set_again.contains(name));
+        }
         Kt {
             source,
             h,
@@ -828,9 +966,17 @@ impl<'a> Kt<'a> {
             stubs,
             real,
             members,
+            set_up,
+            open,
             seeds: Default::default(),
             chains: Default::default(),
         }
+    }
+
+    /// Whether what is at `at` is in a class whose set-up is open.
+    fn in_open(&self, at: usize) -> bool {
+        let i = self.open.partition_point(|o| o.start <= at);
+        i > 0 && at < self.open[i - 1].end
     }
 
     /// The properties of the classes, specs and groups around a test:
@@ -886,6 +1032,8 @@ impl<'a> Kt<'a> {
         for (i, scope) in pending.iter().rev().enumerate() {
             let own = properties.get(&scope.id());
             self.seed_scope(own.into_iter().flatten().copied(), st);
+            let made = self.set_up.get(&scope.id()).map(|s| &s.made);
+            st.mocks.extend(made.into_iter().flatten().cloned());
             if i < KEPT_SCOPES || i + 1 == pending.len() {
                 let seed = (st.env.clone(), st.mocks.clone(), st.budget.exceeded());
                 let mut seeds = self.seeds.borrow_mut();
@@ -1278,8 +1426,14 @@ impl<'a> Kt<'a> {
     /// In any other, or where it calls something of a mock that it neither
     /// stubs nor asks for (which may be an extension of it), it is not known
     /// who called what.
-    fn own_questions(&self, body: Node<'_>) -> Option<BTreeSet<usize>> {
+    fn own_questions(
+        &self,
+        body: Node<'_>,
+        fields: BTreeSet<String>,
+        mut known: BTreeSet<(String, String)>,
+    ) -> Option<BTreeSet<usize>> {
         let source = self.source;
+        let mut mocks = fields.clone();
         let mut all = statements(body);
         // `= runTest { … }`
         while let [one] = all[..]
@@ -1288,8 +1442,7 @@ impl<'a> Kt<'a> {
             all = statements(call_args(one).1?);
         }
         let mut st = St::default();
-        let (mut mocks, mut out) = (BTreeSet::new(), BTreeSet::new());
-        let (mut called, mut known) = (BTreeSet::new(), BTreeSet::new());
+        let (mut out, mut called) = (BTreeSet::new(), BTreeSet::new());
         for n in all {
             if n.kind() == "property_declaration" {
                 let (names, v) = property_parts(n, source);
@@ -1307,6 +1460,11 @@ impl<'a> Kt<'a> {
                 known.insert(self.called(call.filter(|_| own)?)?);
             } else if asks_a_mock(self.chain_names(asked(n, source)).last()?) {
                 let asks = self.asks_of(n, &st)?;
+                // How often a mock of the class is asked for may count what the
+                // constructor of the code did: `val eager = Eager(repo)`.
+                if asks.iter().any(|(on, _)| fields.contains(on)) && counts(n, source) {
+                    return None;
+                }
                 if !asks.is_empty() && asks.is_subset(&called) {
                     out.insert(n.id());
                 }

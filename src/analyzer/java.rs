@@ -113,13 +113,15 @@ fn walk<'t>(
                                     .is_some_and(|v| !matches!(v.kind(), "true" | "false"))
                         })
                     });
-                let assertions = usize::from(expects_throw)
-                    + usize::from(returns_check)
-                    + if let Some(body) = node.child_by_field_name("body") {
+                let others = usize::from(expects_throw) + usize::from(returns_check);
+                let (counted, by_keyword) = (node.child_by_field_name("body"))
+                    .map_or((0, false), |body| {
                         count_java_assertions(body, source, file, &method_name, h, out)
-                    } else {
-                        0
-                    };
+                    });
+                let assertions = others + counted;
+                if by_keyword && others == 0 && !is_skipped {
+                    out.by_keyword.push(node.start_position().row + 1);
+                }
 
                 if !is_skipped && assertions == 0 {
                     out.findings.push(make_finding(
@@ -302,8 +304,12 @@ fn prod_issues_at(
 
 /// Counts the assertions in a test body: library assertions (any
 /// `assert*`, `fail`, Mockito-style `verify`, fluent chains rooted in one),
+/// the keyword `assert` where it is sure to be reached (not after a `return`,
+/// nor in a method of a class inside of the test) and switched on
+/// ([`super::setup::FileSetup::asserts_on`]),
 /// and calls to helpers that assert, from this file or its package. A
-/// fluent chain (`assertThat(x).isEqualTo(y)`) counts once.
+/// fluent chain (`assertThat(x).isEqualTo(y)`) counts once. And whether all of
+/// them are the keyword.
 fn count_java_assertions(
     body: Node<'_>,
     source: &str,
@@ -311,18 +317,33 @@ fn count_java_assertions(
     method_name: &str,
     h: &FileHelpers,
     out: &mut FileAnalysis,
-) -> usize {
-    let mut count = 0;
+) -> (usize, bool) {
+    let (mut count, mut keywords) = (0, 0);
     let inert = super::inert::Inert::of(body, source, crate::dataflow::assertion::Family::Java, h);
     // Each node is handed its parent by the traversal: `Node::parent`
     // searches down from the root, which would make a deep body quadratic.
     // The body's own parent is the method, never a call.
-    preorder_with(body, None, |node, parent: &Option<Node<'_>>| {
-        let here = java_assertions_at(node, *parent, source, file, method_name, h, out);
-        count += inert.credit(node, here);
-        Some(Some(node))
-    });
-    count
+    let mut returns = usize::MAX;
+    let asserts_on = super::setup::current().asserts_on;
+    preorder_with(
+        body,
+        (None, false),
+        |node, &(parent, in_class): &(Option<Node<'_>>, bool)| {
+            let mut here = java_assertions_at(node, parent, source, file, method_name, h, out);
+            let keyword = node.kind() == "assert_statement";
+            if keyword && (in_class || node.start_byte() > returns || !asserts_on) {
+                here = 0;
+            }
+            here = inert.credit(node, here);
+            count += here;
+            keywords += if keyword { here } else { 0 };
+            if node.kind() == "return_statement" {
+                returns = returns.min(node.start_byte());
+            }
+            Some((Some(node), in_class || node.kind() == "class_body"))
+        },
+    );
+    (count, count > 0 && count == keywords)
 }
 
 /// The assertions `node` itself makes, reporting a tautological one.
@@ -345,11 +366,16 @@ fn java_assertions_at(
             && p.child_by_field_name("object")
                 .is_some_and(|o| o.id() == node.id())
     });
-    if node.kind() == "method_invocation"
-        && !is_chain_inner
-        && (crate::dataflow::helpers::java_counts_as_assertion(node, source, h)
-            || java_calls_imported_asserting(node, source, h))
-    {
+    let counts = match node.kind() {
+        "assert_statement" => true,
+        "method_invocation" => {
+            !is_chain_inner
+                && (crate::dataflow::helpers::java_counts_as_assertion(node, source, h)
+                    || java_calls_imported_asserting(node, source, h))
+        }
+        _ => false,
+    };
+    if counts {
         let full = node_text(node, source);
         if crate::dataflow::assertion::is_tautological(
             crate::dataflow::assertion::Family::Java,

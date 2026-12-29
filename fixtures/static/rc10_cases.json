@@ -3260,6 +3260,9 @@
     "src/test/kotlin/shop/own_runTest.kt": [
      "critical_behavior_hidden_behind_mocks:gets it"
     ],
+    "src/test/kotlin/shop/own_sharedTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
     "src/test/kotlin/shop/spykTest.kt": [
      "critical_behavior_hidden_behind_mocks:gets it"
     ],
@@ -3375,7 +3378,32 @@
     "src/main/kotlin/shop/Repo.kt": "package shop\nopen class EmailValidator { open fun isValid(s: String): Boolean = s.contains(\"@\") }\n"
    },
    "tests": 10,
-   "findings": {}
+   "findings": {
+    "src/test/kotlin/shop/after_resetTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/annotTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/baseTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/before_stubTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/lateinitTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/mockk_annotTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/mockk_beforeTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ],
+    "src/test/kotlin/shop/mockk_clearTest.kt": [
+     "critical_behavior_hidden_behind_mocks:gets it"
+    ]
+   }
   },
   "q_kt": {
    "files": {

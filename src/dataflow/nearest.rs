@@ -1913,6 +1913,20 @@ impl<'a> Engine<'a> {
                 }
             }
         }
+        // Python's `super(Base, self)`: what comes after that class.
+        let after = receiver.strip_prefix("super(").and_then(|r| {
+            let (of, me) = r.trim_end_matches(')').split_once(',')?;
+            matches!(me.trim(), "self" | "cls").then_some(of.trim())
+        });
+        if let Some(of) = after.filter(|_| family == Family::Python) {
+            let of = self.find_type(from.at, of);
+            return match self.own(from).zip(of) {
+                Some((t, of)) if self.line_of(t.at).at.contains_key(&of.at) => {
+                    self.member_after(t, name, args, Some(of.at))
+                }
+                _ => Named::default(),
+            };
+        }
         match receiver {
             "this" | "self" | "cls" | "Self" if family != Family::Rust || width == 1 => {
                 return match self.own(from) {
@@ -2913,6 +2927,10 @@ pub(crate) fn verdicts<'a>(
             nodes.len() - 1
         })
     };
+    let test_at = |d: DefRef| {
+        let judged = (d.0 != GROUP).then(|| e.def(d).judged.as_ref());
+        judged.flatten().and_then(|j| j.test.clone())
+    };
     // The file, what the call runs, whether that is certain, what it is given,
     // and whether it asserts whatever that does.
     type Made<'a> = (usize, &'a Call, Vec<usize>, bool, Vec<usize>, bool);
@@ -3116,6 +3134,10 @@ pub(crate) fn verdicts<'a>(
             // One of the project's, and not known which.
             r.open |= !certain && ran.is_some();
             for n in ran.into_iter().flat_map(|r| r.nodes) {
+                // A helper that runs a test is no check: it may do more.
+                if j.test.is_none() && test_at(n.0).is_some() {
+                    continue;
+                }
                 let n = id_given(n, &given, &mut nodes);
                 r.calls.push(n);
                 if way || plain {
@@ -3178,6 +3200,7 @@ pub(crate) fn verdicts<'a>(
         let v = Verdict {
             asserts: own || found.iter().filter(runs).any(|n| asserts[*n]),
             fails: own || found.iter().filter(runs).any(|n| fails[*n]),
+            test: found.iter().find_map(|n| test_at(nodes[*n].0.0)),
         };
         // Against a test only what is certain: its name decides.
         let known = certain
@@ -3195,6 +3218,7 @@ pub(crate) fn verdicts<'a>(
             let v = Verdict {
                 asserts: asserts[n],
                 fails: runs,
+                test: None,
             };
             out[file].insert(span, v);
         }

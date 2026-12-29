@@ -13,7 +13,9 @@
 //! What `unittest -v` and `minitest -v` name as passed is credited under the
 //! rules for a result with that class and name ([`CanSkip::shown`]), when the
 //! line has nothing but the name, a docstring and `ok` or `.`, and the runner
-//! writes no other result behind it.
+//! writes no other result behind it. unittest writes to stderr. If a run did, a
+//! list on stdout is what a test printed, perhaps that of a run of its own, and
+//! no evidence of a pass; nor is one of a command that starts only pytest.
 
 use super::places::{self, has_subtests};
 use super::{Matches, is_module, squeeze};
@@ -27,7 +29,7 @@ use crate::model::{
     TestKind,
 };
 use crate::observed::Observation;
-use crate::run_outcome::LeftOut;
+use crate::run_outcome::{By, LeftOut};
 use regex::Regex;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -42,8 +44,10 @@ fn regex(pattern: &str) -> Regex {
 pub(crate) fn read(stdout: &str, stderr: &str) -> RunSkips {
     let mut out = RunSkips::default();
     let (stdout, stderr) = (&*without_groups(stdout), &*without_groups(stderr));
-    for text in [stdout, stderr] {
-        read_into(text, &mut out);
+    let has_sum = |line: &str| line.starts_with("Ran ") && RAN.is_match(line);
+    let by_stderr = stderr.lines().any(has_sum);
+    for (text, believed) in [(stdout, !by_stderr), (stderr, true)] {
+        read_into(text, believed, &mut out);
         super::finished::read_into(text, &mut out.finished);
         out.by_bun |= text.lines().any(|l| l.starts_with("bun test v"));
         let [by_node, printed] = crate::results_import::on_console(text);
@@ -309,8 +313,11 @@ fn beside(line: &str) -> Option<(At, &str)> {
     })
 }
 
-fn read_into(text: &str, out: &mut RunSkips) {
-    static RAN: LazyLock<Regex> = LazyLock::new(|| regex(r"^Ran (\d+) tests? in "));
+/// The sum of a run of unittest.
+static RAN: LazyLock<Regex> = LazyLock::new(|| regex(r"^Ran (\d+) tests? in "));
+
+/// `believed`: a list of unittest shows what passed.
+fn read_into(text: &str, believed: bool, out: &mut RunSkips) {
     static MINITEST: LazyLock<Regex> =
         LazyLock::new(|| regex(r"^(\S.*)#(test_.*) = [\d.]+ s = ([SEF.])$"));
     // The parts of such a line, when something was printed between them.
@@ -416,7 +423,9 @@ fn read_into(text: &str, out: &mut RunSkips) {
         } else if let Some(c) = MINITEST_AT.captures(line).filter(|_| after_skip) {
             run.listed.insert((c[1].to_string(), c[2].to_string()));
         } else if let Some(c) = RAN.captures(line) {
+            let before = (!believed).then(|| std::mem::take(&mut out.shown));
             run.sum(number(&c[1]), None, out);
+            out.shown = before.unwrap_or_else(|| std::mem::take(&mut out.shown));
             out.ran.insert(Language::Python);
             ran = true;
         } else if !run.minitest && run.text(line, after_name) {
@@ -923,10 +932,15 @@ impl CanSkip {
                 out.leave(&of, skips.counted);
             }
         }
+        // A run of unittest that nothing in the command starts is one in a test.
+        let (by, all) = super::outside::Outside::of_command(Some(root), command).runners();
+        let can = |by: &By| *by == By::Unittest || super::outside::languages(*by).is_empty();
+        let by_unittest = !all || by.iter().any(can);
         let shown = skips.shown.iter();
         let shown = shown.map(|(class, name)| result(class.clone(), name, "passed"));
         out.shown = of(shown.collect(), Observation::Passed);
-        out.shown.retain(|t| !out.notes.contains_key(t));
+        let can = |t: &Test| by_unittest || !t.0.ends_with(".py");
+        out.shown.retain(|t| !out.notes.contains_key(t) && can(t));
         out
     }
 

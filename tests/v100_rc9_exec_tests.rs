@@ -1254,7 +1254,9 @@ fn remote_asks_the_command_too() {
         ("cd sub && ../pytest", 3),
         ("PATH=.:$PATH npm run chk", 3),
         ("PATH=.:$PATH npm run go", 0),
-        ("./pytest -q", 0),
+        // It prints no sum, and has to (1.0.0-rc.12). Quieter it has none.
+        ("./pytest -q", 3),
+        ("./pytest -qq", 0),
         ("./run", 0),
         ("echo start && sh run", 0),
     ] {
@@ -1270,7 +1272,8 @@ fn remote_asks_the_command_too() {
             .unwrap();
         assert_eq!(o.status.code(), Some(code), "{command}: {o:?}");
         let report = std::fs::read_to_string(state.join("report.json")).unwrap();
-        assert_eq!(report.contains("ran no tests"), code == 3, "{command}");
+        let none_ran = code == 3 && command != "./pytest -q";
+        assert_eq!(report.contains("ran no tests"), none_ran, "{command}");
     }
 }
 
@@ -1282,6 +1285,11 @@ fn check_expected(cases: &[Expected<'_>]) {
     let mut wrong = Vec::new();
     for (file, test, runner, output, status, needle) in cases {
         let d = project(file, test, runner, output);
+        // pytest prints no sum only if it is told to (1.0.0-rc.12).
+        let is_sum = |line: &str| line.contains(" in 0.") && !line.starts_with("Ran ");
+        if *runner == "pytest" && !output.lines().any(is_sum) {
+            d.write("pytest.ini", "[pytest]\naddopts = -qq\n");
+        }
         let (got, why) = d.requirement();
         if got != *status || !why.contains(needle) {
             wrong.push(format!(

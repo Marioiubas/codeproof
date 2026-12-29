@@ -123,6 +123,7 @@ pub(super) fn visit_python_tests(
     let fam = crate::walk::Links::new(root);
     let none = BTreeSet::new();
     let mixins = imports.helpers.as_ref().map_or(&none, |h| &h.test_mixins);
+    let cases = imports.helpers.as_ref().map_or(&none, |h| &h.test_cases);
     let stand_ins = super::py_stand_ins::FileStandIns::new(root, source, file);
     let mut unclear = BTreeSet::new();
     crate::walk::preorder(root, |node, _| {
@@ -135,7 +136,7 @@ pub(super) fn visit_python_tests(
             .unwrap_or_default();
         let Some(body) = node
             .child_by_field_name("body")
-            .filter(|_| helpers::python_is_test_function(node, &fam, source, file, mixins))
+            .filter(|_| helpers::python_is_test_function(node, &fam, source, file, mixins, cases))
         else {
             return Visit::Descend;
         };

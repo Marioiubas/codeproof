@@ -427,6 +427,171 @@ path = "tests/test_github.py"
 origin = "authored"
 note = "Patches requests.get as seen from repostats.github; get_stars is real. 42 originates in mock data but is extracted by production code (and the 404 branch returns a derived 0)."
 
+# ---------------------------------------------------------------- java
+# Written with the detector at hand (1.0.0-rc.12), not blind: it measures less
+# than the cells of the other languages do.
+[[case]]
+id = "cp013-java-p01"
+label = "positive"
+language = "java"
+file = "java/p01_mockito_subject_class_stubbed.java"
+path = "src/test/java/com/acme/pricing/PricingServiceTest.java"
+origin = "authored"
+note = "PricingServiceTest mocks PricingService itself, stubs quote and asserts the stubbed 42.00: only the mock is checked."
+
+[[case]]
+id = "cp013-java-p02"
+label = "positive"
+language = "java"
+file = "java/p02_mock_static_subject_function.java"
+path = "src/test/java/com/acme/tax/TaxCalculatorTest.java"
+origin = "authored"
+note = "mockStatic on the TaxCalculator under test: the static vatFor is stubbed to 20 and asserted to give 20."
+
+[[case]]
+id = "cp013-java-p03"
+label = "positive"
+language = "java"
+file = "java/p03_spy_replaces_asserted_method.java"
+path = "src/test/java/com/acme/ratelimit/RateLimiterTest.java"
+origin = "authored"
+note = "Partial mock (spy) of the RateLimiter under test, but the one stubbed method, isAllowed, is exactly the method asserted."
+
+[[case]]
+id = "cp013-java-p04"
+label = "positive"
+language = "java"
+file = "java/p04_annotated_mock_of_subject.java"
+path = "src/test/java/com/acme/weather/WeatherClientTest.java"
+origin = "authored"
+note = "The WeatherClient under test is an @Mock field; the assertion reads back what the test told it."
+
+[[case]]
+id = "cp013-java-p05"
+label = "positive"
+language = "java"
+file = "java/p05_subject_throws_configured.java"
+path = "src/test/java/com/acme/payments/CardParserTest.java"
+origin = "authored"
+note = "The parser under test is a mock told to throw; assertThrows sees that exception."
+
+[[case]]
+id = "cp013-java-p06"
+label = "positive"
+language = "java"
+file = "java/p06_bdd_given_subject_stub.java"
+path = "src/test/java/com/acme/validation/EmailValidatorTest.java"
+origin = "authored"
+note = "BDDMockito mock of the EmailValidator under test with canned answers for both inputs; the assertions echo them."
+
+[[case]]
+id = "cp013-java-p07"
+label = "positive"
+language = "java"
+file = "java/p07_only_verifies_its_own_call.java"
+path = "src/test/java/com/acme/mail/NewsletterTest.java"
+origin = "authored"
+note = "The Newsletter under test is a mock; the test calls it and verifies its own call."
+
+[[case]]
+id = "cp013-java-p08"
+label = "positive"
+language = "java"
+file = "java/p08_mock_construction_of_subject.java"
+path = "src/test/java/com/acme/text/SlugifierTest.java"
+origin = "authored"
+note = "mockConstruction replaces every Slugifier that is made; the asserted slug is the stubbed one."
+
+[[case]]
+id = "cp013-java-p09"
+label = "positive"
+language = "java"
+file = "java/p09_subject_stubbed_in_set_up.java"
+path = "src/test/java/com/acme/ids/InvoiceNumbersTest.java"
+origin = "authored"
+note = "The generator under test is a mock made and stubbed in @BeforeEach; the test reads the configured sequence back."
+
+[[case]]
+id = "cp013-java-n01"
+label = "negative"
+language = "java"
+file = "java/n01_gateway_mocked_real_checkout.java"
+path = "src/test/java/com/acme/checkout/CheckoutServiceTest.java"
+origin = "authored"
+note = "Only the external gateway is mocked; CheckoutService is real and decides status and balance."
+
+[[case]]
+id = "cp013-java-n02"
+label = "negative"
+language = "java"
+file = "java/n02_spy_loader_stubbed_real_convert.java"
+path = "src/test/java/com/acme/fx/CurrencyConverterTest.java"
+origin = "authored"
+note = "Partial mock: loadRates is stubbed, the asserted convert is the real method."
+
+[[case]]
+id = "cp013-java-n03"
+label = "negative"
+language = "java"
+file = "java/n03_clock_static_mocked_real_expiry.java"
+path = "src/test/java/com/acme/auth/TokenTest.java"
+origin = "authored"
+note = "The clock is mocked; the asserted isExpired is the real Token's."
+
+[[case]]
+id = "cp013-java-n04"
+label = "negative"
+language = "java"
+file = "java/n04_logger_mock_verified_after_real_import.java"
+path = "src/test/java/com/acme/importer/CsvImporterTest.java"
+origin = "authored"
+note = "Mockito injects a mock logger into the real CsvImporter; its result and its warning are asserted."
+
+[[case]]
+id = "cp013-java-n05"
+label = "negative"
+language = "java"
+file = "java/n05_repository_returns_entity_real_mapping.java"
+path = "src/test/java/com/acme/customers/CustomerServiceTest.java"
+origin = "authored"
+note = "The repository is mocked; the display name is worked out by the real service."
+
+[[case]]
+id = "cp013-java-n06"
+label = "negative"
+language = "java"
+file = "java/n06_mock_mvc_with_mock_bean.java"
+path = "src/test/java/com/acme/orders/OrderControllerTest.java"
+origin = "authored"
+note = "The service behind the controller is mocked; routing and serialisation of the real controller are asserted."
+
+[[case]]
+id = "cp013-java-n07"
+label = "negative"
+language = "java"
+file = "java/n07_captor_reads_what_the_code_sent.java"
+path = "src/test/java/com/acme/billing/InvoiceJobTest.java"
+origin = "authored"
+note = "The captor holds what the real InvoiceJob gave the mocked mailer."
+
+[[case]]
+id = "cp013-java-n08"
+label = "negative"
+language = "java"
+file = "java/n08_mock_handed_to_real_cache.java"
+path = "src/test/java/com/acme/cache/CachingRatesTest.java"
+origin = "authored"
+note = "108 comes from the mock, but through the real CachingRates; that the source is asked once is its behaviour."
+
+[[case]]
+id = "cp013-java-n09"
+label = "negative"
+language = "java"
+file = "java/n09_answer_calls_real_function.java"
+path = "src/test/java/com/acme/retry/RetryTest.java"
+origin = "authored"
+note = "The mock fails twice; the real Retry has to call it a third time to get the asserted body."
+
 # ---------------------------------------------------------------- kotlin
 [[case]]
 id = "cp013-kotlin-p01"

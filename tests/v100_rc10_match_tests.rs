@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/served.rs"]
+mod served;
+
 #[derive(Default)]
 struct Case<'a> {
     name: &'a str,
@@ -139,30 +142,22 @@ fn output(mut verify: Command) -> (Vec<u8>, f64) {
     (out, start.elapsed().as_secs_f64())
 }
 
-fn report(case: &Case) -> Value {
-    judged(case).0
-}
-
-/// The report of `verify` on a case, whose command gives what was recorded,
-/// and how long it took.
-fn judged(case: &Case) -> (Value, f64) {
-    let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path();
+/// The project of a case, whose command gives what was recorded with `print`.
+fn project(case: &Case, print: &str) -> tempfile::TempDir {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
     for (path, text) in &case.files {
         write(dir, path, text);
     }
-    // Git prints the recorded text: no other tool is needed.
     let mut run = Vec::new();
     for (i, (path, text)) in case.reports.iter().enumerate() {
         write(dir, &format!("recorded/{i}"), &of_today(text));
-        if let Some((above, _)) = path.rsplit_once('/') {
-            run.push(format!("mkdir -p {above}"));
-        }
-        run.push(format!("git show :recorded/{i} > '{path}'"));
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        run.push(format!("{print}recorded/{i} > '{path}'"));
     }
     if !case.console.is_empty() {
         write(dir, "recorded/console", &case.console);
-        run.push("git show :recorded/console".to_string());
+        run.push(format!("{print}recorded/console"));
     }
     let mut command = run.join(" && ");
     if !case.command.is_empty() {
@@ -185,6 +180,19 @@ fn judged(case: &Case) -> (Value, f64) {
         );
     }
     write(dir, "codeproof.toml", &toml);
+    project
+}
+
+/// The report of `verify` on a case. What it is about has nothing to do with
+/// git, so the project is in no repository: see `support/served.rs`.
+fn report(case: &Case) -> Value {
+    served::verify(project(case, "cat ").path())
+}
+
+/// The same with the whole command, in a repository whose files git prints.
+fn report_of_command(case: &Case) -> Value {
+    let project = project(case, "git show :");
+    let dir = project.path();
     git(dir, &["init", "-q", "-b", "main"]);
     git(dir, &["add", "-A", "-f"]);
     let mut verify = Command::new(env!("CARGO_BIN_EXE_codeproof"));
@@ -192,6 +200,18 @@ fn judged(case: &Case) -> (Value, f64) {
         .args(["--color", "never", "verify", ".", "--format", "json"])
         .current_dir(dir)
         .env_remove("GOFLAGS");
+    let o = verify.output().unwrap();
+    serde_json::from_slice(&o.stdout)
+        .unwrap_or_else(|e| panic!("{}: {e}: {}", case.name, String::from_utf8_lossy(&o.stderr)))
+}
+
+/// The report of the whole command, and how long that took.
+fn judged(case: &Case) -> (Value, f64) {
+    let project = project(case, "cat ");
+    let mut verify = served::quiet(Command::new(env!("CARGO_BIN_EXE_codeproof")));
+    verify
+        .args(["--color", "never", "verify", ".", "--format", "json"])
+        .current_dir(project.path());
     let (out, took) = output(verify);
     let report = serde_json::from_slice(&out);
     (
@@ -224,6 +244,7 @@ fn check(text: &str, least: usize) {
     let cases = cases(text);
     assert!(cases.len() >= least, "{} cases", cases.len());
     let wrong = std::sync::Mutex::new(Vec::new());
+    served::hold();
     std::thread::scope(|s| {
         for part in cases.chunks(cases.len().div_ceil(4)) {
             let wrong = &wrong;
@@ -342,7 +363,7 @@ fn an_event_behind_the_cut_of_another_output_is_no_result() {
         event("run"),
         event("pass"),
     );
-    let report = report(&Case {
+    let report = report_of_command(&Case {
         name: "noise",
         tests: vec![("traced", "TestAdd"), ("traced", "TestSub")],
         command: "go test -v ./...",
@@ -393,7 +414,7 @@ fn only_the_tests_of_the_part_that_is_left_out_are_not_known() {
     }
     said += "{\"Action\":\"pass\",\"Package\":\"example.org/pay\",\"Elapsed\":0.1}\n";
     assert!(said.len() > 3 << 19);
-    let report = report(&Case {
+    let report = report_of_command(&Case {
         name: "cut",
         tests: vec![
             ("ran", "@T-0"),

@@ -186,7 +186,7 @@ pub fn store(
         verdicts: ix
             .verdicts
             .iter()
-            .map(|(f, v)| (f.clone(), v.iter().map(|(k, v)| (*k, *v)).collect()))
+            .map(|(f, v)| (f.clone(), v.iter().map(|(k, v)| (*k, v.clone())).collect()))
             .collect(),
         test_code: ix.test_code.clone(),
     };

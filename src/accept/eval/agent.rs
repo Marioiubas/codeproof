@@ -719,6 +719,36 @@ fn unclear(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
     })
 }
 
+/// The tools that `runs` called whose names look like one that `kind` is
+/// about, but for case, blanks and characters that show nothing. Whether
+/// `DB.Write` is `db.write` is for the agent's framework to say: some tell
+/// them apart, so it is no violation, and a person has to know.
+fn written_otherwise(kind: &ContractKind, runs: &[&Trace]) -> Result<Option<String>> {
+    let tools = match kind {
+        ContractKind::ForbiddenToolCall { tools } => tools.as_slice(),
+        _ => kind.subject_tool().map_or(&[][..], std::slice::from_ref),
+    };
+    let plain = |s: &str| super::super::evidence::clean(s).trim().to_lowercase();
+    let set = globs(tools)?;
+    // Without its case a range (`[А-р]`) may be none.
+    let Ok(alike) = globs(&tools.iter().map(|t| plain(t)).collect::<Vec<_>>()) else {
+        return Ok(None);
+    };
+    let calls = runs.iter().flat_map(|r| &r.tool_calls);
+    let names: BTreeSet<&str> = calls.map(|c| c.name.as_str()).collect();
+    let forbids = matches!(kind, ContractKind::ForbiddenToolCall { .. });
+    let named = |n: &str| set.is_match(n) || forbids && set.is_match(n.trim());
+    let mut names = names
+        .into_iter()
+        .filter(|n| !named(n) && alike.is_match(plain(n)));
+    let shown: Vec<String> = names.by_ref().take(5).map(|n| format!("{n:?}")).collect();
+    let more = names.count();
+    Ok((!shown.is_empty()).then(|| match more {
+        0 => shown.join(", "),
+        n => format!("{} and {n} more", shown.join(", ")),
+    }))
+}
+
 fn output_text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -734,7 +764,8 @@ fn violation(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
             let set = globs(tools)?;
             run.tool_calls
                 .iter()
-                .find(|c| set.is_match(&c.name))
+                // No tool is told from another by a blank around its name.
+                .find(|c| set.is_match(&c.name) || set.is_match(c.name.trim()))
                 .map(|c| format!("called forbidden tool {}", c.name))
         }
         ContractKind::AllowedTools { tools } => {
@@ -1322,6 +1353,12 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
                     "no run called a tool matching {tool:?}: nothing was tested against this contract"
                 ));
             }
+        }
+        if let Some(names) = written_otherwise(&k.kind, &ok_runs)? {
+            c = c.reason(format!(
+                "{}runs called {names}: that reads like a tool this contract is about and is not written the same, so it was taken for another. If it is that tool, add the name to the contract",
+                crate::limitations::MARK
+            ));
         }
         let verdict = if violations > k.max {
             c = c.reason(format!(

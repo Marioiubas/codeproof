@@ -1276,7 +1276,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 cfg.project
                     .test_command
                     .as_deref()
-                    .unwrap_or("none detected")
+                    .map_or("none detected".to_string(), codeproof::exec::redact_command)
             );
             say!("Next: tag tests with `@req(ID)`, then run `codeproof verify`.");
             Ok(ExitCode::SUCCESS)
@@ -1580,12 +1580,20 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                     env!("CARGO_PKG_VERSION")
                 );
             }
+            // An older one shows the test command as it was. As JSON it stays as
+            // its digest says.
+            let mut shown = report.clone();
+            let gates = shown.threshold_failures.iter_mut();
+            let gates = gates.chain(&mut shown.inconclusive_gates);
+            for text in gates.chain(shown.test_run.as_mut().map(|r| &mut r.command)) {
+                *text = codeproof::exec::redact_command(text);
+            }
             let rendered = match format {
-                OutputFormat::Terminal => render_terminal(&report),
+                OutputFormat::Terminal => render_terminal(&shown),
                 OutputFormat::Json => format!("{}\n", serde_json::to_string_pretty(&report)?),
-                OutputFormat::Markdown => render_markdown(&report),
-                OutputFormat::Sarif => format!("{}\n", render_sarif(&report)?),
-                OutputFormat::Html => render_html(&report),
+                OutputFormat::Markdown => render_markdown(&shown),
+                OutputFormat::Sarif => format!("{}\n", render_sarif(&shown)?),
+                OutputFormat::Html => render_html(&shown),
             };
             emit_output(rendered, output.as_deref())?;
             Ok(verdict_exit_code(report.verdict))

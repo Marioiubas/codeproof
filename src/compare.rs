@@ -1,3 +1,4 @@
+use crate::exec::redact_command;
 use crate::model::{
     EvidenceStatus, Finding, FindingKind, RequirementStatus, RuntimeEvidenceStatus, Severity,
     VerificationReport,
@@ -49,8 +50,14 @@ pub struct ReportDiff {
 /// below 80%` and `score 70.0% is below 80%` are one gate, not a new one.
 /// Digits inside a name (`REQ-2`, `a1.py`) are part of the name.
 /// A contract's gate quotes what the command printed, which may hold a time
-/// or a process id, so it is known by the contract and its outcome alone.
+/// or a process id, so it is known by the contract and its outcome alone. So is
+/// that of the test command, of which older reports show the secrets.
 fn gate_key(message: &str) -> String {
+    let message = &redact_command(message);
+    let of_tests = message.strip_prefix("Baseline test command `");
+    let message = of_tests
+        .and_then(|m| m.rsplit('`').next())
+        .unwrap_or(message);
     let message = match message.strip_prefix("Behavioral contract `") {
         Some(rest) => {
             let outcome = rest
@@ -167,14 +174,14 @@ fn evidence_regressions(
     let failed = keys(&baseline.threshold_failures);
     for g in &current.threshold_failures {
         if !failed.contains(&gate_key(g)) {
-            out.push(format!("a gate now fails: {g}"));
+            out.push(format!("a gate now fails: {}", redact_command(g)));
         }
     }
     // A gate that was failing and is now undecided has not got worse.
     let undecided = keys(&baseline.inconclusive_gates);
     for g in &current.inconclusive_gates {
         if !undecided.contains(&gate_key(g)) && !failed.contains(&gate_key(g)) {
-            out.push(format!("a gate is now undecided: {g}"));
+            out.push(format!("a gate is now undecided: {}", redact_command(g)));
         }
     }
     out
