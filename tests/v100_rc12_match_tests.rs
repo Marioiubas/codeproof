@@ -1102,9 +1102,13 @@ fn a_whole_path_below_the_project_needs_no_remark() {
     // The review: a `rootdir` that is the project does not say what else a
     // program that is not known gave to pytest.
     let script = format!("cat <<END\n{}END", session("$PWD", &[&line(ID, "PASSED")]));
-    for (files, remark) in [(files, true), (&files[..1], false)] {
+    for (files, command, remark) in [
+        (files, "python3 nox.py", true),
+        (files, "python3 -c 'import nox'", true),
+        (&files[..1], "python3 nox.py", false),
+    ] {
         let tools = [("python3", script.clone())];
-        let r = verify_with(files, "", ("python3 nox.py", ""), &tools);
+        let r = verify_with(files, "", (command, ""), &tools);
         let r = &r["requirements"][0];
         let notes = r["limitations"].to_string();
         assert_eq!(r["evidence_level"], "tested", "{notes}");

@@ -187,6 +187,11 @@ impl Walk {
         }
         let bare = &mut unwrapped(&words).to_vec()[..];
         if bare.is_empty() {
+            // `python3 -c '…'` can start any.
+            let is_code = words.iter().any(|w| w.text == "-c");
+            if is_code {
+                self.other(here.clone());
+            }
             return;
         }
         let mut at = here.clone();
