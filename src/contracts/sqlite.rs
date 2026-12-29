@@ -65,7 +65,7 @@ impl ContractAdapter for SqliteContractAdapter {
                 raw_db,
                 start,
                 &format!(
-                    "the query names `{name}`, with which sqlite3 reads other files than the database or runs SQL from a text: a contract may not. A column or table of that name can be read through a view that gives it another one, and a value is recognised after `=`, `<`, `>` or `|`"
+                    "the query names `{name}`, with which sqlite3 reads other files than the database or runs SQL from a text: a contract may not. A column or table of that name can be read through a view that gives it another one; a value is written in single quotes"
                 ),
             );
         }
@@ -311,49 +311,81 @@ fn error_result(spec: &ContractSpec, target: &str, start: Instant, msg: &str) ->
 const FILE_NAMES: [&str; 3] = ["fsdir", "zipfile", "sha3_query"];
 
 /// Asked before the query: a table over a file can be stored in the database,
-/// and has any name there.
-const STORED_FILE_TABLES: &str = "SELECT name AS codeproof_file_table FROM sqlite_master WHERE sql LIKE 'create virtual table%using%zipfile%' OR sql LIKE 'create virtual table%using%fsdir%' LIMIT 1;";
+/// and has any name there. With `writable_schema` its statement can be written
+/// in any way, so only the words are looked for: one that merely looks like it
+/// is refused, too. Without `(` it is a table called `zipfile` over nothing.
+const STORED_FILE_TABLES: &str = "SELECT name AS codeproof_file_table FROM sqlite_master WHERE CAST(sql AS TEXT) LIKE '%virtual%using%zipfile%(%' OR CAST(sql AS TEXT) LIKE '%virtual%using%fsdir%(%' LIMIT 1;";
 const FILE_TABLE: &str = "codeproof_file_table";
 
 /// The first of [`FILE_NAMES`] that `query` uses as a name. SQLite takes a
 /// name in any quotes, in those of a text too (`FROM 'fsdir'`): such a text
-/// is a value only behind an operator.
+/// is a name where a table can stand, or before `(`.
 fn reaches_files(query: &str) -> Option<&'static str> {
+    let tokens = tokens(query);
+    let is = |i: usize, words: &[&str]| {
+        let t = tokens.get(i);
+        t.is_some_and(|t| words.iter().any(|w| t.eq_ignore_ascii_case(w)))
+    };
+    // For each open parenthesis, whether a comma goes on to another table.
+    let mut tables = vec![false];
+    for (i, t) in tokens.iter().enumerate() {
+        let follows = |words: &[&str]| i > 0 && is(i - 1, words);
+        let listed = tables.last() == Some(&true) && follows(&[",", "("]);
+        let table = listed || follows(&["from", "join", "in", "."]);
+        match *t {
+            "(" => tables.push(listed || follows(&["from", "join"])),
+            ")" if tables.len() > 1 => {
+                tables.pop();
+            }
+            _ => {}
+        }
+        if is(i, &["from", "join"]) {
+            tables.pop();
+            tables.push(true);
+        } else if is(i, &["select", "where", "group", "order", "having", "limit"]) {
+            tables.pop();
+            tables.push(false);
+        }
+        let name = match t.chars().next() {
+            Some('\'') if !table && !is(i + 1, &["("]) => continue,
+            Some(q @ ('\'' | '"' | '`')) => t.trim_matches(q),
+            Some('[') => t.trim_matches(['[', ']']),
+            _ => *t,
+        };
+        let mut names = FILE_NAMES.into_iter();
+        if let Some(name) = names.find(|n| name.eq_ignore_ascii_case(n)) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// The names, texts and signs of a query, without its comments.
+fn tokens(query: &str) -> Vec<&str> {
+    let is_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$') || !c.is_ascii();
+    let mut out = Vec::new();
     let mut rest = query;
-    let mut before = ' ';
     while let Some(c) = rest.chars().next() {
-        let is_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$') || !c.is_ascii();
         // Up to where a token goes that ends with `end`.
         let through = |from: usize, end: &str| {
             let found = rest[from..].find(end);
             found.map_or(rest.len(), |i| from + i + end.len())
         };
-        let (len, word) = match c {
-            _ if rest.starts_with("--") => (through(2, "\n"), None),
-            _ if rest.starts_with("/*") => (through(2, "*/"), None),
-            '\'' | '"' | '`' | '[' => {
-                let close = if c == '[' { "]" } else { &rest[..1] };
-                let len = through(1, close);
-                let value = c == '\'' && "=<>|".contains(before);
-                let inner = rest[1..len].trim_end_matches(close);
-                (len, (!value).then_some(inner))
-            }
-            _ if is_name(c) => {
-                let len = rest.find(|c| !is_name(c)).unwrap_or(rest.len());
-                (len, Some(&rest[..len]))
-            }
-            _ => (c.len_utf8(), None),
+        let comment = rest.starts_with("--") || rest.starts_with("/*");
+        let len = match c {
+            '-' if comment => through(2, "\n"),
+            '/' if comment => through(2, "*/"),
+            '[' => through(1, "]"),
+            '\'' | '"' | '`' => through(1, &rest[..1]),
+            _ if is_name(c) => rest.find(|c| !is_name(c)).unwrap_or(rest.len()),
+            _ => c.len_utf8(),
         };
-        let mut names = FILE_NAMES.into_iter();
-        if let Some(name) = names.find(|n| word.is_some_and(|w| w.eq_ignore_ascii_case(n))) {
-            return Some(name);
-        }
-        if !c.is_whitespace() && !rest.starts_with("--") && !rest.starts_with("/*") {
-            before = c;
+        if !comment && !c.is_whitespace() {
+            out.push(&rest[..len]);
         }
         rest = &rest[len..];
     }
-    None
+    out
 }
 
 /// Whether no statement is left when the comments are taken away.
