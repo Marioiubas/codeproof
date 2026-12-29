@@ -228,10 +228,22 @@ fn is_lookup(sp: &Span) -> bool {
         .any(|k| is(sp, "openinference.span.kind", k))
 }
 
+/// Whether an attribute says what kind of span it is on, whoever writes it:
+/// `openinference.span.kind`, `langsmith.span.kind`, `mlflow.spanType`.
+fn is_kind_key(k: &str) -> bool {
+    let w = words(k);
+    let end = w
+        .len()
+        .checked_sub(2)
+        .map(|n| (w[n].as_str(), w[n + 1].as_str()));
+    matches!(end, Some(("span", "kind" | "type")))
+}
+
 fn is_tool(sp: &Span) -> bool {
+    // MLflow writes its values as JSON.
+    let tool = |v: &Value| text_of(&parsed(v)).eq_ignore_ascii_case("tool");
     is(sp, "gen_ai.operation.name", "execute_tool")
-        || is(sp, "openinference.span.kind", "TOOL")
-        || is(sp, "traceloop.span.kind", "tool")
+        || (sp.attrs.iter()).any(|(k, v)| is_kind_key(k) && tool(v))
         || is(sp, "langfuse.observation.type", "tool")
         || is(sp, "mcp.method.name", "tools/call")
 }
@@ -307,13 +319,17 @@ const ARGUMENT_KEYS: &[(&str, bool)] = &[
     ("traceloop.entity.input", true),
     ("gen_ai.prompt", true),
     ("langfuse.observation.input", true),
+    ("mlflow.spanInputs", true),
 ];
 
 /// What a tool returned.
 fn is_result_key(k: &str) -> bool {
-    words(k)
-        .iter()
-        .any(|w| matches!(w.as_str(), "output" | "result" | "response" | "completion"))
+    words(k).iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "output" | "outputs" | "result" | "response" | "completion"
+        )
+    })
 }
 
 fn redacted(s: &str) -> bool {
@@ -429,6 +445,39 @@ fn unwrap(v: &Value, tool: &str, wrapped: bool) -> (Value, Option<String>) {
         }
     }
     (value, None)
+}
+
+/// The calls in field `k` of a trace that is not from OpenTelemetry, and why
+/// some of it could not be read.
+pub(super) fn calls_in(k: &str, v: &Value) -> (Vec<Call>, Option<String>) {
+    let v = decoded(v);
+    if v.as_str().is_some_and(holds_calls) {
+        return (vec![], Some("they are in a text that is not JSON".into()));
+    }
+    let mut r = Read::default();
+    if is_container(&v) {
+        // By its name `tools` is what the agent was offered.
+        r.walk(
+            &Value::Object(Map::from_iter([(k.to_string(), v)])),
+            "",
+            false,
+        );
+    }
+    (r.calls, r.unreadable)
+}
+
+/// Whether `v`, in a call of `tool`, is no other arguments than `args`: the
+/// same, none, or what they may be.
+pub(super) fn same_arguments(v: &Value, tool: &str, args: &Value) -> bool {
+    let (other, _) = unwrap(v, tool, false);
+    let none = match &other {
+        Value::Object(o) => o.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::String(_) => false,
+        // A count or a flag.
+        _ => true,
+    };
+    none || is_definition(&other) || alike(&other, &unwrap(args, tool, false).0)
 }
 
 /// The arguments a tool span was called with. `silent_adk`: the trace comes
@@ -758,6 +807,7 @@ fn is_label_key(k: &str) -> bool {
         "operation.name",
     ]
     .contains(&k)
+        || is_kind_key(k)
         || k.starts_with("codeproof.")
         || k.starts_with("logfire.")
         || k.ends_with("mime_type")
@@ -1278,7 +1328,7 @@ impl Read {
         }
         // One message may hold a call in more than one form. Lists of
         // messages have no author.
-        if by == Author::Unsaid {
+        if by == Author::Unsaid || apart(&self.calls[from..]) {
             return;
         }
         let mut own = self.calls.split_off(from);
@@ -1299,6 +1349,18 @@ impl Read {
             self.calls.push(c);
         }
     }
+}
+
+/// Whether no two of them can be records of one call, which spares comparing
+/// each with each: none has an id, or each has its own.
+fn apart(calls: &[Call]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut new = |id| seen.insert(id);
+    let own = |c: &Call| !c.id.is_empty();
+    !calls.iter().any(own)
+        || (calls.iter()).all(|c| {
+            own(c) && new(c.id.as_str()) && (c.item.is_empty() || c.item == c.id || new(&c.item))
+        })
 }
 
 impl Call {
@@ -1403,11 +1465,15 @@ fn call_in(
         }
     }
     let f = function.unwrap_or(m);
-    let name = text(f, &["name", "toolName", "tool_name"]);
+    // LangChain's `AgentAction`.
+    let action = m.contains_key("tool_input") || m.contains_key("args");
+    let action = action && m.get("tool").is_some_and(Value::is_string);
+    let names = ["name", "toolName", "tool_name", "tool"];
+    let name = text(f, &names[..if action { 4 } else { 3 }]);
     let is_call_kind = ["tool_call", "tool-call", "tool_use", "function_call"]
         .iter()
         .any(|w| kind.contains(w));
-    const ARGUMENTS: &[&str] = &["arguments", "args", "input", "parameters"];
+    const ARGUMENTS: &[&str] = &["arguments", "args", "input", "tool_input", "parameters"];
     let has = |m: &Map<String, Value>, keys: &[&str]| keys.iter().any(|k| m.contains_key(*k));
     // `web_search_call`, `computer_call`: the tools a provider runs. What a
     // step of the program returns may be a `phone_call`.
@@ -1434,13 +1500,14 @@ fn call_in(
         || is_call_kind
         || provider.is_some()
         || kind == "mcp_approval_request"
+        || action
         || bare;
     if !asks {
         return None;
     }
     // The definition of a tool, not a call of it.
     let schema = f.get("parameters").map(parsed);
-    if !has(f, &["arguments", "args", "input"])
+    if !has(f, &["arguments", "args", "input", "tool_input"])
         && !asked
         && !is_call_kind
         && (schema.as_ref().is_some_and(is_definition) || f.contains_key("description"))
