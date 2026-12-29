@@ -625,8 +625,9 @@ fn calls_unrecorded(v: &Value) -> Option<String> {
 /// The first call in a field of `run` that is not read, and that `tool_calls`
 /// does not have: an empty list beside a transcript with calls read as a run
 /// without any (1.0.0-rc.12 audit). A transcript that repeats the listed
-/// calls is fine, as often as it does under the same ids. In which order they
-/// are there is not compared.
+/// calls is fine, as often as it does under the same ids. An event and a span
+/// have ids of their own, so only those of calls are counted, and those from
+/// one kind of field. In which order the calls are there is not compared.
 fn calls_elsewhere(run: &Trace) -> Option<String> {
     let mut listed: HashMap<String, usize> = HashMap::new();
     for c in &run.tool_calls {
@@ -655,21 +656,26 @@ fn calls_elsewhere(run: &Trace) -> Option<String> {
         let empty = |v: &Value| v.is_null() || v.as_object().is_some_and(|o| o.is_empty());
         let whole = calls.iter().filter(|c| !empty(&c.args) && !c.id.is_empty());
         let whole: HashSet<_> = whole.map(|c| (&c.id, &c.name)).collect();
-        let mut ids: HashMap<String, HashSet<&str>> = HashMap::new();
+        let mut ids: HashMap<_, HashSet<&str>> = HashMap::new();
         for c in &calls {
             if empty(&c.args) && whole.contains(&(&c.id, &c.name)) {
                 continue;
             }
             let key = key(c);
             let known = listed.get(&key).copied().unwrap_or_default();
-            let ids = ids.entry(key).or_default();
-            if !c.id.is_empty() {
-                ids.insert(&c.id);
-            }
-            if known < ids.len().max(1) {
+            if known == 0 {
                 return Some(format!(
-                    "`{at}`, which is not read, has a call of {:?} that `tool_calls` does not: list every call of the run there, each time it was made, and what came before it in `input`",
+                    "`{at}`, which is not read, has a call of {:?} that `tool_calls` does not: list every call of the run there, and what came before it in `input`",
                     c.name
+                ));
+            }
+            let ids = ids.entry((key, c.id_of)).or_default();
+            ids.insert(&c.id);
+            if !c.id_of.is_empty() && known < ids.len() {
+                return Some(format!(
+                    "`{at}`, which is not read, has the same call of {:?} under {} ids, and `tool_calls` has it {known} time(s): list it as often as it was made, or give the records of one call one id",
+                    c.name,
+                    ids.len()
                 ));
             }
         }
