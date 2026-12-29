@@ -134,11 +134,19 @@ fn a_drop_as_large_as_the_margin_passes_no_more_often_than_stated() {
         ((60, 300, 0.98), (0.05, 0.95)),
         ((150, 60, 0.9), (0.05, 0.99)),
         ((100, 100, 0.5), (0.05, 0.95)),
+        // Plain shares, few against many: .051, .068 and .038 before.
+        ((60, 1000, 0.99), (0.02, 0.95)),
+        ((20, 5000, 0.99), (0.02, 0.95)),
+        ((60, 1000, 0.99), (0.02, 0.99)),
     ] {
         let promised = (1.0 - of.1) / 2.0;
         for wrong in [PASS, FAIL] {
             let looks = if sizes.2 == 1.0 { 52 } else { 10 };
-            let method = if sizes.0 == 200 { EXACT } else { TRIALS };
+            let method = match sizes.0 {
+                200 => EXACT,
+                20 | 60 if sizes.1 >= 1000 => "wilson",
+                _ => TRIALS,
+            };
             let (once, ever) = wrong_verdicts(wrong, sizes, of, looks, method);
             let case = format!("{wrong:?} {sizes:?} {of:?}: {once:.4} {ever:.4}");
             // As exact as Newcombe's interval is at 50 %.
@@ -171,6 +179,7 @@ fn the_interval_of_a_difference_is_no_narrower_than_what_it_is_made_of() {
         (EXACT, TRIALS),
         // A tool of its own, whose 1000 answers are of 50 conversations.
         ("cluster-robust", "cluster-robust"),
+        ("wilson", "wilson"),
     ] {
         for (b, c) in [(1000, 1000), (1000, 950), (985, 990), (500, 480), (20, 0)] {
             for (at, look) in [(0.95, None), (0.99, None), (0.95, Some(7))] {
@@ -202,17 +211,41 @@ fn the_interval_of_a_difference_is_no_narrower_than_what_it_is_made_of() {
             }
         }
     }
-    // Two plain shares are compared as before.
-    let (base, now) = (
-        share(985, 1000, 1000, level, "wilson"),
-        share(93, 95, 95, level, "wilson"),
-    );
-    for (confidence, look) in [(0.95, None), (0.99, None), (0.95, Some(3))] {
-        let e = drift((&base, 0), &now, (0.02, confidence, look));
-        let e = e.estimate.unwrap();
-        let want = monitor::newcombe_difference(93, 95, 985, 1000, e.confidence);
-        assert_eq!((e.value, e.lower, e.upper), want);
-        assert_eq!(e.method, "newcombe");
+}
+
+// A report of another tool can state a narrower interval than so many right or
+// wrong answers allow. It was compared as a wider one, and nothing said so.
+// @req(CP-80)
+#[test]
+fn an_interval_that_is_overruled_is_named() {
+    // `items`: as how many the 400 answers count in the stated interval.
+    for (items, method, named) in [
+        (4000, "bootstrap", true),
+        (4000, "wilson", true),
+        (400, "bootstrap", false),
+        (400, "wilson", false),
+        (50, "cluster-robust", false),
+    ] {
+        let fine = share(400, 400, 400, 0.95, "wilson");
+        let other = share(380, 400, items, 0.95, method);
+        for (base, now, side) in [(&fine, &other, "current"), (&other, &fine, "baseline")] {
+            let got = drift((base, 0), now, (0.2, 0.95, None));
+            let of: Vec<_> = got
+                .reasons
+                .iter()
+                .filter(|r| r.contains("narrower"))
+                .collect();
+            let case = format!("{items} {method} {side}: {:?}", got.reasons);
+            assert_eq!(of.len(), usize::from(named), "{case}");
+            for why in of {
+                assert!(
+                    why.starts_with(&format!("the {side} report states [")),
+                    "{case}"
+                );
+                assert!(why.contains("than 400 answers"), "{case}");
+            }
+            assert_eq!(got.verdict, PASS, "{case}");
+        }
     }
 }
 
@@ -357,6 +390,7 @@ fn a_failed_request_makes_no_latency_better() {
         let n: usize = lines.iter().map(|(n, _)| n).sum();
         for c in [&latency, &cost] {
             assert_eq!(c.verdict, INFO, "{case}");
+            assert_eq!(got(c, "answered"), 100.0, "{case}");
             assert_eq!(got(c, "n"), n as f64, "{case}");
             assert_eq!(got(c, "missing"), 0.0, "{case}");
             assert_eq!(got(c, "errors"), errors, "{case}");
@@ -386,6 +420,71 @@ fn a_failed_request_makes_no_latency_better() {
         assert_eq!(c.verdict, OPEN, "{c:?}");
         assert!(c.reasons[0].contains("none of the 40"), "{c:?}");
         assert_eq!(ruled(&c, metric, 1e9), RuleOutcome::Unresolved);
+    }
+}
+
+// Of 58 answers at 100 ms, one at 1000 and one at 10000, and 10 errors at 4600,
+// p99 was 4690 ms: below that of all 70, which is 6274, so that a rule with
+// `max = 5000` accepted what it had refused.
+// @req(CP-80)
+#[test]
+fn no_figure_is_below_that_of_the_answers_or_of_all_requests() {
+    let ok = |ms: f64| {
+        (
+            1,
+            json!({"output": "1", "latency_ms": ms, "cost_usd": ms / 1e5}),
+        )
+    };
+    let not = |ms: f64| {
+        (
+            1,
+            json!({"error": "x", "latency_ms": ms, "cost_usd": ms / 1e5}),
+        )
+    };
+    let mut seed = 7u64;
+    let mut random = |below: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % below
+    };
+    let mut sets = vec![(
+        [vec![100.0; 58], vec![1000.0, 10000.0]].concat(),
+        vec![4600.0; 10],
+    )];
+    for _ in 0..150 {
+        let mut some = |least: u64| -> Vec<f64> {
+            let n = least + random(12);
+            // Many are equal, and some far out.
+            let one = |_| (1 + random(9)) as f64 * [1.0, 10.0, 1000.0][random(3) as usize];
+            (0..n).map(one).collect()
+        };
+        sets.push((some(1), some(0)));
+    }
+    for (i, (answers, others)) in sets.iter().enumerate() {
+        let lines = answers.iter().map(|x| ok(*x));
+        let lines: Vec<_> = lines.chain(others.iter().map(|x| not(*x))).collect();
+        let (latency, cost) = figures(&lines);
+        let all = [&answers[..], others].concat();
+        for (key, q) in [("p50_ms", 0.5), ("p95_ms", 0.95), ("p99_ms", 0.99)] {
+            let got = latency.measurements[key];
+            for of in [answers, &all] {
+                let least = stats::quantile(of, q);
+                assert!(got >= least, "{key} {got} {least}: {answers:?} {others:?}");
+            }
+            if others.is_empty() {
+                assert_eq!(got, stats::quantile(answers, q));
+            }
+        }
+        let got = cost.measurements["usd_per_request"] * 1e5;
+        for of in [answers, &all] {
+            assert!(
+                got >= stats::mean(of) - 1e-6,
+                "{got}: {answers:?} {others:?}"
+            );
+        }
+        if i == 0 {
+            let p99 = ruled(&latency, "p99_ms", 5000.0);
+            assert_eq!(p99, RuleOutcome::Violated, "{latency:?}");
+        }
     }
 }
 
@@ -461,7 +560,15 @@ fn a_set_of_copies_is_named() {
             "row numbers",
             of(
                 60,
-                &|i| json!({"input": ask(i % 5), "expected": "y", "row": i, "metadata": {"hash": format!("ab{i}")}}),
+                &|i| json!({"input": ask(i % 5), "expected": "y", "row": i, "Timestamp": format!("2026-01-01 10:00:{i}"), "metadata": {"hash": format!("ab{i}")}}),
+            ),
+            5,
+        ),
+        (
+            "counted twice",
+            of(
+                60,
+                &|i| json!({"input": format!("{} (#{})", ask(i % 5), i % 30), "expected": 1}),
             ),
             5,
         ),
@@ -492,6 +599,119 @@ fn a_set_of_copies_is_named() {
             of(
                 60,
                 &|i| json!({"input": format!("question {}", i % 57), "expected": "y"}),
+            ),
+            0,
+        ),
+        // One field of its own is enough, and so is the end of a question.
+        (
+            "image",
+            of(
+                60,
+                &|i| json!({"question": "is it a cat?", "image": format!("scan_{i}.png"), "expected": "y"}),
+            ),
+            0,
+        ),
+        (
+            "image id",
+            of(
+                60,
+                &|i| json!({"question": "is it a cat?", "image_id": i, "expected": "y"}),
+            ),
+            0,
+        ),
+        (
+            "columns",
+            of(
+                60,
+                &|i| json!({"prompt": "is it fraud?", "amount": i * 7, "age": i % 50, "expected": "y"}),
+            ),
+            0,
+        ),
+        (
+            "options",
+            of(
+                60,
+                &|i| json!({"question": "which is prime?", "options": [(2 * i).to_string(), (2 * i + 1).to_string()], "expected": "B"}),
+            ),
+            0,
+        ),
+        (
+            "fields of an option",
+            of(
+                60,
+                &|i| json!({"question": "which?", "options": {"a": (i % 2 == 0).then_some(i / 2), "b": (i % 2 == 1).then_some(i / 2)}, "expected": "B"}),
+            ),
+            0,
+        ),
+        (
+            "file",
+            of(
+                60,
+                &|i| json!({"input": "does it compile?", "file": format!("case{i}.rs"), "expected": "y"}),
+            ),
+            0,
+        ),
+        (
+            "molecule",
+            of(
+                60,
+                &|i| json!({"question": "is it toxic?", "smiles": format!("C1CC{i}N"), "expected": "n"}),
+            ),
+            0,
+        ),
+        (
+            "account",
+            of(
+                60,
+                &|i| json!({"question": "is it valid?", "value": format!("DE{i:020}"), "expected": "y"}),
+            ),
+            0,
+        ),
+        (
+            "no white space",
+            of(
+                60,
+                &|i| json!({"question": "情感是什么?", "text": format!("电影{i}很好看"), "expected": "正"}),
+            ),
+            0,
+        ),
+        (
+            "day",
+            of(
+                60,
+                &|i| json!({"question": "is it a holiday?", "date": format!("2026-01-{i}"), "expected": "n"}),
+            ),
+            0,
+        ),
+        (
+            "a row in the question",
+            of(
+                60,
+                &|i| json!({"input": {"text": "is it even?", "index": i}, "expected": "y"}),
+            ),
+            0,
+        ),
+        (
+            "number in brackets",
+            of(
+                60,
+                &|i| json!({"input": format!("is it even? ({i})"), "expected": "y"}),
+            ),
+            0,
+        ),
+        (
+            "number of an issue",
+            of(
+                60,
+                &|i| json!({"input": format!("is it fixed? #{i}"), "expected": "y"}),
+            ),
+            0,
+        ),
+        (
+            "numbers that do not run on",
+            of(
+                60,
+                &|i| json!({"input": format!("is it fixed? (#{})", i * i), "expected": "y"}),
             ),
             0,
         ),
@@ -592,11 +812,19 @@ fn null_is_an_answer_where_it_is_expected_and_a_trial_without_answers_is_named()
         ("another answer", 0, json!({"output": "1"}), 0),
         ("no output", 0, json!({}), 1),
         ("null for something else", 1, json!({"output": null}), 1),
+        (
+            "nothing before the cut",
+            1,
+            json!({"output": "", "finish_reason": "length"}),
+            1,
+        ),
     ] {
+        // For `eval compare` a cut answer is none that is missing.
+        let open = missing > 0 && line["finish_reason"].is_null();
         let bad = said("bad.jsonl", at, line);
         for (cand, base) in [(&bad, &good), (&good, &bad)] {
             let r = model::compare_models(&info(), &set, cand, base, "prod", &options);
-            let (c, want) = (&r.checks[0], if missing == 0 { PASS } else { OPEN });
+            let (c, want) = (&r.checks[0], if open { OPEN } else { PASS });
             assert_eq!(c.verdict, want, "{case}: {:?}", c.reasons);
         }
         let trials = [good.clone(), bad];
@@ -648,6 +876,9 @@ fn a_previous_checkpoint_must_be_of_this_witness() {
     save("cp.json", &translog::checkpoint(&log, &key("log")).unwrap());
     let old = Path::new("wit").join(format!("{KEY}.pub.pem"));
     let old = old.to_str().unwrap();
+    // Of two keys in one file, only the first was looked at.
+    let pem = |k: &str| std::fs::read_to_string(d.path(k).join(format!("{KEY}.pub.pem"))).unwrap();
+    std::fs::write(d.path("both.pem"), pem("log") + &pem("wit")).unwrap();
     for (signer, previous, former, code) in [
         ("wit", Some("mine.json"), None, 0),
         ("wit", None, None, 0),
@@ -657,6 +888,7 @@ fn a_previous_checkpoint_must_be_of_this_witness() {
         ("new", Some("mine.json"), Some(old), 0),
         ("new", Some("forged.json"), Some(old), 2),
         ("new", None, Some(old), 2),
+        ("new", Some("mine.json"), Some("both.pem"), 2),
     ] {
         let with = key(signer);
         let mut args = vec!["audit", "cosign", "a.jsonl", "--checkpoint", "cp.json"];
@@ -666,6 +898,8 @@ fn a_previous_checkpoint_must_be_of_this_witness() {
         let (got, out) = d.run(&args);
         assert_eq!(got, code, "{args:?}: {out}");
         let refused = out.contains("no valid signature of this witness");
-        assert_eq!(refused, code == 2 && previous.is_some(), "{out}");
+        let both = former == Some("both.pem");
+        assert_eq!(refused, code == 2 && previous.is_some() && !both, "{out}");
+        assert_eq!(out.contains("one public key"), both, "{out}");
     }
 }

@@ -5,22 +5,22 @@
 //! The monitor does not gate a deploy. A confirmed regression opens an
 //! incident (a JSON record for the caller's incident system).
 //!
-//! - A proportion estimate (Wilson) is compared with Newcombe's interval for
-//!   the difference of two independent proportions. The checks drift when
+//! - Two rate estimates (values and intervals inside [0, 1]) are compared with
+//!   an interval for the difference of two independent proportions, made as
+//!   Newcombe's from bounds that are nowhere nearer to the value than Wilson's
+//!   and than what the report's own interval implies ([`reach`]). An interval
+//!   that is wider than that of so many items (a clustered one) counts as one
+//!   of fewer items; one that is narrower is overruled, and the reason says
+//!   so. Newcombe's own is too narrow near 100% where one side has few items
+//!   and the other many, and so was a normal interval stretched to the level:
+//!   a drop as large as the margin passed up to 6 times as often as stated,
+//!   and 17 times over a series (1.0.0-rc.12 audit). Rates are read as
+//!   higher-is-better. The checks drift when
 //!   the whole interval is below `-max_drop`, hold when its lower bound is
 //!   at least `-max_drop`, and are inconclusive otherwise. The samples are
 //!   treated as independent, which holds for fresh production samples but
 //!   not when both reports scored the same items: use `eval compare` for
 //!   paired data.
-//! - Any other pair of rate estimates (values and intervals inside
-//!   [0, 1], e.g. a clustered bootstrap over repeated trials) is compared
-//!   in the same way, with bounds that are nowhere nearer to the value than
-//!   Newcombe's and than what the report's own interval implies ([`reach`]).
-//!   An interval that is wider than that of so many items (a clustered one)
-//!   counts as one of fewer items. To stretch a normal interval to the level
-//!   alone passed a drop as large as the margin up to 6 times as often as
-//!   stated, and 17 times over a series, near 100% (1.0.0-rc.12 audit). Rates are read as
-//!   higher-is-better.
 //! - An estimate with a defect (zero-width interval, n = 0, …) on either
 //!   side makes the drift check INCONCLUSIVE.
 //! - Failed requests count as wrong answers in both reports. In the baseline
@@ -49,6 +49,9 @@ use crate::accept::stats::{
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
+
+/// How [`difference_of_intervals`] is called in a report.
+const METHOD: &str = "newcombe-of-intervals";
 
 #[derive(Debug, Clone, Copy)]
 pub struct MonitorOptions {
@@ -83,14 +86,19 @@ fn is_rate(e: &Estimate) -> bool {
 /// longer side were on both: near 0 and 1 the shorter one says nothing of a
 /// value that is a little further in.
 fn reach(e: &Estimate, confidence: f64) -> (f64, f64) {
-    let half = (e.upper - e.lower) / 2.0;
+    // A Wilson interval is that of the value and `n`, whatever is written.
+    let (lower, upper) = match e.method.as_str() {
+        "wilson" => wilson_interval_of(e.value, e.n, e.confidence),
+        _ => (e.lower, e.upper),
+    };
+    let half = (upper - lower) / 2.0;
     let n = required_sample_size(e.value, half, e.confidence).min(e.n);
     let (lo, hi) = wilson_interval_of(e.value, n, confidence);
     let stretch = z_for_confidence(confidence) / z_for_confidence(e.confidence);
     let own = |side: f64| side.max(half) * stretch;
     (
-        (e.value - lo).max(own(e.value - e.lower)),
-        (hi - e.value).max(own(e.upper - e.value)),
+        (e.value - lo).max(own(e.value - lower)),
+        (hi - e.value).max(own(upper - e.value)),
     )
 }
 
@@ -100,6 +108,20 @@ fn difference_of_intervals(be: &Estimate, ce: &Estimate, confidence: f64) -> (f6
     let ((b_down, b_up), (c_down, c_up)) = (reach(be, confidence), reach(ce, confidence));
     let d = ce.value - be.value;
     (d, d - c_down.hypot(b_up), d + c_up.hypot(b_down))
+}
+
+/// What to say of the interval of `e` if it is narrower than so many answers,
+/// each right or wrong, allow: [`reach`] then goes by their number. The scores
+/// of another tool can be finer than that, but nothing in a report shows it.
+fn overruled(e: &Estimate) -> Option<String> {
+    let (lo, hi) = wilson_interval_of(e.value, e.n, e.confidence);
+    // Not where its bounds were only written with fewer digits.
+    (e.upper - e.lower < (hi - lo) * 0.99).then(|| {
+        format!(
+            "states [{:.4}, {:.4}] ({}), which is narrower than {} answers that are right or wrong allow: it was compared as [{lo:.4}, {hi:.4}]",
+            e.lower, e.upper, e.method, e.n
+        )
+    })
 }
 
 /// Newcombe's hybrid score interval for `p1 - p2` (method 10).
@@ -127,11 +149,6 @@ pub fn newcombe_difference_of(
     let lo = d - ((p1 - l1).powi(2) + (u2 - p2).powi(2)).sqrt();
     let hi = d + ((u1 - p1).powi(2) + (p2 - l2).powi(2)).sqrt();
     (d, lo, hi)
-}
-
-/// The share as it was reported, and of how many.
-fn proportion(e: &Estimate) -> Option<(f64, usize)> {
-    (e.method == "wilson" && e.n > 0 && (0.0..=1.0).contains(&e.value)).then_some((e.value, e.n))
 }
 
 /// A count that the report of `c` states.
@@ -302,30 +319,20 @@ pub fn monitor(
         }
         let stat = match (&b.estimate, &c.estimate) {
             (Some(be), Some(ce)) if be.metric == ce.metric => {
-                let difference = |be: &Estimate| {
-                    if let (Some(was), Some(is)) = (proportion(be), proportion(ce)) {
-                        Some((newcombe_difference_of(is, was, confidence), "newcombe"))
-                    } else if is_rate(be) && is_rate(ce) {
-                        let d = difference_of_intervals(be, ce, confidence);
-                        Some((d, "newcombe-of-intervals"))
-                    } else {
-                        None
-                    }
-                };
-                difference(be).map(|((d, mut lo, hi), method)| {
+                (is_rate(be) && is_rate(ce)).then(|| {
+                    let (d, mut lo, hi) = difference_of_intervals(be, ce, confidence);
                     let errors = failed_in(baseline, b, be);
                     let some = errors.filter(|failed| failed.share > 0.0);
-                    if let Some(((_, worst, _), _)) =
-                        some.and_then(|failed| difference(&as_if_right(be, failed.share)))
-                    {
-                        lo = lo.min(worst);
+                    if let Some(failed) = some {
+                        let right = as_if_right(be, failed.share);
+                        lo = lo.min(difference_of_intervals(&right, ce, confidence).1);
                     }
-                    (be, ce, (d, lo, hi), method, errors)
+                    (be, ce, (d, lo, hi), errors)
                 })
             }
             _ => None,
         };
-        if let Some((be, ce, (d, lo, hi), method, errors)) = stat {
+        if let Some((be, ce, (d, lo, hi), errors)) = stat {
             let failed = errors.filter(|failed| failed.share > 0.0);
             if errors.is_none() {
                 errors_unknown.push(&b.id);
@@ -359,8 +366,8 @@ pub fn monitor(
                 n: ce.n,
                 trials: ce.trials.max(1),
                 method: match failed {
-                    Some(_) => format!("{method}{ERRORS_EITHER_WAY}"),
-                    None => method.into(),
+                    Some(_) => format!("{METHOD}{ERRORS_EITHER_WAY}"),
+                    None => METHOD.into(),
                 },
                 // `n` is the current sample's, so is the dataset.
                 dataset_digest: ce.dataset_digest.clone(),
@@ -394,6 +401,11 @@ pub fn monitor(
                     opts.max_drop
                 ))
             };
+            for (side, e) in [("baseline", be), ("current", ce)] {
+                if let Some(why) = overruled(e) {
+                    k = k.reason(format!("the {side} report {why}"));
+                }
+            }
             let doubtful = ["cut_off", "empty"].map(|key| stated(b, key).filter(|n| *n > 0.0));
             if let Some(cut) = doubtful[0] {
                 k = k.measure("baseline_cut_off", cut).reason(format!(
@@ -487,7 +499,7 @@ pub fn monitor(
     }
     let mut report = AcceptanceReport::new(current.subject.clone(), checks);
     report.limitations = vec![
-        "Proportions are compared as independent samples (Newcombe; an interval that is wider than its number of items makes it counts as one of fewer); for the same items use `eval compare`".into(),
+        "Proportions are compared as independent samples (Newcombe, with the wider of the interval that a report states and the one that its number of items allows); for the same items use `eval compare`".into(),
         "Rates are read as higher-is-better; a metric where lower is better is not monitored correctly".into(),
         "Only checks present in the baseline are monitored".into(),
     ];

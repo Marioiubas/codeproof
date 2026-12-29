@@ -328,9 +328,9 @@ verification report ──evidence──▶ acceptance report (subject + checks)
 - `manifests`: static checks of Kubernetes objects and Terraform plans.
 - `remediation`: re-evaluation of a fix from two signed gate decisions
   (same policy, newer, accepting, independent of the proposer's keys).
-- `monitor`: drift between a baseline and a current report (Newcombe
-  intervals for proportions, and wider ones where a report's own interval
-  is); confirmed regressions become incidents.
+- `monitor`: drift between a baseline and a current report (Newcombe's
+  interval, made from the wider of a report's own one and Wilson's);
+  confirmed regressions become incidents.
 - `golden`: digest locks for reference datasets.
 - `infra`: infrastructure health probes.
 - `remote`: test execution on ComputeMesh workers via the `cmesh` CLI. The

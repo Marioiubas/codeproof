@@ -40,7 +40,7 @@ use crate::accept::evidence::{
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -118,52 +118,105 @@ fn item_text(v: &Value) -> String {
     parts.join("\n")
 }
 
-/// The text of an item, to see whether another one repeats it: everything but
-/// its id, however it is spaced, and without a counter in brackets or after a
-/// `#` at its end. Under a name that says nothing, a number or a word with a
-/// digit in it (a row, a hash, a date) is no text. `None` where the item has no
-/// question that could be compared.
-fn text_to_compare(item: &Value) -> Option<String> {
-    let counter = |w: &str| {
-        let digits = w.trim_matches(['#', '(', ')', '[', ']']);
-        digits.len() < w.len() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-    };
-    let mut asks = false;
-    let mut by_field: BTreeMap<&str, String> = BTreeMap::new();
-    for (field, value) in item.as_object()?.iter().filter(|(f, _)| *f != "id") {
-        let mut texts = Vec::new();
-        leaves(value, &mut texts);
-        let question = ["input", "prompt", "question"].contains(&field.as_str());
-        let answer = ["expected", "answer"].contains(&field.as_str());
-        if !question && !answer {
-            texts.retain(|t| t.contains(char::is_whitespace) || !t.contains(char::is_numeric));
-            asks |= texts.iter().any(|t| t.contains(char::is_whitespace));
-        }
-        asks |= question;
-        let text = by_field.entry(field).or_default();
-        for t in &texts {
-            let mut words: Vec<&str> = t.split_whitespace().collect();
-            if !answer && words.len() > 1 && words.last().is_some_and(|w| counter(w)) {
-                words.pop();
-            }
-            text.push_str(&words.join(" "));
-            text.push('\n');
-        }
-    }
-    asks.then(|| format!("{by_field:?}"))
+/// Fields that number an item or say when it was made, and are no part of it.
+/// Only names that leave no doubt: an `image_id`, a `date`, an `amount` or a
+/// `file` can be all that tells two items apart (1.0.0-rc.13 review).
+const BOOKKEEPING: [&str; 24] = [
+    "id",
+    "uid",
+    "uuid",
+    "guid",
+    "item_id",
+    "row_id",
+    "question_id",
+    "example_id",
+    "sample_id",
+    "row",
+    "index",
+    "idx",
+    "seed",
+    "hash",
+    "sha",
+    "sha1",
+    "sha256",
+    "sha512",
+    "md5",
+    "created",
+    "created_at",
+    "updated_at",
+    "timestamp",
+    "ts",
+];
+
+fn bookkeeping(field: &str) -> bool {
+    BOOKKEEPING.iter().any(|b| field.eq_ignore_ascii_case(b))
 }
 
-/// How many of `items` are left when each text counts once. One without a text
-/// to compare counts as it is.
-pub(super) fn distinct<'a>(items: impl Iterator<Item = &'a Value>) -> usize {
-    let mut seen = HashSet::new();
-    items
-        .map(text_to_compare)
-        .filter(|t| {
-            t.as_ref()
-                .is_none_or(|t| seen.insert(sha256_hex(t.as_bytes())))
-        })
-        .count()
+/// `v` however it is spaced. `row` is given within a question: a `(#n)` at the
+/// end then counts from there, so that one that only numbers the rows is the
+/// same in each. Elsewhere, bookkeeping fields are left out, at any depth.
+fn plain(v: &Value, asked: bool, row: Option<usize>) -> Value {
+    match v {
+        Value::String(s) => {
+            let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            let counter = || {
+                let (rest, n) = words.strip_suffix(')')?.rsplit_once(" (#")?;
+                let n: u32 = n.parse().ok()?;
+                Some(format!("{rest} (#row{:+})", i64::from(n) - row? as i64))
+            };
+            Value::String(counter().unwrap_or(words))
+        }
+        Value::Array(a) => a.iter().map(|x| plain(x, asked, row)).collect(),
+        Value::Object(m) => {
+            let kept = m.iter().filter(|(k, _)| asked || !bookkeeping(k));
+            let fields = kept.map(|(k, x)| (k.clone(), plain(x, asked, row)));
+            Value::Object(fields.collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// Counts the items of a set that are left when copies count once.
+#[derive(Default)]
+pub(super) struct Distinct {
+    seen: HashSet<String>,
+    rows: usize,
+    pub(super) count: usize,
+}
+
+impl Distinct {
+    /// Where in doubt, `item` is one of its own; so is one without a question
+    /// or another text of several words, of which nothing can be said.
+    pub(super) fn add(&mut self, item: &Value) {
+        let question = |k: &str| ["input", "prompt", "question"].contains(&k);
+        let given = |k: &str| question(k) || ["expected", "answer"].contains(&k);
+        let row = self.rows;
+        self.rows += 1;
+        let text = |row: Option<usize>| {
+            let mut asks = false;
+            let mut kept = serde_json::Map::new();
+            for (k, v) in item.as_object()? {
+                if given(k) || !bookkeeping(k) {
+                    let v = plain(v, given(k), row.filter(|_| question(k)));
+                    let mut texts = Vec::new();
+                    leaves(&v, &mut texts);
+                    asks |= question(k) || (!given(k) && texts.iter().any(|t| t.contains(' ')));
+                    kept.insert(k.clone(), v);
+                }
+            }
+            asks.then(|| sha256_hex(Value::Object(kept).to_string().as_bytes()))
+        };
+        // As it is, and with a counter of rows taken off.
+        let keys: BTreeSet<_> = [text(None), text(Some(row))]
+            .into_iter()
+            .flatten()
+            .collect();
+        let known = keys
+            .into_iter()
+            .filter(|k| !self.seen.insert(k.clone()))
+            .count();
+        self.count += usize::from(known == 0);
+    }
 }
 
 /// What the gate shows of a set of `n` items if more than a twentieth of them
@@ -172,7 +225,7 @@ pub(super) fn repeats(n: usize, distinct: usize) -> Option<String> {
     let again = n - distinct;
     (again * 20 > n).then(|| {
         format!(
-            "{}{again} of {n} item(s) repeat the text of another one, {distinct} are distinct: they inflate the sample size, and an interval over {n} items is narrower than so few support. Leave the copies out, unless they repeat on purpose",
+            "{}{again} of {n} item(s) repeat the text of another one in every field but those that only number or date an item (`id`, `row`, `seed`, `hash`, `timestamp` and the like), {distinct} are distinct: they inflate the sample size, and an interval over {n} items is narrower than so few support. Leave the copies out, unless they repeat on purpose",
             crate::limitations::MARK
         )
     })
@@ -689,7 +742,9 @@ pub fn check_dataset(
     }
     let dup_ids = ids.values().filter(|n| **n > 1).count();
     let dup_items: usize = texts.values().filter(|n| **n > 1).map(|n| n - 1).sum();
-    let distinct = distinct(items.iter());
+    let mut distinct = Distinct::default();
+    items.iter().for_each(|v| distinct.add(v));
+    let distinct = distinct.count;
     let missing_ids = items.iter().filter(|v| v.get("id").is_none()).count();
     let mut wf = Check::new(
         "dataset.integrity",

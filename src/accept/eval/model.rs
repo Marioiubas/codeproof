@@ -198,7 +198,7 @@ pub fn load_dataset(path: &Path) -> Result<Dataset> {
         std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
     let text = String::from_utf8(bytes.clone()).context("dataset is not UTF-8")?;
     let mut items = Vec::new();
-    let mut lines = Vec::new();
+    let mut distinct = dataset::Distinct::default();
     let mut seen = BTreeSet::new();
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
@@ -251,12 +251,12 @@ pub fn load_dataset(path: &Path) -> Result<Dataset> {
             expected: expected.clone(),
             attributes,
         });
-        lines.push(v);
+        distinct.add(&v);
     }
     Ok(Dataset {
         path: path.to_path_buf(),
         sha256: sha256_hex(&bytes),
-        distinct: dataset::distinct(lines.iter()),
+        distinct: distinct.count,
         items,
     })
 }
@@ -679,16 +679,18 @@ pub fn evaluate_model(
         recorded
     };
     // A request that failed at once is no fast answer, and one that ran into
-    // its timeout is a slow one. So one without an answer counts only where it
-    // is above the figure of the answers (1.0.0-rc.12 audit).
+    // its timeout is a slow one. So the figure is the highest of three: of the
+    // answers, of them and of the others that are above it, and of all, which
+    // it was before (1.0.0-rc.12 audit).
     let figure = |[answers, others]: &[Vec<f64>; 2], of: &dyn Fn(&[f64]) -> f64| {
+        let all = of(&[&answers[..], others].concat());
         if answers.is_empty() {
-            return of(others);
+            return all;
         }
-        let mut all = answers.clone();
         let least = of(answers);
-        all.extend(others.iter().filter(|x| **x > least));
-        of(&all)
+        let above = others.iter().copied().filter(|x| *x > least);
+        let slow: Vec<f64> = answers.iter().copied().chain(above).collect();
+        all.max(least).max(of(&slow))
     };
     // Of all items, or it says nothing of the evaluation: a request that ran
     // into its timeout is the one without a latency (1.0.0-rc.6 audit). The
@@ -705,6 +707,7 @@ pub fn evaluate_model(
             .measure("errors", errors as f64)
             .measure("n", have as f64)
             .measure("samples", have as f64)
+            .measure("answered", values[0].len() as f64)
             .measure("missing", (n - have) as f64)
             .verdict(CheckVerdict::Info);
         let without = |it: &&Item| preds.by_id.get(&it.id).and_then(of).is_none();
@@ -717,7 +720,8 @@ pub fn evaluate_model(
             ));
         } else if unanswered > 0 {
             c = c.reason(format!(
-                "{unanswered} of {have} request(s) with a {what} failed or gave no answer: each counts only where it is above the figure of the answered ones, so a fast or free failure lowers none"
+                "{unanswered} of {have} request(s) with a {what} failed or gave no answer: they can raise a figure, and none is below that of the {} answered ones",
+                values[0].len()
             ));
         }
         if failed > 0 {
@@ -1458,10 +1462,10 @@ pub fn evaluate_trials(
     let mut doubt = Doubtful::default();
     for (i, (p, outs)) in each.enumerate() {
         let of: Doubtful = doubtful(ds, p, outs).into_iter().sum();
-        let without = outs.iter().filter(|o| o.is_none()).count() + of.null;
+        let without = outs.iter().filter(|o| o.is_none()).count() + of.no_answer();
         if without > 0 {
             c = c.reason(format!(
-                "trial {} ({}): {without} of {n} item(s) had no prediction, an error or the output null; counted as failures",
+                "trial {} ({}): {without} of {n} item(s) had no prediction, an error, the output null or an empty answer that was cut off; counted as failures",
                 i + 1,
                 p.path.display()
             ));

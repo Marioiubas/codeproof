@@ -606,6 +606,16 @@ pub fn witnessed_before(
     let mut own = tempfile::NamedTempFile::new()?;
     own.write_all(&crate::signer::SignerRef::parse(key)?.public_key_pem()?)?;
     let mut keys = former.to_vec();
+    // Of a file with several, only the first would count.
+    for k in &keys {
+        let n = super::keys::public_key_ids(k)?.len();
+        if n != 1 {
+            bail!(
+                "{}: --former-key takes a file with one public key, and this one has {n}: give each in a file of its own",
+                k.display()
+            );
+        }
+    }
     keys.push(own.path().to_path_buf());
     if countersigned(&read(path)?, previous, &keys)?.0 == 0 {
         bail!(
