@@ -1751,6 +1751,8 @@ pub struct GoTestNames {
     /// The local name of testify's `suite` package in this file (`suite`,
     /// or its alias), if the file imports it.
     pub suite_pkg: Option<String>,
+    /// See [`go_assert_aliases`].
+    pub aliases: std::rc::Rc<Vec<(String, &'static str)>>,
     /// Struct fields and variables that hold a testify assertion:
     /// `tt.wantErr(t, err)`.
     pub checks: std::rc::Rc<std::collections::BTreeSet<String>>,
@@ -2008,6 +2010,38 @@ fn go_testify_alias(root: Node<'_>, source: &str, package: &str) -> Option<Strin
         stack.extend(n.named_children(&mut w));
     }
     None
+}
+
+/// The names that a Go file gives testify's and gotest.tools' `assert` and
+/// `require` where it imports them under others: `is "gotest.tools/v3/assert"`.
+fn go_assert_aliases(root: Node<'_>, source: &str) -> Vec<(String, &'static str)> {
+    let mut out = Vec::new();
+    let mut w = root.walk();
+    let imports = root.named_children(&mut w);
+    let mut stack: Vec<Node<'_>> = imports
+        .filter(|n| n.kind() == "import_declaration")
+        .collect();
+    while let Some(n) = stack.pop() {
+        if n.kind() != "import_spec" {
+            let mut w = n.walk();
+            stack.extend(n.named_children(&mut w));
+            continue;
+        }
+        let part = |field| (n.child_by_field_name(field)).map_or("", |x| node_text(x, source));
+        let (path, name) = (part("path").trim_matches(['"', '`']), part("name"));
+        let library =
+            path.starts_with("github.com/stretchr/testify/") || path.starts_with("gotest.tools/");
+        let package = ["assert", "require"].into_iter();
+        let mut package = package.filter(|p| path.rsplit('/').next() == Some(p));
+        if let Some(package) = package.next()
+            && library
+            && !matches!(name, "" | "_" | ".")
+            && name != package
+        {
+            out.push((format!("{name}."), package));
+        }
+    }
+    out
 }
 
 /// What a Go file calls the type of testify's assertion objects:
@@ -2567,6 +2601,7 @@ pub struct SuiteRun {
 pub struct GoFileNames {
     external: bool,
     suite_pkg: Option<String>,
+    aliases: std::rc::Rc<Vec<(String, &'static str)>>,
     suite_methods: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<String>>>,
     checks: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<String>>>,
     carriers: std::cell::OnceCell<std::collections::BTreeSet<String>>,
@@ -2658,6 +2693,7 @@ impl GoFileNames {
         Self {
             external: go_is_external(root, source),
             suite_pkg: go_testify_suite_alias(root, source),
+            aliases: go_assert_aliases(root, source).into(),
             suite_methods: std::cell::OnceCell::new(),
             checks: std::cell::OnceCell::new(),
             carriers: std::cell::OnceCell::new(),
@@ -2743,9 +2779,9 @@ impl GoFileNames {
                     .suite_methods
                     .get_or_init(|| std::rc::Rc::new(h.go_suite_methods()))
                     .clone();
-                GoTestNames::of_suite(func, source, self.suite_pkg.clone(), r, defined)
+                GoTestNames::of_suite(func, source, self, r, defined)
             }
-            None => GoTestNames::of(func, source, self.suite_pkg.clone()),
+            None => GoTestNames::of(func, source, self),
         };
         names.checks = self
             .checks
@@ -2893,9 +2929,20 @@ const GO_TEST_METHODS: &[&str] = &[
 
 const GO_FAILURES: &[&str] = &["Error", "Errorf", "Fatal", "Fatalf", "Fail", "FailNow"];
 
+/// `assert.Equal(t, 3, n)` of `is.Equal(t, 3, n)`, by [`go_assert_aliases`].
+fn in_package(compact: String, aliases: &[(String, &'static str)]) -> String {
+    let of = aliases
+        .iter()
+        .find_map(|(alias, package)| Some((compact.strip_prefix(alias.as_str())?, package)));
+    match of {
+        Some((rest, package)) => format!("{package}.{rest}"),
+        None => compact,
+    }
+}
+
 impl GoTestNames {
     /// Reads the names from a test function (its parameters and body).
-    pub fn of(func: Node<'_>, source: &str, suite_pkg: Option<String>) -> Self {
+    pub fn of(func: Node<'_>, source: &str, file: &GoFileNames) -> Self {
         let mut asserters = Vec::new();
         let handles = std::cell::OnceCell::new();
         let mut stack = vec![func];
@@ -2914,6 +2961,7 @@ impl GoTestNames {
                     .chars()
                     .filter(|c| !c.is_whitespace())
                     .collect();
+                let value = in_package(value, &file.aliases);
                 // testify, matryer/is and quicktest.
                 if [
                     "assert.New(",
@@ -2952,7 +3000,8 @@ impl GoTestNames {
             expecting: Default::default(),
             suites: Vec::new(),
             defined: Default::default(),
-            suite_pkg,
+            suite_pkg: file.suite_pkg.clone(),
+            aliases: file.aliases.clone(),
             checks: Default::default(),
             fakes: Vec::new(),
             mocks: Vec::new(),
@@ -3129,11 +3178,11 @@ impl GoTestNames {
     pub fn of_suite(
         func: Node<'_>,
         source: &str,
-        suite_pkg: Option<String>,
+        file: &GoFileNames,
         receiver: String,
         defined: std::rc::Rc<std::collections::BTreeSet<String>>,
     ) -> Self {
-        let mut names = Self::of(func, source, suite_pkg);
+        let mut names = Self::of(func, source, file);
         names.suites.push(receiver);
         names.defined = defined;
         names
@@ -3205,6 +3254,7 @@ impl GoTestNames {
     /// from `assert.New(t)`. The constructors themselves assert nothing.
     pub fn is_assert_call(&self, callee: &str) -> bool {
         let compact: String = callee.chars().filter(|c| !c.is_whitespace()).collect();
+        let compact = in_package(compact, &self.aliases);
         if self.suite_assert_method(&compact).is_some()
             || crate::dataflow::helpers::is_go_check_value(&compact, &self.checks)
         {
@@ -3254,6 +3304,7 @@ impl GoTestNames {
     /// removed, so `a.Equal(x, y)` and `assert.Equal(t, x, y)` read alike.
     pub fn canonical_assert_text(&self, call_text: &str) -> String {
         let compact: String = call_text.chars().filter(|c| !c.is_whitespace()).collect();
+        let compact = in_package(compact, &self.aliases);
         if let Some(rest) = chained_assert_method(&compact) {
             return format!("assert.{}", rest.replacen('(', "(_,", 1));
         }

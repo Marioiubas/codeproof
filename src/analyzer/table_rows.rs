@@ -260,9 +260,90 @@ pub(crate) fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// So many characters of a row, or of a loop, are looked at.
+const LONGEST_ROW: usize = 2000;
+
+/// The tags on rows of Go's that their own loop leaves out: `skip: true` in the
+/// row, and `if c.skip { continue }` in each loop over the table. No result
+/// says so of a loop that starts no subtests.
+fn left_out(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<Focus> {
+    let source = file.source.as_str();
+    let mut out = Vec::new();
+    if !source.contains("continue") {
+        return out;
+    }
+    let Ok(tree) = super::parse_guarded(file.language, source) else {
+        return out;
+    };
+    let own: Vec<TestCase> = of.iter().map(|&i| tests[i].clone()).collect();
+    let marks = Tags::new(file.language, tree.root_node(), source).statements_inside(&own);
+    let tagged: HashSet<usize> = marks.iter().map(|(_, row, _)| *row).collect();
+    // What is looked for begins it.
+    let text = |n: Node<'_>| -> String {
+        let all = super::node_text(n, source).chars().take(LONGEST_ROW);
+        all.filter(|c| !c.is_whitespace()).collect()
+    };
+    let mut rows: HashMap<usize, Node<'_>> = HashMap::new();
+    // Each loop: where it begins, what it goes over, and `c.skip`.
+    let mut loops: Vec<(usize, (usize, String), Option<String>)> = Vec::new();
+    preorder(tree.root_node(), |n, _| {
+        let row = n.start_position().row;
+        if matches!(n.kind(), "literal_element" | "keyed_element") && tagged.contains(&row) {
+            rows.entry(row).or_insert(n);
+        }
+        let is_loop = n.kind() == "for_statement";
+        let clause = n.named_child(0).filter(|_| is_loop);
+        if let Some(over) = clause.and_then(|c| c.child_by_field_name("right")) {
+            let given = clause.and_then(|c| c.child_by_field_name("left"));
+            let given = given.map(text).unwrap_or_default();
+            let given = given.rsplit(',').next().unwrap_or("");
+            let body = n.child_by_field_name("body").map(text).unwrap_or_default();
+            let field = body.strip_prefix(&format!("{{if{given}."));
+            let field = field.and_then(|f| f.split_once("{continue}"));
+            loops.push((row, (over.id(), text(over)), field.map(|f| f.0.to_string())));
+        }
+        Visit::Descend
+    });
+    for (t, row, ids) in marks {
+        let Some(at) = rows.get(&row) else { continue };
+        let table = super::subtests::table_around(*at, source);
+        let name = table.and_then(|t| super::subtests::table_name(t, source));
+        let is_over = |(id, text): &(usize, String)| {
+            Some(*id) == table.map(|t| t.id()) || Some(text.as_str()) == name
+        };
+        let first = loops.partition_point(|(at, ..)| *at < own[t].line);
+        let mut over = (loops[first..].iter())
+            .take_while(|(at, ..)| *at < own[t].end_line)
+            .filter(|(_, over, _)| is_over(over))
+            .peekable();
+        let code = text(*at);
+        let sets = |f: &str| {
+            let is = |by: char| code.contains(&format!("{by}{f}:true"));
+            is('{') || is(',')
+        };
+        if over.peek().is_none() || !over.all(|(_, _, f)| f.as_deref().is_some_and(sets)) {
+            continue;
+        }
+        let mut case = Read::unread(row).case;
+        (case.skipped, case.unread) = (true, false);
+        let case = Arc::new(case);
+        out.extend(ids.into_iter().map(|id| Focus {
+            test: of[t],
+            id,
+            of: Arc::new([]),
+            row: Row::Case(case.clone()),
+            written: Arc::default(),
+        }));
+    }
+    out
+}
+
 /// The tags on rows in `file`, for those of its tests that have a table.
 pub(super) fn read(file: &ScannedFile, tests: &[TestCase], of: &[usize]) -> Vec<Focus> {
     let tables = |&&i: &&usize| tests[i].kind == TestKind::Parameterised;
+    if file.language == Language::Go {
+        return left_out(file, tests, of);
+    }
     let mut out = Vec::new();
     if !of.iter().any(|i| tables(&i)) || file.language == Language::Python {
         return out;
