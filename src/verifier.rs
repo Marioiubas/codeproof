@@ -435,7 +435,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
                 let mut read = t.observed_tests.iter().flat_map(|o| &o.formats);
                 let is_read = read.any(|f| crate::results_import::is_file_format(f));
                 let is_read = is_read && runs.clone().count() == 1;
-                !is_read && runs.clone().any(|r| r.away && r.fate != Fate::Own)
+                !is_read && runs.clone().any(|r| r.is_away() && r.fate != Fate::Own)
             }),
             also,
             failed,
@@ -1874,7 +1874,7 @@ fn evaluate_single_requirement(
             let names = names.join(", ");
             reasons.push(match beside.outcome.is_silent() {
                 true => format!(
-                    "The command hides the exit code of a runner that printed no sum, so nothing shows that these mapped test(s) passed: {names}"
+                    "A runner in the command printed no sum where only that would tell how it ended, so nothing shows that these mapped test(s) passed: {names}"
                 ),
                 false => format!(
                     "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {names}. Use {}",
@@ -2211,6 +2211,17 @@ fn evaluate_single_requirement(
                             ));
                             hard_failed = true;
                         }
+                        Some(score)
+                            if leans_on_unexplained(
+                                me.killed,
+                                me.survived,
+                                me.infra_errors,
+                                min_score,
+                            ) =>
+                        {
+                            reasons.push(unexplained(score, me.infra_errors, min_score));
+                            force_inconclusive = true;
+                        }
                         None => {
                             reasons.push(
                                 "Zero conclusive mutants completed for requirement".to_string(),
@@ -2469,6 +2480,9 @@ fn evaluate_thresholds(
                 Some(score) if score < min_score => hard_failures.push(format!(
                     "Conclusive mutation score {score:.1}% is below minimum threshold {min_score:.1}%"
                 )),
+                Some(score) if leans_on_unexplained(m.killed, m.survived, m.infra_errors, min_score) => {
+                    inconclusive.push(unexplained(score, m.infra_errors, min_score));
+                }
                 Some(_) => {}
             },
         }
@@ -2707,7 +2721,7 @@ fn build_report_limitations(
         && m.timeouts + m.compile_errors + m.infra_errors > 0
     {
         notes.push(format!(
-            "Mutation run had {} inconclusive outcome(s) ({} timeout, {} compile error, {} infra error).",
+            "Mutation run had {} inconclusive outcome(s) ({} timeout, {} compile error, {} infra error: such a run did not start, or it failed and named no failed test).",
             m.timeouts + m.compile_errors + m.infra_errors,
             m.timeouts,
             m.compile_errors,
@@ -2716,6 +2730,20 @@ fn build_report_limitations(
     }
 
     notes
+}
+
+/// Whether a mutation score only reaches its floor as mutants are left out of
+/// it whose runs failed without a word on why. They can be mutants that no test
+/// saw, so they must not lift it unseen.
+fn leans_on_unexplained(killed: usize, survived: usize, infra: usize, min_score: f64) -> bool {
+    let all = killed + survived + infra;
+    infra > 0 && (killed as f64) * 100.0 < min_score * all as f64
+}
+
+fn unexplained(score: f64, infra: usize, min_score: f64) -> String {
+    format!(
+        "The mutation score {score:.1}% leaves out {infra} mutant(s), not confirmed as killed: the run failed and named no failed test or error, or did not start. If they lived, it would be below the required {min_score:.1}%. Run the test command with such a mutant by hand; a test has to fail, not something else that ends the run (`os._exit(1)`). If a linter or type checker in the test command refused it, run that apart from the tests"
+    )
 }
 
 #[cfg(test)]

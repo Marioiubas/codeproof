@@ -19,8 +19,9 @@
 //! - Where it does more than that, or something that is not known (`make
 //!   test`), each sum counts, but those between the first and the last line of
 //!   a run that marks both (Cargo, pytest).
-//! - A run that marks its begin and prints no sum did not end: it crashed. So
-//!   may one whose exit code the command hides, if it printed no sum.
+//! - A run that marks its begin, by a header, the line of a test or points
+//!   (`..F`), and prints no sum did not end: it crashed. So may one whose exit
+//!   code the command hides, if it printed no sum. See `run_lines`.
 //! - The mark of a crash, or of a single test, is made good only by the sum of
 //!   the run it is in, not by that of a later one.
 //! - A failure is only taken back by what shows that this very test was run
@@ -943,8 +944,8 @@ fn silent<'a>(
     let is_lost = |run: &&Run| match &run.fate {
         Fate::Own => false,
         _ if run.keeps && !is_one && any => false,
-        Fate::Unread(_) if is_one => (!any || run.gone) && !has_file,
-        _ if run.gone || run.away && !is_alone => true,
+        Fate::Unread(_) if is_one => (!any || run.is_gone()) && !has_file,
+        _ if run.is_gone() || run.is_away() && !is_alone => true,
         _ if run.by.has_many_sums() && started(run.by) > 1 => true,
         _ => missing(run.by),
     };
@@ -977,6 +978,25 @@ fn silent<'a>(
         ));
     }
     (lost, notes)
+}
+
+/// What to say if neither the command nor the output names a runner.
+const NO_RUNNER: &str = "The test command names no test runner that is known, and its output has no sum of tests: the pass is by the exit code alone, and a run that ended early is not noticed. Name the runner in `test_command`, or write a results file (`[project] results`).";
+
+/// What to say of a run whose exit code is all that shows how it ended, as it
+/// has no sum to print, or prints it to a file.
+fn only_by_code(runs: &[Run], told: &[Vec<Sum>; 2], has_other: bool) -> Option<String> {
+    let has_sum = told.iter().flatten().any(|s| s.kind == Kind::Whole);
+    if runs.is_empty() && !has_sum && !has_other {
+        return Some(NO_RUNNER.into());
+    }
+    let run = runs.iter().find(|r| r.fate == Fate::Own)?;
+    (!has_sum && !has_other).then(|| {
+        format!(
+            "`{}` printed no sum of its tests: the pass is by its exit code alone, which is 0 also if a test ends the process itself (as by `exit(0)`). Let it print its sum, or write a results file (`[project] results`).",
+            shown(run)
+        )
+    })
 }
 
 /// What is found of a run that exited 0.
@@ -1044,6 +1064,51 @@ pub(crate) fn some_of(names: &[impl AsRef<str>]) -> String {
         text.push_str(&format!(" and {} more", names.len() - 5));
     }
     text
+}
+
+/// Whether the runner itself printed a sum of this run.
+pub(crate) fn has_sum(said: &Failures) -> bool {
+    let whole = |s: &Sum| s.kind == Kind::Whole;
+    said.sums.iter().any(|s| s.list.iter().any(whole))
+}
+
+/// The lines that name an error of a kind that ends a run before its tests do.
+pub(crate) fn errors_in<'a>(stdout: &'a str, stderr: &'a str) -> impl Iterator<Item = &'a str> {
+    static ERROR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^(?:E +)?(?:Uncaught )?[\w.$:]*(?:Error|Exception)(?:[: ]|$)",
+            r"|^(?:Traceback \(most recent|panic: |(?:PHP )?(?:Fatal|Parse) error: |error: |Exception in thread )",
+            r"|^(?i:unhandled exception)|\([A-Z]\w*(?:Error|Exception)\)|\bpanicked at\b",
+            r"|^(?:.*(?:: |\] ))? *(?:\d+ +)?(?:Segmentation fault|Aborted|Bus error|Illegal instruction)\b|\bSIG(?:SEGV|ABRT|BUS|ILL|FPE)\b",
+            // `make: *** [Makefile:2: test] Error 139`
+            r"|^\S+: \*\*\* \[.*\] Error 13[2-689]\b",
+        ))
+        .expect("a pattern")
+    });
+    let is_error = |line: &&str| {
+        // What Bun says of any script that did not end with 0, and pytest of a
+        // `conftest.py` that calls `pytest.exit()`. It names an error below.
+        const ANY: [&str; 2] = ["error: script ", "ImportError while loading conftest"];
+        ERROR.is_match(line) && !ANY.iter().any(|any| line.starts_with(any))
+    };
+    let lines = stdout.lines().chain(stderr.lines());
+    lines.map(str::trim).filter(is_error)
+}
+
+/// Whether a run that failed says why: it names or counts a test that failed,
+/// or an error of which nothing was `known` when it passed.
+pub(crate) fn names_a_failure(stdout: &str, stderr: &str, known: &BTreeSet<String>) -> bool {
+    if errors_in(stdout, stderr).any(|line| !known.contains(line)) {
+        return true;
+    }
+    let said = lines::said(None, stdout, stderr).into_failures("", None);
+    let red = |s: &Sum| s.failed > 0 && s.failed != LOST;
+    said.sums.iter().any(|s| {
+        let more = s.before.iter().chain(&s.last);
+        let more = more.chain(s.go.held.as_ref().map(|(_, sum)| sum));
+        s.list.iter().chain(more).any(red) || s.lines.names_a_failure()
+    }) || crate::observed::parse_plain(None, stdout, stderr, true)
+        .is_some_and(|o| !o.failed.is_empty())
 }
 
 /// Judges a run elsewhere, of which only the output is here.
@@ -1192,7 +1257,16 @@ pub(crate) fn judge(
         sums.filter(|s| run_lines::ends(s.by, by)).count()
     };
     let runs = run_lines::with_tests(&said.started.runs);
-    let open = run_lines::without_sum(&runs, streams, ended);
+    let is_its = |r: &Run| r.by == By::Pytest && !r.is_a_name();
+    let is_only =
+        said.started.programs <= said.started.runs.len() && said.started.runs.iter().all(is_its);
+    let open = run_lines::without_sum(&runs, is_only, streams, ended);
+    let (missing, open) = match open {
+        Some((_, line)) if line.is_missing => (Some(line.text), None),
+        open => (None, open),
+    };
+    // A whole results file stands in for it.
+    let missing = missing.filter(|_| !has_file || said.started.programs > 1);
     let open = open.map(|(by, line)| Sum {
         by,
         failed: if line.is_red { 1 } else { LOST },
@@ -1264,6 +1338,12 @@ pub(crate) fn judge(
             // Of a script it is not known what is printed by a test.
             None => format!("{IN_OUTPUT}: `{line}`{names}"),
         })
+    } else if let Some(run) = &missing {
+        advice = Some(NO_SUM.into());
+        Some(format!(
+            "`{}` printed no sum, with which each run of it ends: a test may have ended the process itself (as by `os._exit(0)`)",
+            shown_text(run)
+        ))
     } else if !said.unseen.is_empty() {
         let tasks: Vec<&String> = said.unseen.iter().collect();
         advice = Some("Run them now (`turbo run test --force`), or let it show the logs that it has (`--output-logs=full`)".into());
@@ -1283,8 +1363,12 @@ pub(crate) fn judge(
     if again.is_empty() && failed_first && failed.is_none() {
         again.push("the whole run, by the command itself".to_string());
     }
+    let has_other = plans > 0 || has_file || streams.iter().any(|s| s.ends > 0);
+    let of_pass = of_pass
+        .into_iter()
+        .chain(only_by_code(&runs, &told, has_other));
     // What limits a pass is not said without one.
-    let of_pass = of_pass.into_iter().filter(|_| failed.is_none());
+    let of_pass = of_pass.filter(|_| failed.is_none());
     let limits = of_pass.chain(said.not_again.iter().cloned()).collect();
     Outcome {
         failed,
@@ -1296,8 +1380,15 @@ pub(crate) fn judge(
 
 /// The command of a run, for a report.
 fn shown(run: &Run) -> String {
-    crate::term::sanitize(&crate::exec::redact_secrets(&run.text))
+    shown_text(&run.text)
 }
+
+fn shown_text(command: &str) -> String {
+    crate::term::sanitize(&crate::exec::redact_secrets(command))
+}
+
+/// What to do of a run that had to print a sum.
+const NO_SUM: &str = "Start it by hand and look at how it ends. If a plugin takes the place of the sum, let the run also write a results file (`--junitxml=results.xml`, named in `[project] results`)";
 
 fn why_unread(fate: &Fate) -> String {
     match fate {
@@ -1359,7 +1450,7 @@ fn advice_for(run: &Run, started: &Started, has_sum: bool) -> String {
     };
     if has_sum {
         // There are fewer than runs, or nobody knows how many there should be.
-        return match run.away || run.by.has_many_sums() {
+        return match run.is_away() || run.by.has_many_sums() {
             true => what.to_string(),
             false => format!("{what}; or let each run print its sum"),
         };

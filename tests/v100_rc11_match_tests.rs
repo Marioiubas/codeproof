@@ -1219,6 +1219,9 @@ fn the_advice_names_the_runner_that_the_test_is_for() {
             .to_vec();
         let said = if command.contains("-v") {
             prints(unit)
+        } else if command.contains("unittest") {
+            // It always ends with a sum (1.0.0-rc.12).
+            prints("Ran 1 test in 0.000s\n\nOK\n")
         } else {
             quiet
         };

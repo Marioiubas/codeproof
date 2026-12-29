@@ -134,6 +134,7 @@ What else rests on requirements goes by the same rule:
 
 - `software.verification` is the verdict that all requirements are met. A rule about it relies on each requirement that no rule is about, and so does `require_all_checks_pass`. They are unresolved until those tests were seen to run, or a rule about `requirement.*` states the level that is enough.
 - `tests.suite` says that the suite passed and nothing of requirements. It counts, and where no rule asks for the requirements, the decision has a warning that names those whose tests were not seen to run.
+- `remote.tests` of `codeproof remote` says how the test command ended on the worker, and nothing of a single test. It counts, and a decision that rests on a report of this kind that passed warns of it (1.0.0-rc.12).
 
 *Limits.* Two things do not lower the level of a requirement, and are not among its `limitations`: an entry of its `tests` that matches no test, beside one that does, and a test with its tag in a path that `[project].exclude` or a built-in exclude names (the gate warns of the files that are left out, not of the requirement). In both, the tests that are found speak for it. Both are settings, and a change can edit them: put `codeproof.toml` under `[protect] paths` of the policy, so that such a change needs an approval.
 

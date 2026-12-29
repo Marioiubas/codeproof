@@ -31,6 +31,8 @@ pub struct CommandExecution {
     /// The two outputs as every reader gets them, where that is not as they
     /// were printed: see `crate::plain`.
     plain: [Option<String>; 2],
+    /// A signal of a crash ended it, such as SIGSEGV or SIGABRT.
+    pub(crate) by_signal: bool,
     /// What the output says of failures, whatever the exit code is.
     pub(crate) failures: crate::run_outcome::Failures,
 }
@@ -324,6 +326,10 @@ pub(crate) fn run_command_leaving_out(
     crate::interrupt::park_if_interrupted();
     let wait_res = wait_res?;
 
+    #[cfg(unix)]
+    let signal = wait_res.and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s));
+    #[cfg(not(unix))]
+    let signal: Option<i32> = None;
     let (mut timed_out, exit_code) = match wait_res {
         Some(status) => (false, status.code().unwrap_or(1)),
         None => {
@@ -425,6 +431,12 @@ pub(crate) fn run_command_leaving_out(
         CommandExecution {
             exit_code,
             passed: !timed_out && exit_code == 0,
+            // A shell adds 128 to that of what it started. SIGKILL and SIGTERM
+            // come from outside. On Windows a crash has a negative code.
+            by_signal: exit_code < 0
+                || [signal.unwrap_or(0), exit_code.wrapping_sub(128)]
+                    .iter()
+                    .any(|s| (4..=11).contains(s) && *s != 9),
             timed_out,
             zero_tests_detected,
             output_truncated,

@@ -435,6 +435,9 @@ fn is_program(path: &Path) -> bool {
     meta.is_file() && runs
 }
 
+/// What a pass of `remote.tests` does not show.
+const ONLY_THE_COMMAND: &str = "`remote.tests` shows how the test command ended as a whole, and no single test: whether the tests of a requirement ran and passed is in the report of `codeproof verify`.";
+
 /// Runs the project's tests on a ComputeMesh worker and returns one
 /// `observed` check, `remote.tests`.
 pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<AcceptanceReport> {
@@ -691,17 +694,23 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
         _ => Default::default(),
     };
     let none_ran = || crate::zero_tests::no_test_ran_by(&opts.command, Some(&bundle), &out, &err);
+    let outcome = crate::run_outcome::judge_text(&opts.command, Some(&bundle), &out, &err);
     c = if exit == 0 && none_ran() {
         c.verdict(CheckVerdict::Inconclusive)
             .reason("the test command exited 0 on the worker but ran no tests")
     } else if exit == 0
-        && let Some(gate) =
-            crate::run_outcome::judge_text(&opts.command, Some(&bundle), &out, &err).gate()
+        && let Some(gate) = outcome.gate()
     {
         c.verdict(CheckVerdict::Inconclusive).reason(gate)
     } else if exit == 0 {
-        c.verdict(CheckVerdict::Pass)
-            .reason("the test command exited 0 on the worker")
+        let mut c = c
+            .verdict(CheckVerdict::Pass)
+            .reason("the test command exited 0 on the worker");
+        // The gate makes a warning of each.
+        for limit in std::iter::once(ONLY_THE_COMMAND.to_string()).chain(outcome.notes()) {
+            c = c.reason(format!("{}{limit}", crate::limitations::MARK));
+        }
+        c
     } else {
         let mut c = c
             .verdict(CheckVerdict::Fail)
