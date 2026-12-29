@@ -545,96 +545,6 @@ pub(crate) fn calls_that_passed(
     calls.iter().map(one).collect()
 }
 
-/// A suite in JavaScript: its file, the call, and the lines that it is on.
-type OfSuite<'a> = (
-    &'a str,
-    &'a crate::analyzer::TitledCall,
-    std::ops::RangeInclusive<usize>,
-);
-
-/// Whether something in each of these suites passed, whatever it is: `describe(
-/// "store", contract)`. Not if another suite or a test can have made it.
-pub(crate) fn suites_that_passed(
-    root: &Path,
-    command: Option<&str>,
-    obs: &ObservedTests,
-    suites: &[OfSuite<'_>],
-    tests: &[TestCase],
-) -> Vec<bool> {
-    let is_js = |file: &str| is_script(Language::from_path(Path::new(file)));
-    if !suites.iter().any(|(file, ..)| is_js(file)) {
-        return vec![false; suites.len()];
-    }
-    let plain = |s: &str| squeeze(&s.replace(BETWEEN, " ").replace(" > ", " "));
-    let files = suites.iter().map(|(file, ..)| *file);
-    let outside = outside::Outside::new(Some(root), command, obs, files);
-    let mut passed: BTreeSet<(Option<String>, String)> = BTreeSet::new();
-    for r in &all_results(obs) {
-        let whose = outside.whose(r.file, (r.within, r.suites), false);
-        let foreign = matches!(
-            whose,
-            Some(outside::Whose::Others | outside::Whose::Nameless)
-        );
-        if r.outcome != Outcome::Passed || r.both || foreign {
-            continue;
-        }
-        let said = JsResult::new(r);
-        let file = outside.own_or_like(said.file);
-        if file.is_none() && !said.file.is_empty() {
-            continue;
-        }
-        for of in [&said.said, &said.class] {
-            passed.insert((file.clone(), plain(&format!("{of} {}", said.name))));
-        }
-    }
-    let tests: Vec<(&TestCase, String)> = tests
-        .iter()
-        .filter(|t| is_js(&t.file))
-        .map(|t| (t, plain(&format!("{} {}", t.scope.join(" "), t.name))))
-        .collect();
-    // The project without them.
-    let mut texts = places::read_instead();
-    for (file, _, lines) in suites {
-        let text = texts.remove(*file).or_else(|| places::read(root, file));
-        let text = text.unwrap_or_default();
-        let kept = text.split('\n').enumerate();
-        let kept = kept.map(|(i, l)| if lines.contains(&(i + 1)) { "" } else { l });
-        texts.insert(file.to_string(), kept.collect::<Vec<_>>().join("\n"));
-    }
-    reading(texts, || {
-        let project = Project::new(Some(root), &[]);
-        let titles = project.titles();
-        let is_other = |title: &str| titles.is_none_or(|t| t.can_describe(title));
-        let one = |(file, call, lines): &OfSuite<'_>| {
-            let title = plain(&call.title);
-            let around = plain(&call.suites.join(" "));
-            let same = suites.iter().filter(|(_, c, _)| c.title == call.title);
-            if !is_js(file) || title.is_empty() || same.count() > 1 || is_other(&title) {
-                return false;
-            }
-            passed.iter().any(|(at, whole)| {
-                let rest = whole.strip_prefix(&around).map(str::trim_start);
-                let Some(rest) =
-                    rest.filter(|r| r.strip_prefix(&title).is_some_and(|r| r.starts_with(' ')))
-                else {
-                    return false;
-                };
-                // `store` and `store pg`.
-                let mut longer = rest.match_indices(' ').map(|(i, _)| &rest[..i]);
-                let is_test = |(t, full): &(&TestCase, String)| {
-                    !(t.file == *file && lines.contains(&t.line))
-                        && (full == whole
-                            || pattern_of(full).is_some_and(|p| fits_pattern(whole, &p)))
-                };
-                at.as_ref().is_none_or(|f| f == file)
-                    && !longer.any(|l| l.len() > title.len() && is_other(l))
-                    && !tests.iter().any(is_test)
-            })
-        };
-        suites.iter().map(one).collect()
-    })
-}
-
 /// The Ruby tests in one of the suites `of`, of a file, that passed as the
 /// results say, each on its own or with those of which it is one. What declares such a suite can put words before its title or
 /// leave one out (`path "/a"`, `post "Pays"`: `/a post pays`), so the most of
@@ -662,8 +572,9 @@ pub(crate) fn ruby_tests_that_passed<'t>(
             around.insert(i, scope.collect());
         }
     }
-    // How many results each of them has.
-    let mut out: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
+    // The results that each of them has. One that is there twice is of a second
+    // run, as far as anybody can tell.
+    let mut out: BTreeMap<Vec<usize>, BTreeSet<String>> = BTreeMap::new();
     if by_title.is_empty() {
         return Vec::new();
     }
@@ -708,14 +619,15 @@ pub(crate) fn ruby_tests_that_passed<'t>(
         let best = fits.iter().filter(|(n, _)| Some(*n) == most);
         let best: BTreeSet<usize> = best.map(|(_, i)| *i).collect();
         if !best.is_empty() {
-            *out.entry(best.into_iter().collect()).or_default() += r.times.max(1);
+            let of = out.entry(best.into_iter().collect()).or_default();
+            of.insert(whole);
         }
     }
     let mut of = Vec::new();
-    for (which, times) in out {
+    for (which, results) in out {
         let which: Vec<&TestCase> = which.into_iter().map(|i| &placed[i]).collect();
         // As many as there are: each has one.
-        match times >= which.len() {
+        match results.len() >= which.len() {
             true => of.extend(which.into_iter().map(|t| vec![t])),
             false => of.push(which),
         }

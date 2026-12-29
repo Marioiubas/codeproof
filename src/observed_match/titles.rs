@@ -1043,12 +1043,6 @@ impl Titles {
                 .any(|s| letters(s) < TELLING || fits_pattern(title, s))
     }
 
-    /// The same, and a title that is nothing but open parts has to fit too.
-    pub fn can_describe(&self, title: &str) -> bool {
-        self.suites.contains(title)
-            || near(&self.computed_suites, title).any(|s| fits_pattern(title, s))
-    }
-
     /// Whether a suite can have made a result of this title.
     pub fn is_suite(&self, title: &str) -> bool {
         self.suites.contains(title)

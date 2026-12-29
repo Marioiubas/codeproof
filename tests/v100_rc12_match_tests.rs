@@ -1341,6 +1341,10 @@ fn a_directory_that_is_changed_out_of_sight_has_a_remark() {
             "a/two.sh",
             "if [ -d ../b ]; then\n  way() { cd ../b; }\nelse\n  way() { cd .; }\nfi\nsecond() { cd \"$2\"; }\n",
         ),
+        (
+            "a/five.sh",
+            "way() { :; }\nway() { true; }\nway() { echo; }\nway() { echo a; }\nway() { cd ../b; }\n",
+        ),
         ("a/own.sh", "cd() { command cd ../b; }\n"),
         (
             "a/same.sh",
@@ -1374,8 +1378,10 @@ fn a_directory_that_is_changed_out_of_sight_has_a_remark() {
             (". ./two.sh; second . ../b; pytest -q -rA", "none"),
             (". ./own.sh; cd .; pytest -q -rA", "none"),
             (". ./same.sh; cd ../b; pytest -q -rA", "none"),
+            (". ./same.sh; cd .; pytest -q -rA", "tested"),
+            (". ./same.sh; cd ../b; cd ../a; pytest -q -rA", "tested"),
+            (". ./five.sh; way; pytest -q -rA", "beside"),
             // Where it is cannot be told.
-            (". ./same.sh; cd .; pytest -q -rA", "beside"),
             (". ./to.sh; pytest -q -rA", "beside"),
             (". ./loop.sh; pytest -q -rA", "beside"),
             (". ./lib.sh; go \"$SOME\"; pytest -q -rA", "beside"),
@@ -1386,7 +1392,7 @@ fn a_directory_that_is_changed_out_of_sight_has_a_remark() {
             ),
             (". ./far.sh && pytest -q -rA $OPTS", "beside"),
             (". ./lib.sh && log hi && pytest -q -rA", "tested"),
-            (". ./lib.sh && go . && pytest -q -rA", "beside"),
+            (". ./lib.sh && go . && pytest -q -rA", "tested"),
             (". ./back.sh && pytest -q -rA", "tested"),
             // One of the values leads away.
             ("make e-q", "none"),

@@ -794,7 +794,7 @@ fn without_seen(
     // it is in, but its own suites do not: a wrapper's is none of them.
     let titles = left.iter().map(|(_, _, call, _)| &*call.title).collect();
     let (placed, texts) = crate::analyzer::with_all_suites(files, tests, &titles);
-    let matches = crate::observed_match::reading(texts.clone(), || {
+    let matches = crate::observed_match::reading(texts, || {
         crate::observed_match::match_results_about(Some(root), command, observed, &placed, focuses)
     });
     let mut ran: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
@@ -812,20 +812,8 @@ fn without_seen(
         !(of.is_some_and(|of| of.range(rows.clone()).next().is_some())
             || ruby.iter().any(|of| of.iter().all(is_in)))
     });
-    // The tests of one can be declared by a function that it calls.
-    let is_open = |file: &String, rows: &std::ops::RangeInclusive<usize>| {
-        !(tests.iter()).any(|t| t.file == *file && rows.contains(&t.line))
-    };
-    let of = left.iter().filter(|(_, file, _, rows)| is_open(file, rows));
-    let of: Vec<_> = of.map(|(_, f, c, r)| (&**f, c, r.clone())).collect();
-    let passed = crate::observed_match::reading(texts, || {
-        crate::observed_match::suites_that_passed(root, command, observed, &of, &placed)
-    });
-    let mut passed = passed.into_iter();
-    for (i, file, call, rows) in &left {
-        if !(is_open(file, rows) && passed.next() == Some(true)) {
-            loose[*i].1.over = Over::Call(call.clone());
-        }
+    for (i, _, call, _) in left {
+        loose[i].1.over = Over::Call(call);
     }
 }
 
@@ -2121,7 +2109,7 @@ fn evaluate_single_requirement(
             if test {
                 (per_test_confirmed, left_out_in_source) = (false, true);
                 limitations.push(format!(
-                    "{NOT_DECLARED} that is commented out, or that is declared in a way CodeProof does not read, and no result shows it passing: {at}. The other tests do not speak for it, so the evidence level is `traced` at most. Declare it with `test` or `it` itself, a suite with `describe`, and let it run, or take the tag away."
+                    "{NOT_DECLARED} that is commented out, or that is declared in a way CodeProof does not read, and no result shows it passing: {at}. The other tests do not speak for it, so the evidence level is `traced` at most. Declare it with `test` or `it` itself, a suite with `describe` and the tests written in it, and let it run, or take the tag away."
                 ));
             } else {
                 limitations.push(format!(

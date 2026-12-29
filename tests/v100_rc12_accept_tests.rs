@@ -1203,88 +1203,54 @@ fn a_suite_of_another_word_in_rspec_counts_by_the_results_in_it() {
     }
 }
 
-// The tests of a suite can be declared by a function that it calls. A result
-// in it shows that it ran, if no other suite or test can have made it.
+// The tests of a suite can be declared by a function that it calls. None of
+// them is seen in it, and a result with its title can be of something else:
+// the tag has to stand over the tests.
 // @req(CP-79)
 #[test]
-fn a_suite_that_a_function_fills_counts_by_what_ran_in_it() {
+fn a_suite_that_a_function_fills_speaks_for_nothing() {
     let (traced, tested) = (EvidenceLevel::Traced, EvidenceLevel::Tested);
-    let contract =
-        "const contract = () => { it('pays', () => { assert.equal(refund(1, 1), 0); }); };\n";
-    let with = |suites: &str| {
-        let made = "const { describeIf, eachDb } = require('./it-if');\n";
-        format!("{}{made}{contract}{suites}", js!(""))
+    let contract = |tag: &str| {
+        format!(
+            "const contract = () => {{\n{tag}it('pays', () => {{ assert.equal(refund(1, 1), 0); }});\n}};\n"
+        )
     };
     let tag = "// @req(R1)\n";
-    let own = format!("{tag}describe('store', () => {{ contract(); }});\n");
-    let off = format!("{tag}describeIf(0)('store', contract);\n");
-    let kit = "exports.eachDb = (n, f) => { for (const d of ['pg', 'my']) describe(`${n} ${d}`, () => f(d)); };\n";
     for (code, ran, level) in [
-        (own.clone(), &["store pays"][..], tested),
         (
-            format!("describe('outer', () => {{\n{own}}});\n"),
-            &["outer store pays"],
+            format!(
+                "{}{tag}describe('store', () => {{ contract(); }});\n",
+                contract("")
+            ),
+            "store pays",
+            traced,
+        ),
+        (
+            format!(
+                "{}{tag}describeIf(0)('store', contract);\nit('store is empty', () => {{ assert.equal(refund(1, 1), 0); }});\n",
+                contract("")
+            ),
+            "store is empty",
+            traced,
+        ),
+        (
+            format!(
+                "{}describe('store', () => {{ contract(); }});\n",
+                contract(tag)
+            ),
+            "store pays",
             tested,
-        ),
-        (
-            format!("{own}{tag}describeIf(1)('mem', contract);\n"),
-            &["store pays", "mem pays"],
-            tested,
-        ),
-        // This one did not run.
-        (own.clone(), &[], traced),
-        (
-            format!("{own}{tag}describeIf(0)('mem', contract);\n"),
-            &["store pays"],
-            traced,
-        ),
-        // Another one did.
-        (
-            format!("{off}describe('store x', contract);\n"),
-            &["store x pays"],
-            traced,
-        ),
-        (
-            format!("{off}describe('a', () => {{\n  describe('store', contract);\n}});\n"),
-            &["a store pays"],
-            traced,
-        ),
-        (
-            format!("{off}for (const db of ['store', 'mem']) describe(db, contract);\n"),
-            &["store pays", "mem pays"],
-            traced,
-        ),
-        (
-            format!("{off}for (const db of process.argv) describe(db, contract);\n"),
-            &["store pays"],
-            traced,
-        ),
-        (
-            format!("{off}eachDb('store', contract);\n"),
-            &["store pg pays", "store my pays"],
-            traced,
-        ),
-        (
-            format!("{off}it('store pays', () => {{ assert.equal(refund(2, 1), 1); }});\n"),
-            &["store pays"],
-            traced,
-        ),
-        (
-            format!("{off}describeIf(1).each(['store', 'mem'])('%s', contract);\n"),
-            &["store pays", "mem pays"],
-            traced,
         ),
     ] {
-        let of: String = ran
-            .iter()
-            .map(|n| format!("<testcase classname=\"{n}\" name=\"{n}\"/>"))
-            .collect();
-        let xml = format!(
-            "<testsuites><testsuite name=\"s\"><testcase classname=\"gives the rest\" name=\"gives the rest\"/>{of}</testsuite></testsuites>"
+        let text = format!(
+            "{}const {{ describeIf }} = require('./it-if');\n{code}",
+            js!("")
         );
-        let text = with(&code);
-        let (is, _, why) = told(&[("pay.test.js", &text), ("kit.js", kit)], &xml);
-        assert_eq!(is, level, "{code}{ran:?}\n{why}");
+        let xml = format!(
+            "<testsuites><testsuite name=\"s\"><testcase classname=\"gives the rest\" name=\"gives the rest\"/><testcase classname=\"{ran}\" name=\"{ran}\"/></testsuite></testsuites>"
+        );
+        let (is, _, why) = told(&[("pay.test.js", &text)], &xml);
+        assert_eq!(is, level, "{code}\n{why}");
     }
 }
 

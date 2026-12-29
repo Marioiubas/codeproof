@@ -38,11 +38,6 @@ pub(crate) fn reading<T>(texts: BTreeMap<String, String>, ask: impl FnOnce() -> 
     ask()
 }
 
-/// The files that are read otherwise, and how.
-pub(super) fn read_instead() -> BTreeMap<String, String> {
-    INSTEAD.with_borrow(Clone::clone)
-}
-
 pub(super) fn read(root: &Path, rel: &str) -> Option<String> {
     if let Some(text) = INSTEAD.with_borrow(|of| of.get(rel).cloned()) {
         return Some(text);

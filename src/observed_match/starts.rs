@@ -312,6 +312,10 @@ impl Walk {
             for body in &bodies {
                 to.extend(self.after(body, from.clone(), depth + 1));
             }
+            // There may be more.
+            if bodies.len() == MAX_BODIES {
+                to.push(Place::default());
+            }
             to.sort();
             to.dedup();
             self.args = args;
@@ -390,6 +394,15 @@ impl Walk {
         let is_here = |w: &Word| matches!(w.text.trim_end_matches('/'), "$PWD" | "${PWD}");
         if is_here(to) {
             return vec![place(Some(here.clone()))];
+        }
+        // `cd() { builtin cd "$@"; }`: the one argument, as it is written.
+        let one = self.args.as_ref().filter(|a| {
+            matches!(&*to.text, "$@" | "$1" | "${1}" | "$*")
+                && !a.is_empty()
+                && !a.contains(|c: char| c.is_whitespace() || "$`".contains(c))
+        });
+        if let Some(one) = one {
+            return self.gone(from, Some(&Word::new(one)), push);
         }
         // `$2` is one of the arguments, and any of them here.
         let is_arg = |i: usize| {

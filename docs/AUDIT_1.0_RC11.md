@@ -145,8 +145,12 @@ runs that were refused although they happened: two verbs of one path in RSpec, a
 `describe` whose tests a shared function declares, and wrappers that change the
 title of a suite. Two were credit that rc.11 gives as well: a shell function that
 is declared twice, under a condition, and a suite with the same words as a test.
-All are corrected, with tests, but for the wrappers that change a title, which
-are among the limitations.
+The first and the last two are corrected, with tests. A rule for the shared
+function was written, and a fourth look found that it gave credit to suites that
+did not run; it was taken back. That case and the wrappers that change a title
+are among the limitations: both refuse, and neither gives credit. What the fourth
+look found besides, on shell functions and on results that are there twice, is
+corrected and was tested with its examples, and not reviewed again.
 
 **What was thrown away.** A first version took an element of a table for a value
 of the tested code (T5) and credited tests that compare their own tables. It was
@@ -246,9 +250,9 @@ unless a finding above closes them. New or more exactly known:
   two files are not told apart by a result that names no file.
 - JavaScript: a wrapper that changes the title of its suite
   (`forEachDb("store", …)` makes `store pg`) is not known by it, and a tag over
-  it keeps the level at `traced`. Put the tag over the tests in it. The same
-  holds for a suite whose tests a function declares when another suite of the
-  project can have its title.
+  it keeps the level at `traced`. So does one over a suite, also a plain
+  `describe`, whose tests a function declares (`describe("store", () => {
+  contract(); })`). Put the tag over the tests themselves.
 - Many tests of one title under a tagged suite of a wrapper are matched twice, and
   the matching of one title grows with the square of its tests: some seconds for
   800 of them. A test with very many words in its name takes up to three times as
