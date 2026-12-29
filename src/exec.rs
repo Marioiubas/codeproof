@@ -1076,23 +1076,29 @@ pub fn redact_secrets(input: &str) -> String {
 
 /// Whether what is given to this variable, option or header is a secret, by the
 /// words of its name: `DB_PASSWORD`, `--api-key`, `accessToken`. Not `AUTHOR`,
-/// `--max-token` or `PASSWORD_FILE`.
+/// and not what the words beside it make another thing: `--max-token`,
+/// `PASSWORD_FILE`, but `DB_URL_PASSWORD`.
 fn names_a_secret(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     let words: Vec<&str> = upper.split(['_', '-']).filter(|w| !w.is_empty()).collect();
-    let has = |list: &str| words.iter().any(|w| list.split(' ').any(|l| l == *w));
+    let is_in = |list: &str, w: &str| list.split(' ').any(|l| l == w);
     let ends = "PASSWORD PASSWD PASSPHRASE SECRET TOKEN CREDENTIAL APIKEY SECRETKEY ACCESSKEY";
-    let is_one = |w: &&str| {
+    let of_key = "API APP ACCESS SECRET PRIVATE AUTH ENCRYPTION SIGNING MASTER DEPLOY LICENSE \
+                  STRIPE OPENAI JWT STORAGE";
+    let is_one = |i: &usize| {
+        let (w, is_last) = (words[*i], i + 1 == words.len());
         ends.split(' ')
             .any(|e| w.trim_end_matches('S').ends_with(e))
+            || is_in("PASS SSHPASS AUTHORIZATION", w)
+            || w == "PWD" && name != "PWD"
+            || w == "AUTH" && is_last
+            || w == "KEY" && words.iter().any(|w| is_in(of_key, w))
     };
-    let of_key = "API APP ACCESS SECRET PRIVATE AUTH ENCRYPTION SIGNING MASTER DEPLOY LICENSE";
-    !has("NO MAX MIN NUM COUNT LIMIT FILE PATH DIR URL TYPE TTL")
-        && (words.iter().any(is_one)
-            || has("PASS SSHPASS AUTHORIZATION")
-            || has("PWD") && name != "PWD"
-            || words.last() == Some(&"AUTH")
-            || has("KEY") && has(of_key))
+    (0..words.len()).rfind(is_one).is_some_and(|i| {
+        let before = i.checked_sub(1).map_or("", |b| words[b]);
+        let after = "NO COUNT LIMIT FILE PATH DIR URL TYPE TTL HASHER";
+        !is_in("NO MAX MIN NUM", before) && !words[i + 1..].iter().any(|w| is_in(after, w))
+    })
 }
 
 /// [`redact_secrets`] for a command as it is shown: also what it gives a name
@@ -1104,7 +1110,7 @@ pub fn redact_command(input: &str) -> String {
     static GIVEN: std::sync::OnceLock<[regex::Regex; 3]> = std::sync::OnceLock::new();
     let [given, value, script] = GIVEN.get_or_init(|| {
         [
-            regex(r#"([A-Za-z_][A-Za-z0-9_-]*)(=|["']?:[ \t]*|(?:[ \t]|\\\r?\n)+)"#),
+            regex(r#"([A-Za-z_][A-Za-z0-9_-]*)(\+?=|["']?:[ \t]*|(?:[ \t]|\\\r?\n)+)"#),
             regex(r#"^(?:\\"[^"\\]*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s;&|"'\\)`])+"#),
             regex(r"-[a-z]*c[ \t]+$"),
         ]
@@ -1121,7 +1127,7 @@ pub fn redact_command(input: &str) -> String {
         // `--token x`, but not `echo TOKEN x` or `npm run token:refund`.
         let gives = match by_colon {
             true => sign.ends_with([' ', '\t']) || sign.len() > 1 || name.as_str().contains('-'),
-            false => sign == "=" || before.ends_with('-') && !rest.starts_with('-'),
+            false => sign.ends_with('=') || before.ends_with('-') && !rest.starts_with('-'),
         };
         if !gives || !names_a_secret(name.as_str()) {
             continue;
@@ -1136,10 +1142,21 @@ pub fn redact_command(input: &str) -> String {
         let plain = whole.trim_matches(['"', '\'', '\\']);
         let last = plain.rsplit(' ').next().filter(|_| by_colon);
         let var = last.unwrap_or(plain).trim_end_matches('}');
-        let is_put_in =
-            var.starts_with('$') && !var.contains(['"', '}']) && !whole.starts_with('\'')
-                || plain.len() > 2 && plain.starts_with('%') && plain.ends_with('%');
-        let says_nothing = plain.len() < 2 || matches!(plain, "true" | "false");
+        // `${X:-a}` holds what is taken without `X`.
+        let other = var
+            .starts_with("${")
+            .then(|| var.split_once(['-', '=', '+']));
+        let has_other = other
+            .flatten()
+            .is_some_and(|(_, o)| !o.is_empty() && !o.starts_with('$'));
+        let is_put_in = var.starts_with('$')
+            && !(has_other || var.contains(['"', '}']) || whole.starts_with('\''))
+            || plain.len() > 2 && plain.starts_with('%') && plain.ends_with('%');
+        // `TOKENS=20` counts them.
+        let is_number = plain.bytes().all(|b| b.is_ascii_digit());
+        let says_nothing = plain.len() < 2
+            || matches!(plain, "true" | "false" | "yes" | "no" | "on" | "off")
+            || is_number && name.as_str().ends_with(['s', 'S']);
         if !is_put_in && !says_nothing && !plain.ends_with(HIDDEN) {
             out.push_str(&input[from..start]);
             out.push_str(HIDDEN);
