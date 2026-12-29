@@ -1160,6 +1160,11 @@ fn a_suite_of_another_word_in_rspec_counts_by_the_results_in_it() {
         path("", "/refunds/{id}", "refund made"),
         name("/refunds/{id}", "refund made"),
     );
+    let title = "/refunds refund made returns a valid 201 response";
+    let long = (
+        format!("  it \"{title}\" do\n    expect(refund(1, 1)).to eq(0)\n  end\n"),
+        format!("Pay {title}"),
+    );
     for (second, ran, level) in [
         (other(tag), &[true, true][..], tested),
         (other(""), &[true, false], tested),
@@ -1167,6 +1172,8 @@ fn a_suite_of_another_word_in_rspec_counts_by_the_results_in_it() {
         (other(tag), &[false, true], traced),
         (other(""), &[false, true], traced),
         (like, &[false, true], traced),
+        // A test that has all of it in its title.
+        (long, &[false, true], traced),
     ] {
         let spec = format!(
             "require_relative '../pay'\nRSpec.describe \"Pay\" do\n{tag}  it \"rests\" do\n    expect(refund(10, 4)).to eq(6)\n  end\n{}{}end\n",
@@ -1185,6 +1192,99 @@ fn a_suite_of_another_word_in_rspec_counts_by_the_results_in_it() {
         let pay = ("pay.rb", "def refund(p, a) = p - a\n");
         let (is, _, why) = told(&[pay, ("spec/pay_spec.rb", &spec)], &xml);
         assert_eq!(is, level, "{of}\n{why}");
+        // Two of one title in it, `post` and `get`: it ran with either.
+        let inner = own.0.find("    post").unwrap()..own.0.rfind("  end").unwrap();
+        let again = own.0[inner.clone()].replace("post \"Makes", "get \"Lists");
+        let two = own.0[..inner.end].to_string() + &again + &own.0[inner.end..];
+        let spec = spec.replace(&own.0, &two);
+        let xml = xml.replace(" post refund made", " get refund made");
+        let (is, _, why) = told(&[pay, ("spec/pay_spec.rb", &spec)], &xml);
+        assert_eq!(is, level, "twice: {of}\n{why}");
+    }
+}
+
+// The tests of a suite can be declared by a function that it calls. A result
+// in it shows that it ran, if no other suite or test can have made it.
+// @req(CP-79)
+#[test]
+fn a_suite_that_a_function_fills_counts_by_what_ran_in_it() {
+    let (traced, tested) = (EvidenceLevel::Traced, EvidenceLevel::Tested);
+    let contract =
+        "const contract = () => { it('pays', () => { assert.equal(refund(1, 1), 0); }); };\n";
+    let with = |suites: &str| {
+        let made = "const { describeIf, eachDb } = require('./it-if');\n";
+        format!("{}{made}{contract}{suites}", js!(""))
+    };
+    let tag = "// @req(R1)\n";
+    let own = format!("{tag}describe('store', () => {{ contract(); }});\n");
+    let off = format!("{tag}describeIf(0)('store', contract);\n");
+    let kit = "exports.eachDb = (n, f) => { for (const d of ['pg', 'my']) describe(`${n} ${d}`, () => f(d)); };\n";
+    for (code, ran, level) in [
+        (own.clone(), &["store pays"][..], tested),
+        (
+            format!("describe('outer', () => {{\n{own}}});\n"),
+            &["outer store pays"],
+            tested,
+        ),
+        (
+            format!("{own}{tag}describeIf(1)('mem', contract);\n"),
+            &["store pays", "mem pays"],
+            tested,
+        ),
+        // This one did not run.
+        (own.clone(), &[], traced),
+        (
+            format!("{own}{tag}describeIf(0)('mem', contract);\n"),
+            &["store pays"],
+            traced,
+        ),
+        // Another one did.
+        (
+            format!("{off}describe('store x', contract);\n"),
+            &["store x pays"],
+            traced,
+        ),
+        (
+            format!("{off}describe('a', () => {{\n  describe('store', contract);\n}});\n"),
+            &["a store pays"],
+            traced,
+        ),
+        (
+            format!("{off}for (const db of ['store', 'mem']) describe(db, contract);\n"),
+            &["store pays", "mem pays"],
+            traced,
+        ),
+        (
+            format!("{off}for (const db of process.argv) describe(db, contract);\n"),
+            &["store pays"],
+            traced,
+        ),
+        (
+            format!("{off}eachDb('store', contract);\n"),
+            &["store pg pays", "store my pays"],
+            traced,
+        ),
+        (
+            format!("{off}it('store pays', () => {{ assert.equal(refund(2, 1), 1); }});\n"),
+            &["store pays"],
+            traced,
+        ),
+        (
+            format!("{off}describeIf(1).each(['store', 'mem'])('%s', contract);\n"),
+            &["store pays", "mem pays"],
+            traced,
+        ),
+    ] {
+        let of: String = ran
+            .iter()
+            .map(|n| format!("<testcase classname=\"{n}\" name=\"{n}\"/>"))
+            .collect();
+        let xml = format!(
+            "<testsuites><testsuite name=\"s\"><testcase classname=\"gives the rest\" name=\"gives the rest\"/>{of}</testsuite></testsuites>"
+        );
+        let text = with(&code);
+        let (is, _, why) = told(&[("pay.test.js", &text), ("kit.js", kit)], &xml);
+        assert_eq!(is, level, "{code}{ran:?}\n{why}");
     }
 }
 
@@ -1230,6 +1330,11 @@ fn a_method_of_a_foreign_object_can_be_a_test() {
         ),
         ("const kit = require('./kit');\n", "kit.step", traced),
         ("const { get } = require('./kit');\n", "get", traced),
+        (
+            "const { suiteTest } = require('./kit');\n",
+            "suiteTest",
+            traced,
+        ),
         // What is behind a call of the file's own is not looked at.
         (
             "class Log {\n  group(n, fn) {\n    fn();\n  }\n}\nconst log = new Log();\n",
@@ -1403,6 +1508,8 @@ fn what_declares_no_test_has_no_title_of_one() {
             tested,
         ),
         ("console.group('limits', $);\n", tested),
+        ("Cypress.Commands.add('limits', $);\n", tested),
+        ("bench('limits', $);\n", tested),
         // One that can be a test: by the word, from another file, and by a
         // call that is not looked into.
         (

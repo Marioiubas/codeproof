@@ -794,7 +794,7 @@ fn without_seen(
     // it is in, but its own suites do not: a wrapper's is none of them.
     let titles = left.iter().map(|(_, _, call, _)| &*call.title).collect();
     let (placed, texts) = crate::analyzer::with_all_suites(files, tests, &titles);
-    let matches = crate::observed_match::reading(texts, || {
+    let matches = crate::observed_match::reading(texts.clone(), || {
         crate::observed_match::match_results_about(Some(root), command, observed, &placed, focuses)
     });
     let mut ran: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
@@ -805,13 +805,26 @@ fn without_seen(
     }
     let of = left.iter().map(|(_, f, call, _)| (&**f, &*call.title));
     let of = of.collect();
-    for t in crate::observed_match::ruby_tests_that_passed(observed, &placed, tests, &of) {
-        ran.entry(&t.file).or_default().insert(t.line);
-    }
-    for (i, file, call, rows) in left {
+    let ruby = crate::observed_match::ruby_tests_that_passed(observed, &placed, tests, &of);
+    left.retain(|(_, file, _, rows)| {
+        let is_in = |t: &&TestCase| t.file == *file && rows.contains(&t.line);
         let of = ran.get(file.as_str());
-        if !of.is_some_and(|of| of.range(rows).next().is_some()) {
-            loose[i].1.over = Over::Call(call);
+        !(of.is_some_and(|of| of.range(rows.clone()).next().is_some())
+            || ruby.iter().any(|of| of.iter().all(is_in)))
+    });
+    // The tests of one can be declared by a function that it calls.
+    let is_open = |file: &String, rows: &std::ops::RangeInclusive<usize>| {
+        !(tests.iter()).any(|t| t.file == *file && rows.contains(&t.line))
+    };
+    let of = left.iter().filter(|(_, file, _, rows)| is_open(file, rows));
+    let of: Vec<_> = of.map(|(_, f, c, r)| (&**f, c, r.clone())).collect();
+    let passed = crate::observed_match::reading(texts, || {
+        crate::observed_match::suites_that_passed(root, command, observed, &of, &placed)
+    });
+    let mut passed = passed.into_iter();
+    for (i, file, call, rows) in &left {
+        if !(is_open(file, rows) && passed.next() == Some(true)) {
+            loose[*i].1.over = Over::Call(call.clone());
         }
     }
 }

@@ -83,7 +83,9 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    those in its body passed. Whether one did is asked of the same matching as
    for `describe`, with the wrapper read as one (`observed_match::reading`); a
    suite of RSpec is found by the titles around the test
-   (`observed_match::ruby_tests_that_passed`).
+   (`observed_match::ruby_tests_that_passed`), and one whose tests a function
+   declares by any result in it that nothing else can have made
+   (`observed_match::suites_that_passed`).
    Other tags that bind to no test (a title that is not written out, a call
    without a function, a hook, a helper) are only a limitation of the
    requirement. One at the head of a file or directly over a suite, whose

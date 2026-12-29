@@ -545,25 +545,125 @@ pub(crate) fn calls_that_passed(
     calls.iter().map(one).collect()
 }
 
+/// A suite in JavaScript: its file, the call, and the lines that it is on.
+type OfSuite<'a> = (
+    &'a str,
+    &'a crate::analyzer::TitledCall,
+    std::ops::RangeInclusive<usize>,
+);
+
+/// Whether something in each of these suites passed, whatever it is: `describe(
+/// "store", contract)`. Not if another suite or a test can have made it.
+pub(crate) fn suites_that_passed(
+    root: &Path,
+    command: Option<&str>,
+    obs: &ObservedTests,
+    suites: &[OfSuite<'_>],
+    tests: &[TestCase],
+) -> Vec<bool> {
+    let is_js = |file: &str| is_script(Language::from_path(Path::new(file)));
+    if !suites.iter().any(|(file, ..)| is_js(file)) {
+        return vec![false; suites.len()];
+    }
+    let plain = |s: &str| squeeze(&s.replace(BETWEEN, " ").replace(" > ", " "));
+    let files = suites.iter().map(|(file, ..)| *file);
+    let outside = outside::Outside::new(Some(root), command, obs, files);
+    let mut passed: BTreeSet<(Option<String>, String)> = BTreeSet::new();
+    for r in &all_results(obs) {
+        let whose = outside.whose(r.file, (r.within, r.suites), false);
+        let foreign = matches!(
+            whose,
+            Some(outside::Whose::Others | outside::Whose::Nameless)
+        );
+        if r.outcome != Outcome::Passed || r.both || foreign {
+            continue;
+        }
+        let said = JsResult::new(r);
+        let file = outside.own_or_like(said.file);
+        if file.is_none() && !said.file.is_empty() {
+            continue;
+        }
+        for of in [&said.said, &said.class] {
+            passed.insert((file.clone(), plain(&format!("{of} {}", said.name))));
+        }
+    }
+    let tests: Vec<(&TestCase, String)> = tests
+        .iter()
+        .filter(|t| is_js(&t.file))
+        .map(|t| (t, plain(&format!("{} {}", t.scope.join(" "), t.name))))
+        .collect();
+    // The project without them.
+    let mut texts = places::read_instead();
+    for (file, _, lines) in suites {
+        let text = texts.remove(*file).or_else(|| places::read(root, file));
+        let text = text.unwrap_or_default();
+        let kept = text.split('\n').enumerate();
+        let kept = kept.map(|(i, l)| if lines.contains(&(i + 1)) { "" } else { l });
+        texts.insert(file.to_string(), kept.collect::<Vec<_>>().join("\n"));
+    }
+    reading(texts, || {
+        let project = Project::new(Some(root), &[]);
+        let titles = project.titles();
+        let is_other = |title: &str| titles.is_none_or(|t| t.can_describe(title));
+        let one = |(file, call, lines): &OfSuite<'_>| {
+            let title = plain(&call.title);
+            let around = plain(&call.suites.join(" "));
+            let same = suites.iter().filter(|(_, c, _)| c.title == call.title);
+            if !is_js(file) || title.is_empty() || same.count() > 1 || is_other(&title) {
+                return false;
+            }
+            passed.iter().any(|(at, whole)| {
+                let rest = whole.strip_prefix(&around).map(str::trim_start);
+                let Some(rest) =
+                    rest.filter(|r| r.strip_prefix(&title).is_some_and(|r| r.starts_with(' ')))
+                else {
+                    return false;
+                };
+                // `store` and `store pg`.
+                let mut longer = rest.match_indices(' ').map(|(i, _)| &rest[..i]);
+                let is_test = |(t, full): &(&TestCase, String)| {
+                    !(t.file == *file && lines.contains(&t.line))
+                        && (full == whole
+                            || pattern_of(full).is_some_and(|p| fits_pattern(whole, &p)))
+                };
+                at.as_ref().is_none_or(|f| f == file)
+                    && !longer.any(|l| l.len() > title.len() && is_other(l))
+                    && !tests.iter().any(is_test)
+            })
+        };
+        suites.iter().map(one).collect()
+    })
+}
+
 /// The Ruby tests in one of the suites `of`, of a file, that passed as the
-/// results say. What declares such a suite can put words before its title or
+/// results say, each on its own or with those of which it is one. What declares such a suite can put words before its title or
 /// leave one out (`path "/a"`, `post "Pays"`: `/a post pays`), so the most of
-/// the titles around a test tell whose a result is. All around the tests is in
+/// the words around a test and in its title tell whose a result is. All around the tests is in
 /// their scopes; `of` and what is in `known` has to be there.
 pub(crate) fn ruby_tests_that_passed<'t>(
     obs: &ObservedTests,
     placed: &'t [TestCase],
     known: &[TestCase],
     of: &BTreeSet<(&str, &str)>,
-) -> Vec<&'t TestCase> {
+) -> Vec<Vec<&'t TestCase>> {
     let words = |s: &str| format!(" {} ", squeeze(s));
+    let count = |s: &str| s.split_whitespace().count();
     let mut by_title: HashMap<String, Vec<usize>> = HashMap::new();
+    // The titles around each, how many words they have, and whether they have
+    // to be there.
+    let mut around: HashMap<usize, Vec<(String, usize, bool)>> = HashMap::new();
     for (i, t) in placed.iter().enumerate() {
         if language(t) == Some(Language::Ruby) {
             by_title.entry(words(&t.name)).or_default().push(i);
+            let scope = t.scope.iter().map(|s| {
+                let must = known[i].scope.contains(s) || of.contains(&(&t.file, s));
+                (words(s), count(s), must)
+            });
+            around.insert(i, scope.collect());
         }
     }
-    let mut out = BTreeSet::new();
+    // How many results each of them has.
+    let mut out: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
     if by_title.is_empty() {
         return Vec::new();
     }
@@ -575,39 +675,52 @@ pub(crate) fn ruby_tests_that_passed<'t>(
         let whole = words(&whole);
         let ends = whole.match_indices(' ').map(|(i, _)| &whole[i..]);
         let file = r.file.trim_start_matches("./");
-        // How many of the titles around it are there, in their order; `None`
-        // where one is not that has to be.
-        let fit = |i: usize| {
+        // How many words of it are there, in their order; `None` where a
+        // title is not that has to be.
+        let fit = |i: usize, before: &str, words_in_title: usize| {
             let t = &placed[i];
+            if !(file.is_empty() || file == t.file) {
+                return None;
+            }
             // The title itself can have words of a suite.
-            let title = words(&t.name).len() - 1;
-            let (mut rest, mut found) = (&whole[..whole.len() - title], 0usize);
-            for s in &t.scope {
-                match rest.find(&words(s)) {
+            let (mut rest, mut found) = (before, words_in_title);
+            for (s, n, must) in &around[&i] {
+                match rest.find(&**s) {
                     Some(at) => {
                         // The blank behind it is the one before the next.
-                        rest = &rest[at + words(s).len() - 1..];
-                        found += 1;
+                        rest = &rest[at + s.len() - 1..];
+                        found += n;
                     }
-                    None if known[i].scope.contains(s) || of.contains(&(&t.file, s)) => {
-                        return None;
-                    }
+                    None if *must => return None,
                     None => {}
                 }
             }
-            let is_here = file.is_empty() || file == t.file;
-            is_here.then_some((found, i))
+            Some((found, i))
         };
-        let titled = ends.filter_map(|end| by_title.get(end)).flatten();
-        let mut fits: Vec<(usize, usize)> = titled.filter_map(|i| fit(*i)).collect();
-        fits.sort_unstable();
-        match fits[..] {
-            [(_, one)] => drop(out.insert(one)),
-            [.., (less, _), (most, one)] if less < most => drop(out.insert(one)),
-            _ => {}
+        let fits = ends.flat_map(|end| {
+            let before = &whole[..whole.len() - end.len() + 1];
+            let n = count(end);
+            let of = by_title.get(end).into_iter().flatten();
+            of.filter_map(move |i| fit(*i, before, n))
+        });
+        let fits: Vec<(usize, usize)> = fits.collect();
+        let most = fits.iter().map(|(n, _)| *n).max();
+        let best = fits.iter().filter(|(n, _)| Some(*n) == most);
+        let best: BTreeSet<usize> = best.map(|(_, i)| *i).collect();
+        if !best.is_empty() {
+            *out.entry(best.into_iter().collect()).or_default() += r.times.max(1);
         }
     }
-    out.into_iter().map(|i| &placed[i]).collect()
+    let mut of = Vec::new();
+    for (which, times) in out {
+        let which: Vec<&TestCase> = which.into_iter().map(|i| &placed[i]).collect();
+        // As many as there are: each has one.
+        match times >= which.len() {
+            true => of.extend(which.into_iter().map(|t| vec![t])),
+            false => of.push(which),
+        }
+    }
+    of
 }
 
 /// Whether the results name tests in the language of `file`.

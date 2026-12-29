@@ -1337,6 +1337,15 @@ fn a_directory_that_is_changed_out_of_sight_has_a_remark() {
             "cd tests\ncd ..\npushd ../b >/dev/null\npopd >/dev/null\ncd ../b\ncd -\ncd \"$PWD\"\n",
         ),
         ("a/to.sh", "cd \"$T\"\n"),
+        (
+            "a/two.sh",
+            "if [ -d ../b ]; then\n  way() { cd ../b; }\nelse\n  way() { cd .; }\nfi\nsecond() { cd \"$2\"; }\n",
+        ),
+        ("a/own.sh", "cd() { command cd ../b; }\n"),
+        (
+            "a/same.sh",
+            "cd() { builtin cd \"$1\" && export HERE=1; }\n",
+        ),
         ("a/loop.sh", "for d in ../b; do\n  cd \"$d\"\ndone\n"),
         (
             "a/.venv/bin/activate",
@@ -1360,7 +1369,13 @@ fn a_directory_that_is_changed_out_of_sight_has_a_remark() {
             (". ./lib.sh; up; pytest -q -rA", "none"),
             ("eval 'go() { cd $1; }'; go ../b; pytest -q -rA", "none"),
             ("T=../b; . ./to.sh; pytest -q -rA", "none"),
+            // Two functions of one name, one of the arguments, one called `cd`.
+            (". ./two.sh; way; pytest -q -rA", "none"),
+            (". ./two.sh; second . ../b; pytest -q -rA", "none"),
+            (". ./own.sh; cd .; pytest -q -rA", "none"),
+            (". ./same.sh; cd ../b; pytest -q -rA", "none"),
             // Where it is cannot be told.
+            (". ./same.sh; cd .; pytest -q -rA", "beside"),
             (". ./to.sh; pytest -q -rA", "beside"),
             (". ./loop.sh; pytest -q -rA", "beside"),
             (". ./lib.sh; go \"$SOME\"; pytest -q -rA", "beside"),

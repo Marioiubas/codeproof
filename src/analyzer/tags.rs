@@ -81,6 +81,8 @@ struct Called {
     title: String,
     up: Option<usize>,
     is_test: bool,
+    /// It is called by a word for a suite: `describeIf`, `suite.skip`.
+    is_suite: bool,
     /// The bytes of what is called, if it is no word that a runner has: the
     /// `describeIf(ci)` of `describeIf(ci)("x", …)`.
     wrapper: Option<(usize, usize)>,
@@ -799,8 +801,9 @@ impl<'s> Tags<'s> {
                     }
                     _ if dead => Over::CommentedOut,
                     Some(c) if begins(id, touched, c.end) => continue,
-                    Some(c) if !test_in(c.from, c.end) => Over::Call(c.of(&all)),
-                    Some(c) if !begins(id, code, code) => {
+                    Some(c) if !test_in(c.from, c.end) && !c.is_suite => Over::Call(c.of(&all)),
+                    // What it calls or is given can declare tests.
+                    Some(c) if c.is_suite || !begins(id, code, code) => {
                         Over::Suite(c.of(&all), c.from + 1, c.end + 1)
                     }
                     _ if begins(id, code, code) => continue,
@@ -948,7 +951,6 @@ fn suites_of<'c>(
 /// of a framework. All else can, as only what is behind the call would tell: a
 /// test that has its title is then not taken for one that nobody saw run.
 fn can_declare(name: &str, last: &str, title: &str, taken: &BTreeSet<&str>) -> bool {
-    let suite = ["describe", "suite"].iter().any(|s| last.starts_with(s));
     let object = name.split_once('.').map(|(object, _)| object);
     let other = match last {
         "step" | "group" | "context" => match object {
@@ -956,11 +958,23 @@ fn can_declare(name: &str, last: &str, title: &str, taken: &BTreeSet<&str>) -> b
             None => !taken.contains(last),
         },
         "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "all" | "use"
-        | "route" => title.starts_with(['/', '*']) || title.starts_with("http"),
+        | "route" => title.starts_with('/') || title == "*" || title.contains("://"),
+        "bench" | "benchmark" => true,
         _ => false,
     };
-    let global = object.is_some_and(|o| matches!(o, "process" | "console" | "window" | "document"));
-    !(suite || other || global)
+    const GLOBAL: &[&str] = &[
+        "process", "console", "window", "document", "Cypress", "gulp", "grunt",
+    ];
+    let global = object.is_some_and(|o| GLOBAL.contains(&o));
+    !(is_suite(last) || other || global)
+}
+
+/// Whether a word in small letters is one for a suite: `describeif`, and not
+/// `suitetest`.
+fn is_suite(last: &str) -> bool {
+    let rest = |s: &&str| last.strip_prefix(*s);
+    let rest = ["describe", "suite"].iter().find_map(rest);
+    rest.is_some_and(|r| !r.contains("test"))
 }
 
 /// The `step`, `group` and `context` that a script takes from another file or
@@ -1089,7 +1103,14 @@ fn titled_calls(
                 end,
                 up,
                 is_test: can_declare(name, &last, &title, &taken),
-                wrapper: (!is_known(name)).then(|| (called.start_byte(), called.end_byte())),
+                is_suite: script && is_suite(&last),
+                // The rows of an `.each` stay: they are in the titles.
+                wrapper: (!is_known(name)).then(|| {
+                    let all = text(called);
+                    let own = all.find(".each(").or(all.find(".each`"));
+                    let len = own.unwrap_or(all.len());
+                    (called.start_byte(), called.start_byte() + len)
+                }),
                 title,
             });
         }
@@ -1144,17 +1165,19 @@ pub(crate) fn with_all_suites(
     let open = that_write(files, titles);
     let jobs = super::default_analysis_options().jobs;
     let of = super::par_map(&open, jobs, |f| {
-        let of_file = by_file.get(&*f.rel_path)?;
+        let of_file = by_file.get(&*f.rel_path).cloned().unwrap_or_default();
         let tree = super::parse_guarded(f.language, &f.source).ok()?;
         let lines: Vec<&str> = f.source.lines().collect();
         let (calls, _) = titled_calls(Some(f.language), tree.root_node(), &f.source, &lines);
+        // A suite can be filled by a function: no test is seen in it.
+        let suites = calls.iter().filter(|c| c.is_suite);
+        let mut wrappers: BTreeSet<_> = suites.filter_map(|c| c.wrapper).collect();
         let calls: BTreeMap<usize, &Called> = calls.iter().map(|c| (c.from, c)).collect();
-        let mut in_order = of_file.clone();
+        let mut in_order = of_file;
         in_order.sort_by_key(|i| tests[*i].line);
         let (mut next, mut around) = (calls.values().peekable(), Vec::<&Called>::new());
-        let mut wrappers = BTreeSet::new();
         let placed = in_order.into_iter().map(|i| {
-            let row = tests[i].line - 1;
+            let row = tests[i].line.saturating_sub(1);
             while let Some(c) = next.next_if(|c| c.from < row) {
                 while around.pop_if(|o| o.end < c.from).is_some() {}
                 around.push(*c);

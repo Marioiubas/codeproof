@@ -47,6 +47,8 @@ pub(super) struct Start {
 const MAX_CALLS: usize = 8;
 const MAX_TEXTS: usize = 60;
 const MAX_PLACES: usize = 16;
+/// The most bodies of one function that are kept.
+const MAX_BODIES: usize = 4;
 const MAX_FILE: u64 = 512 * 1024;
 /// How many directories beside the project are looked at.
 pub(super) const MAX_BESIDE: usize = 2000;
@@ -109,8 +111,9 @@ struct Walk {
     vars: BTreeMap<String, String>,
     /// Those that have two.
     many: BTreeSet<String>,
-    /// The functions of the files and texts that the shell read.
-    functions: BTreeMap<String, String>,
+    /// The functions of the files and texts that the shell read, each with all
+    /// that is said of it: which one holds can depend on a condition.
+    functions: BTreeMap<String, Vec<String>>,
     /// What `$@` and `$1` are. `None` in a text with a loop or a function: no
     /// variable is known there.
     args: Option<String>,
@@ -238,7 +241,10 @@ impl Walk {
             });
             let Some((len, _)) = end else { break };
             let body = &text[all.end()..all.end() + len];
-            self.functions.insert(name.as_str().into(), body.into());
+            let of = self.functions.entry(name.as_str().into()).or_default();
+            if of.len() < MAX_BODIES && !of.iter().any(|b| b == body) {
+                of.push(body.into());
+            }
             // What is before it on the line stays.
             let head = all.as_str().trim_end_matches('{').trim_end();
             let head = head.trim_end_matches("()").trim_end();
@@ -290,13 +296,28 @@ impl Walk {
         let words: Vec<Word> = all.iter().filter(|w| !w.redirects).cloned().collect();
         let sets = words.iter().take_while(|w| setting(w).is_some()).count();
         let own = match &words[sets..] {
-            [first, rest @ ..] if matches!(&*first.text, "builtin" | "command") => rest,
+            [first, rest @ ..] if first.text == "time" => rest,
             own => own,
         };
         let Some(first) = own.first() else {
             self.set(&words);
             return from;
         };
+        // One can be called `cd`. In it, that is the shell's own: `command cd`
+        // is read as `cd`.
+        if let Some(bodies) = self.functions.remove(&first.text) {
+            let args = self.joined(own[1..].iter());
+            let args = self.args.replace(args);
+            let mut to = Vec::new();
+            for body in &bodies {
+                to.extend(self.after(body, from.clone(), depth + 1));
+            }
+            to.sort();
+            to.dedup();
+            self.args = args;
+            self.functions.entry(first.text.clone()).or_insert(bodies);
+            return to;
+        }
         match first.text.as_str() {
             "export" | "local" | "declare" | "typeset" | "readonly" => self.set(own),
             "cd" | "pushd" => {
@@ -330,15 +351,7 @@ impl Walk {
                 }
                 return to;
             }
-            name => {
-                if let Some(body) = self.functions.get(name).cloned() {
-                    let args = self.joined(own[1..].iter());
-                    let args = self.args.replace(args);
-                    let to = self.after(&body, from, depth + 1);
-                    self.args = args;
-                    return to;
-                }
-            }
+            _ => {}
         }
         from
     }
@@ -378,7 +391,14 @@ impl Walk {
         if is_here(to) {
             return vec![place(Some(here.clone()))];
         }
-        let is_two = self.many.iter().any(|n| to.text.contains(&**n));
+        // `$2` is one of the arguments, and any of them here.
+        let is_arg = |i: usize| {
+            to.text[i + 1..]
+                .trim_start_matches('{')
+                .starts_with(|c: char| c.is_ascii_digit())
+        };
+        let is_two = self.many.iter().any(|n| to.text.contains(&**n))
+            || to.text.match_indices('$').any(|(i, _)| is_arg(i));
         let quoted = to.quoted && !is_two;
         let made = self.put_in(&Word {
             quoted,
@@ -527,7 +547,7 @@ impl Walk {
             None => return self.set(&words),
             // `set -- tests ../b`
             Some("set") if own.iter().any(|w| w.text == "--") => return self.args = None,
-            Some("cd" | "pushd") => {
+            Some(name @ ("cd" | "pushd")) if !self.functions.contains_key(name) => {
                 let to = own.iter().skip(1);
                 let to = to.clone().find(|w| !matches!(&*w.text, "--" | "-P" | "-L"));
                 let there = to.zip(here.as_ref()).and_then(|(to, h)| go(h, to));
@@ -542,6 +562,21 @@ impl Walk {
                     self.unread = false;
                 }
                 *here = there;
+                return;
+            }
+            // A function of that name.
+            Some("cd" | "pushd") => {
+                if here.is_some() {
+                    let from = Place {
+                        dir: here.clone(),
+                        ..Place::default()
+                    };
+                    let args = self.args.clone();
+                    self.args.get_or_insert_default();
+                    let to = self.step(own, vec![from], depth);
+                    self.args = args;
+                    self.arrive(here, &to);
+                }
                 return;
             }
             Some("popd") => {
@@ -594,12 +629,15 @@ impl Walk {
         // Nothing is known of where it was, and why stays.
         let is_known = self.functions.contains_key(&first.text);
         if matches!(name, "." | "source" | "eval") || is_known {
-            if is_known && let Some(body) = self.functions.get(&first.text).cloned() {
+            if let Some(bodies) = self.functions.remove(&first.text) {
                 // It can start the tests as well.
                 let args = self.joined(bare[1..].iter());
                 let args = self.args.replace(args);
-                self.text(&body, true, at.clone(), depth + 1);
+                for body in &bodies {
+                    self.text(body, true, at.clone(), depth + 1);
+                }
                 self.args = args;
+                self.functions.entry(first.text.clone()).or_insert(bodies);
             }
             if at.is_some() {
                 let from = Place {

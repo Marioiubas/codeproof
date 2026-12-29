@@ -140,6 +140,14 @@ matching as those of `describe`; every other call of a title is one that can be
 its test; and a directory is followed through functions, sourced scripts and `cd
 -` instead of being guessed from the words of a text.
 
+**A third review**, of these rules, found no high and five mediums. Three were
+runs that were refused although they happened: two verbs of one path in RSpec, a
+`describe` whose tests a shared function declares, and wrappers that change the
+title of a suite. Two were credit that rc.11 gives as well: a shell function that
+is declared twice, under a condition, and a suite with the same words as a test.
+All are corrected, with tests, but for the wrappers that change a title, which
+are among the limitations.
+
 **What was thrown away.** A first version took an element of a table for a value
 of the tested code (T5) and credited tests that compare their own tables. It was
 taken back.
@@ -236,13 +244,26 @@ unless a finding above closes them. New or more exactly known:
 - JavaScript: a call of the same title that declares no test (`log.group("pays",
   …)`) takes the credit from a wrapped test that ran. Two suites of one title in
   two files are not told apart by a result that names no file.
+- JavaScript: a wrapper that changes the title of its suite
+  (`forEachDb("store", …)` makes `store pg`) is not known by it, and a tag over
+  it keeps the level at `traced`. Put the tag over the tests in it. The same
+  holds for a suite whose tests a function declares when another suite of the
+  project can have its title.
+- Many tests of one title under a tagged suite of a wrapper are matched twice, and
+  the matching of one title grows with the square of its tests: some seconds for
+  800 of them. A test with very many words in its name takes up to three times as
+  long as in rc.11.
+- Ruby: a shared example of another file is not looked at when a suite of a
+  wrapper has the same titles.
 - Ruby: a suite of a wrapper that did not run is credited when one of the same
   title, put together when it runs, has a test of the same name and passed. A
   tag on a call whose first text is not in the results (`response "201", …`), or
   that is around `run_test!` only, keeps the level at `traced`.
 - A directory that is one or the other by a condition is inconclusive also where
   the run was here. One that comes from the output of a command or from the
-  environment leaves a remark, as do results that name no file (TAP).
+  environment leaves a remark, as do results that name no file (TAP). An alias, a
+  `trap` and a command that is named by a variable (`$GO ../b`) are not followed,
+  and a run that they lead away has no remark.
 - Makefiles: the lines of a recipe under `ifdef` are all taken to run, and a
   variable that is set without `export` before `make` is taken to reach it. Where
   one of them leads to a member beside with the same test, a run here is refused.
