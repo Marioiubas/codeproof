@@ -12,9 +12,13 @@
 //! method. A local function or an
 //! `async` lambda in a variable is read in the same way: what it checks counts
 //! where a call of it does.
+//!
+//! Which methods give a task is known by their names alone, so a call of a
+//! library's assertion ([`super::csharp::is_of_library`]) is none of them,
+//! whatever methods of that name the project has.
 
-use super::common::{Assertion, ChainMemo};
-use super::csharp::assertion_in;
+use super::common::{Assertion, ChainMemo, Link};
+use super::csharp::{assertion_in, is_of_library};
 use super::inert::{Span, callee, short, span};
 use super::node_text;
 use crate::walk::preorder_with;
@@ -82,7 +86,9 @@ fn ignores(function: Node<'_>, source: &str) -> bool {
     let (Some(given), Some(body)) = parts else {
         return false;
     };
-    let name = node_text(given, source).trim_matches(['(', ')', ' ']);
+    // `(t, state) => …`: the task is the first.
+    let given = node_text(given, source).trim_matches(['(', ')', ' ']);
+    let name = given.split(',').next().unwrap_or(given).trim();
     let name = name.rsplit(' ').next().unwrap_or(name);
     let mut words = node_text(body, source).split(|c: char| !c.is_alphanumeric() && c != '_');
     function.kind() == "lambda_expression" && !words.any(|w| w == name)
@@ -249,19 +255,24 @@ pub(super) fn dropped<'t>(
                 let name = f.map_or("", last_name);
                 let object = f.filter(|f| f.kind() == "member_access_expression");
                 let object = object.and_then(|f| part(f, "expression"));
-                // `mock.Verify(x => …)` of Moq, in a project with a `Verify` of
-                // its own that gives a task. Any other name is the project's.
                 let first = || part(n, "arguments")?.named_child(0)?.named_child(0);
-                let library = object.is_some_and(|o| node_text(o, source) != "this")
-                    && name == "Verify"
-                    && first().is_none_or(|a| a.kind() == "lambda_expression")
-                    && matches!(assertion_in(n, source, &memo), Assertion::Yes);
+                // `Assert.Contains(…)` in a project with a `Contains` of its
+                // own that gives a task.
+                let library = is_of_library(n, source, &memo);
                 let whole = f.map_or("", |f| node_text(f, source));
-                // `await h?.Check()` is read as `(await h)?.Check()`.
+                // `await h?.Self()?.Check()` is read as `(await h)?.…`.
                 let waits = f.is_some_and(|f| {
                     f.kind() == "conditional_access_expression"
-                        && f.named_child(0)
-                            .is_some_and(|c| c.kind() == "await_expression")
+                        && memo.resolve(2, f, |c| match (c.kind(), c.named_child(0)) {
+                            ("await_expression", _) => Link::Done(true),
+                            (
+                                "conditional_access_expression"
+                                | "invocation_expression"
+                                | "member_access_expression",
+                                Some(on),
+                            ) => Link::Next(on),
+                            _ => Link::Done(false),
+                        })
                 });
                 let to = if waits { To::Read } else { to };
                 if !library && tasks.contains(name) {
@@ -281,6 +292,8 @@ pub(super) fn dropped<'t>(
                     ("ContinueWith", true) if first().is_some_and(|f| ignores(f, source)) => {
                         (To::Nowhere, To::Read)
                     }
+                    // Of `WhenAny` it is the task that was over first.
+                    ("Unwrap", true) if matches!(to, To::Awaited) => (To::Read, To::Read),
                     (
                         "ConfigureAwait" | "GetAwaiter" | "AsTask" | "WaitAsync" | "Preserve"
                         | "Unwrap" | "ContinueWith" | "ToArray" | "ToList" | "ToImmutableArray",

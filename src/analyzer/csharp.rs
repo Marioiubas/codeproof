@@ -495,19 +495,7 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
     if class_last == "Assert" && matches!(name, "Inconclusive" | "Ignore" | "Pass") {
         return Link::Done(false);
     }
-    if matches!(
-        class_last,
-        "Assert"
-            | "ClassicAssert"
-            | "CollectionAssert"
-            | "StringAssert"
-            | "FileAssert"
-            | "DirectoryAssert"
-            // Shouldly: `Should.Throw<T>(…)`, `Should.NotThrow(…)`.
-            | "Should"
-            // NSubstitute: `Received.InOrder(() => …)`.
-            | "Received"
-    ) {
+    if is_assertion_class(class_last) {
         return Link::Done(true);
     }
     // Moq: `Verify(x => x.Save(), Times.AtLeast(0))` holds of any number.
@@ -561,10 +549,36 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
     if name == "Should"
         || (name == "VerifyLog" && on_logger(c))
         || (name.starts_with("Should") && recv.is_some())
-        || matches!(
+        || name == "Verify"
+        || is_exact_assertion(name)
+    {
+        return Link::Done(true);
+    }
+    called_on(recv).map_or(Link::Done(false), Link::Next)
+}
+
+fn is_assertion_class(name: &str) -> bool {
+    matches!(
+        name,
+        "Assert"
+            | "ClassicAssert"
+            | "CollectionAssert"
+            | "StringAssert"
+            | "FileAssert"
+            | "DirectoryAssert"
+            // Shouldly: `Should.Throw<T>(…)`, `Should.NotThrow(…)`.
+            | "Should"
+            // NSubstitute: `Received.InOrder(() => …)`.
+            | "Received"
+    )
+}
+
+/// The names of libraries' assertions that are methods of what they check.
+/// `Verify` is not one: many projects have their own.
+fn is_exact_assertion(name: &str) -> bool {
+    matches!(
             name,
-            "Verify"
-                | "VerifyAll"
+            "VerifyAll"
                 | "VerifyNoOtherCalls"
                 | "Received"
                 | "DidNotReceive"
@@ -598,21 +612,108 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
         // FakeItEasy: `A.CallTo(…).MustHaveHappenedOnceExactly()`.
         || name.starts_with("MustHaveHappened")
         || name.starts_with("MustNotHaveHappened")
-    {
-        return Link::Done(true);
+}
+
+/// Down the chain: `x.Should().Be(y)`, `sub.Received().Send(m)`.
+fn called_on(recv: Option<Node<'_>>) -> Option<Node<'_>> {
+    let recv = recv?;
+    match recv.kind() {
+        "member_access_expression" => recv.child_by_field_name("expression"),
+        _ => Some(recv),
     }
-    // Down the chain: `x.Should().Be(y)`, `sub.Received().Send(m)`.
-    match recv
-        .filter(|r| r.kind() == "invocation_expression")
-        .or_else(|| {
-            recv.filter(|r| r.kind() == "member_access_expression")
-                .and_then(|r| r.child_by_field_name("expression"))
+    .filter(|r| r.kind() == "invocation_expression")
+}
+
+/// Whether a call is an assertion of a library and none of the project's, by
+/// what it is called on or by its exact name: `Assert.Equal(…)`,
+/// `x.ShouldBe(…)`, `x.Should().Be(…)`, `mock.VerifyAll()`. Not one that only
+/// looks like it (`order.ShouldBePaid()`), and none that gives a task, which
+/// says so in its name: `Assert.ThrowsAsync(…)`.
+pub(super) fn is_of_library(n: Node<'_>, source: &str, memo: &ChainMemo) -> bool {
+    fn parts<'t, 's>(c: Node<'t>, source: &'s str) -> Option<(&'s str, Option<Node<'t>>)> {
+        let f = c.child_by_field_name("function")?;
+        let name = node_text(f.child_by_field_name("name")?, source);
+        let name = name.split('<').next().unwrap_or(name).trim();
+        Some((name, f.child_by_field_name("expression")))
+    }
+    let Some((name, on)) = parts(n, source) else {
+        return false;
+    };
+    // `sub.Received().SendAsync(m)` of NSubstitute checks at once.
+    let received = || {
+        let on = called_on(on).and_then(|c| parts(c, source));
+        on.is_some_and(|(name, _)| name.contains("Receive"))
+    };
+    matches!(assertion_in(n, source, memo), Assertion::Yes)
+        && (!name.ends_with("Async") || received())
+        && memo.resolve(1, n, |c| {
+            let Some((name, on)) = parts(c, source) else {
+                return Link::Done(false);
+            };
+            let class = on.map_or("", |o| node_text(o, source).trim());
+            // Moq's own takes `x => …` or nothing.
+            let moq = || {
+                let given = c.child_by_field_name("arguments");
+                let given = given.and_then(|a| a.named_child(0)?.named_child(0));
+                given.is_none_or(|a| {
+                    let of = a.child_by_field_name("parameters");
+                    of.is_some_and(|p| node_text(p, source) != "()")
+                })
+            };
+            if is_assertion_class(class.rsplit('.').next().unwrap_or(class))
+                || name == "Should"
+                || is_exact_assertion(name)
+                || is_shouldly(name)
+                || name == "Verify" && moq()
+            {
+                return Link::Done(class != "this");
+            }
+            called_on(on).map_or(Link::Done(false), Link::Next)
         })
-        .filter(|r| r.kind() == "invocation_expression")
-    {
-        Some(next) => Link::Next(next),
-        None => Link::Done(false),
-    }
+}
+
+/// The checks of Shouldly. Another `x.ShouldBePaid()` is the project's own.
+fn is_shouldly(name: &str) -> bool {
+    let Some(check) = name.strip_prefix("Should") else {
+        return false;
+    };
+    let check = check.strip_prefix("Not").unwrap_or(check);
+    matches!(
+        check,
+        "AllBe"
+            | "Be"
+            | "BeAssignableTo"
+            | "BeEmpty"
+            | "BeEquivalentTo"
+            | "BeFalse"
+            | "BeGreaterThan"
+            | "BeGreaterThanOrEqualTo"
+            | "BeInOrder"
+            | "BeInRange"
+            | "BeLessThan"
+            | "BeLessThanOrEqualTo"
+            | "BeNegative"
+            | "BeNull"
+            | "BeNullOrEmpty"
+            | "BeNullOrWhiteSpace"
+            | "BeOfType"
+            | "BeOneOf"
+            | "BePositive"
+            | "BeSameAs"
+            | "BeSubsetOf"
+            | "BeTrue"
+            | "BeUnique"
+            | "Contain"
+            | "ContainKey"
+            | "ContainKeyAndValue"
+            | "EndWith"
+            | "HaveFlag"
+            | "HaveSingleItem"
+            | "Match"
+            | "SatisfyAllConditions"
+            | "StartWith"
+            | "Throw"
+    )
 }
 
 /// The checks of Playwright's `Expect(…)`, which fail the test. Another
