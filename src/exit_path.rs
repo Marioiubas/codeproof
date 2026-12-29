@@ -143,6 +143,11 @@ impl Run {
         }
     }
 
+    /// Whether it is only the first runner that the text names: there may be others.
+    pub(crate) fn is_a_name(&self) -> bool {
+        matches!(&self.fate, Fate::Unread(why) if why == NAMED)
+    }
+
     /// Where its sum goes: pytest prints it to the first of the streams, and
     /// unittest to the second. Of others that is not asked, and both count.
     fn sum_goes(&self) -> To {

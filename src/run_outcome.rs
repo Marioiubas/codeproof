@@ -1257,8 +1257,9 @@ pub(crate) fn judge(
         sums.filter(|s| run_lines::ends(s.by, by)).count()
     };
     let runs = run_lines::with_tests(&said.started.runs);
-    let is_only = said.started.programs <= said.started.runs.len()
-        && said.started.runs.iter().all(|r| r.by == By::Pytest);
+    let is_its = |r: &Run| r.by == By::Pytest && !r.is_a_name();
+    let is_only =
+        said.started.programs <= said.started.runs.len() && said.started.runs.iter().all(is_its);
     let open = run_lines::without_sum(&runs, is_only, streams, ended);
     let (missing, open) = match open {
         Some((_, line)) if line.is_missing => (Some(line.text), None),

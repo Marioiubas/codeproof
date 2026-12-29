@@ -542,6 +542,10 @@ fn a_sum_hides_no_later_run() {
         cases.push(("pytest -s", "pytest", framed, "pass"));
     }
     cases.push(("pytest --co -q && pytest -q", "pytest", list.into(), NO));
+    // The points of Cargo, where both are only named.
+    let cargo = "\nrunning 2 tests\n..\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+    let named = "make test # pytest -q && cargo test -q";
+    cases.push((named, "make", then(ok, cargo), "pass"));
     for (command, name, out, want) in &cases {
         let (got, report) = verdict(command, &[], &[(*name, out.as_str())]);
         if got != *want {
