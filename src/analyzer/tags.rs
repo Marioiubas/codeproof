@@ -787,14 +787,18 @@ impl<'s> Tags<'s> {
             } else {
                 t.row
             };
+            // Among the rows that a decorator gives to the test below it.
+            let inside = matches!(self.row(t.row), Row::Attribute(from) if from < t.row);
             let (code, dead) = below[t.row];
+            // What is declared below begins with its attributes.
+            let end = [touched, code].iter().filter_map(|r| reach.get(r)).max();
+            let end = end.map_or(code, |end| code.max(*end));
             let suite = open.iter().rfind(|c| c.from < t.row);
             let suite = suite.map(|c| c.title.as_str());
             for id in t.ids.iter().filter(|id| !within(id, t.row)) {
                 // Over something with tests in it, or above all of the file.
                 let described = by_id.contains_key(id.as_str())
-                    && (head.is_none_or(|head| t.row < head)
-                        || test_in(code, reach.get(&code).copied().unwrap_or(code)));
+                    && (head.is_none_or(|head| t.row < head) || !inside && test_in(t.row, end));
                 let over = match calls.get(&touched).or(around).copied() {
                     _ if dead && self.dead_name(t.row).is_some_and(|n| is_live(id, n, suite)) => {
                         continue;
@@ -803,11 +807,13 @@ impl<'s> Tags<'s> {
                     Some(c) if begins(id, touched, c.end) => continue,
                     Some(c) if !test_in(c.from, c.end) && !c.is_suite => Over::Call(c.of(&all)),
                     // What it calls or is given can declare tests.
-                    Some(c) if c.is_suite || !begins(id, code, code) => {
+                    Some(c) if c.is_suite || !begins(id, t.row, code) => {
                         Over::Suite(c.of(&all), c.from + 1, c.end + 1)
                     }
-                    _ if begins(id, code, code) => continue,
-                    _ if alone && test_in(code, code) => Over::Apart,
+                    // Its attributes may stand on lines of their own, and be
+                    // where it begins.
+                    _ if begins(id, t.row, code) => continue,
+                    _ if (alone || inside) && test_in(t.row, code) => Over::Apart,
                     // `}); // @req(X)`
                     _ if t.trailing && ends.contains(&t.row) => Over::Apart,
                     _ if described => continue,
