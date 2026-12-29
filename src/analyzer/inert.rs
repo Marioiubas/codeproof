@@ -1723,7 +1723,7 @@ impl Guarded<'_> {
 
 /// `load(2).then((v) => { expect(v).toBe(4); done(); })`: the name of what
 /// the last step of a chain calls at its end, and what of the chain may fail
-/// without anything of that: its start, and functions within the steps.
+/// without anything of that: its start, and what is no statement of its own.
 fn ending<'t>(chain: Node<'t>, source: &'t str) -> Option<(&'t str, Vec<Span>)> {
     let (mut n, mut last, mut rest) = (chain, None, Vec::new());
     while let Some(f) = callee(n)
@@ -1737,34 +1737,40 @@ fn ending<'t>(chain: Node<'t>, source: &'t str) -> Option<(&'t str, Vec<Span>)> 
             "statement_block" => named(body),
             _ => vec![body],
         };
-        // `if (v) expect(v).toBe(4);`, `v && expect(v).toBe(4)` may check nothing.
-        let runs = |s: &Node<'_>| {
-            let whole = s.kind() == "expression_statement";
-            let kind = s
-                .named_child(0)
-                .filter(|_| whole)
-                .map_or(s.kind(), |e| e.kind());
-            !kind.ends_with("_statement")
-                && !matches!(kind, "binary_expression" | "ternary_expression")
-        };
-        if !all.iter().all(runs) {
-            return None;
+        // Only a check that is a statement of its own is sure to be made.
+        for s in &all {
+            let mut e = *s;
+            while matches!(
+                e.kind(),
+                "expression_statement" | "return_statement" | "await_expression"
+            ) && let Some(inner) = e.named_child(0)
+            {
+                e = inner;
+            }
+            let own = usize::from(e.kind() == "call_expression");
+            rest.push((e.start_byte() + own, e.end_byte()));
         }
         if last.is_none() {
-            let end = *all.last()?;
-            let end = short(end, source)?.trim_end_matches(';');
-            last = Some(end.strip_suffix("()").filter(|name| {
+            let end = short(*all.last()?, source)?.trim_end_matches(';');
+            let end = end.strip_prefix("return ").unwrap_or(end);
+            let end = end.strip_suffix("()").or(end.strip_suffix("(null)"));
+            last = Some(end.filter(|name| {
                 name.chars()
                     .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
             })?);
         }
+        // `if (!v) return;` leaves out what comes after it.
+        let (mut leaves, whole) = (false, all.last().map(|l| l.id()));
         preorder(*step, |c, _| {
-            if c.id() != step.id() && is_closure(c, source) {
-                rest.push(span(c));
-                return Visit::Skip;
+            leaves |= c.kind() == "return_statement" && Some(c.id()) != whole;
+            match c.id() != step.id() && is_closure(c, source) {
+                true => Visit::Skip,
+                false => Visit::Descend,
             }
-            Visit::Descend
         });
+        if leaves {
+            return None;
+        }
         n = object;
     }
     rest.push(span(n));

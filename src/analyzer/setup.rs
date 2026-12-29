@@ -430,7 +430,11 @@ fn jvm(dir: &Path, d: &mut Directory) {
             read(p).is_none_or(|t| names_asserts(&t) || elsewhere.iter().any(|w| t.contains(w)))
         });
     d.maven = earlier::is_file(&dir.join("pom.xml"));
-    d.maven_unread = d.maven && maven_unread(dir);
+    if d.maven {
+        let poms = poms(dir);
+        d.maven_unread = maven_unread(dir, &poms);
+        d.asserts_unsure |= poms.0.iter().any(|t| names_asserts(t));
+    }
     d.gradle = [
         "build.gradle",
         "build.gradle.kts",
@@ -456,55 +460,57 @@ fn without_xml_comments(text: &str) -> String {
 /// Whether the `pom.xml` of a directory, or one it inherits from, says which
 /// classes Surefire runs, or was not read. What Surefire leaves out when
 /// nothing is said, it runs when either list is given.
-fn maven_unread(dir: &Path) -> bool {
+fn maven_unread(dir: &Path, poms: &(Vec<String>, bool)) -> bool {
+    const SAYS: &[&str] = &[
+        "<include",
+        "<exclude",
+        "<test>",
+        "surefire.",
+        "suiteXmlFile",
+    ];
     let options = read(&dir.join(".mvn/maven.config")).unwrap_or_default();
-    if options.contains("test") || options.contains("surefire") {
-        return true;
-    }
-    let mut at = dir.join("pom.xml");
-    for _ in 0..8 {
-        let Some(text) = read(&at) else { return true };
+    let says = |t: &String| SAYS.iter().any(|w| t.contains(w));
+    options.contains("test") || options.contains("surefire") || poms.1 || poms.0.iter().any(says)
+}
+
+/// The `pom.xml` of a directory and those it inherits from, without their
+/// comments, and whether one of them was not read.
+fn poms(dir: &Path) -> (Vec<String>, bool) {
+    let (mut all, mut at) = (Vec::new(), dir.join("pom.xml"));
+    while all.len() < 8 {
+        let Some(text) = read(&at) else {
+            return (all, true);
+        };
         let text = without_xml_comments(&text);
-        const SAYS: &[&str] = &[
-            "<include",
-            "<exclude",
-            "<test>",
-            "surefire.",
-            "suiteXmlFile",
-        ];
-        if SAYS.iter().any(|w| text.contains(w)) {
-            return true;
-        }
+        all.push(text.clone());
         let Some((_, parent)) = text.split_once("<parent>") else {
-            return false;
+            return (all, false);
         };
         let parent = parent.split("</parent>").next().unwrap_or(parent);
         let tag = |name: &str| {
             let (_, v) = parent.split_once(&format!("<{name}>"))?;
             Some(v.split('<').next().unwrap_or(v).trim())
         };
-        if parent.contains("<relativePath/>") || parent.contains("<relativePath />") {
-            return true;
+        let path = tag("relativePath").unwrap_or("../pom.xml");
+        if path.is_empty()
+            || ["<relativePath/>", "<relativePath />"]
+                .iter()
+                .any(|w| parent.contains(w))
+        {
+            break;
         }
-        let next = at.parent().unwrap_or(dir).join(match tag("relativePath") {
-            Some("") => return true,
-            Some(p) => p,
-            None => "../pom.xml",
-        });
-        let next = if earlier::is_dir(&next) {
-            next.join("pom.xml")
-        } else {
-            next
-        };
+        let mut next = at.parent().unwrap_or(dir).join(path);
+        if earlier::is_dir(&next) {
+            next = next.join("pom.xml");
+        }
         // One from a repository, whatever is in the directory above.
         let own = tag("artifactId").map(|a| format!("<artifactId>{a}</artifactId>"));
-        let found = read(&next).is_some_and(|t| own.is_some_and(|a| t.contains(&a)));
-        if !found {
-            return true;
+        if !read(&next).is_some_and(|t| own.is_some_and(|a| t.contains(&a))) {
+            break;
         }
         at = next;
     }
-    true
+    (all, true)
 }
 
 /// What a command has to do with pytest.
