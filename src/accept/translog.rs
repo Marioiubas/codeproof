@@ -594,6 +594,28 @@ pub fn cosign(
     Ok(out)
 }
 
+/// Refuses `previous` unless the witness with `key`, or with the public key of
+/// one of its `former` ones, countersigned it. Whoever hands over a shorter or
+/// unsigned one would choose how much of the history is looked at.
+pub fn witnessed_before(
+    path: &Path,
+    previous: &Checkpoint,
+    key: &Path,
+    former: &[std::path::PathBuf],
+) -> Result<()> {
+    let mut own = tempfile::NamedTempFile::new()?;
+    own.write_all(&crate::signer::SignerRef::parse(key)?.public_key_pem()?)?;
+    let mut keys = former.to_vec();
+    keys.push(own.path().to_path_buf());
+    if countersigned(&read(path)?, previous, &keys)?.0 == 0 {
+        bail!(
+            "refusing to witness: the previous checkpoint ({} entries) has no valid signature of this witness. Give the one that `audit cosign` wrote for you; if your key changed since, name the old public key with --former-key; the first time, leave --previous out",
+            previous.size
+        );
+    }
+    Ok(())
+}
+
 /// Key ids a revocation record revokes: `revoked_key_ids`, or a single
 /// `key_id` in records written before 0.33.
 pub fn revoked_ids(record: &Value) -> Vec<String> {
