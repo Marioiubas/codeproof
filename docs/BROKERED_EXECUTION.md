@@ -67,6 +67,10 @@ Every command is a broker session in the broker's hash-chained audit log
   (`NODE_V8_COVERAGE`, which needs a host directory) is refused in this
   mode; use `[project].coverage_command` output in another mode or
   `--coverage <file>` ingestion.
+- The command runs in a copy of the project. In its output and its results
+  files, paths of that copy are read, and shown in the report, as those of the
+  project (1.0.0-rc.13; the same for the directory where a container has the
+  project). A path anywhere else stays as it is.
 - A command sees no `.git`, so a test that asks git about its repository
   fails or skips.
 - Give `CODEPROOF_BROKER` an absolute path: the broker is started from the

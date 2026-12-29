@@ -378,7 +378,12 @@ pub(crate) fn run_command_leaving_out(
     let (out, err) = (recv(out_rx), recv(err_rx));
     let output_truncated = timed_out || out.cut.is_some() || err.cut.is_some();
     let cut = [out.cut, err.cut];
-    let (stdout, stderr) = (out.text, err.text);
+    let copy = isolated_workspace.as_ref().map(|w| w.path());
+    let copy = copy.or(brokered.as_ref().map(|(w, ..)| w.root.as_path()));
+    let [stdout, stderr] = [out.text, err.text].map(|text| match copy {
+        Some(copy) => in_project(text, copy, policy, working_dir),
+        None => text,
+    });
     let mut exit_code = if timed_out { -1 } else { exit_code };
     let mut broker_evidence = None;
     if let Some((_, request, res_path)) = &brokered {
@@ -454,6 +459,49 @@ pub(crate) fn run_command_leaving_out(
             .map(Workspace::Isolated)
             .or(brokered.map(|(ws, _, _)| Workspace::Staged(ws))),
     ))
+}
+
+/// What a run in a copy of the project printed, or wrote to a results file, with
+/// the paths of the project itself: those below the copy, or below the place
+/// where a container has it. A path that is elsewhere stays as it is.
+pub(crate) fn in_project(
+    text: String,
+    copy: &Path,
+    policy: &ExecutionPolicy,
+    root: &Path,
+) -> String {
+    let real = crate::paths::canonicalize(copy).unwrap_or_default();
+    let mounted = policy
+        .isolation
+        .as_ref()
+        .filter(|_| policy.mode == ExecutionMode::Isolated);
+    let mounted = Path::new(mounted.map_or("", |c| c.workdir_mount.trim_end_matches('/')));
+    let mut text = text;
+    // `/private/var/x` has `/var/x` in it.
+    for from in [real.as_path(), copy, mounted] {
+        let (from, to) = (from.to_string_lossy(), root.to_string_lossy());
+        if from.is_empty() || from == to || !text.contains(&*from) {
+            continue;
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(&*from) {
+            let (before, behind) = (&rest[..at], &rest[at + from.len()..]);
+            let is_name = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
+            // `/x/workspace` and `/workspace2` are others; `/workspace.` ends a
+            // sentence.
+            let more = behind.trim_start_matches('.');
+            let is_it = !before
+                .ends_with(|c: char| is_name(c) || c == '/' && !before.ends_with("//"))
+                && !more.starts_with(is_name);
+            out.push_str(before);
+            out.push_str(if is_it { &to } else { &from });
+            rest = behind;
+        }
+        out.push_str(rest);
+        text = out;
+    }
+    text
 }
 
 /// The copy of the tree a command ran in, where it left its files. Removed
@@ -984,6 +1032,39 @@ fn tail_lines(text: &str, max_lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Only whole paths are those of the copy, and only where it is.
+    // @req(CP-80)
+    #[test]
+    fn paths_of_the_copy_are_those_of_the_project() {
+        let d = tempfile::tempdir().unwrap();
+        let copy = d.path().join("ws");
+        std::fs::create_dir(&copy).unwrap();
+        let real = crate::paths::canonicalize(&copy).unwrap();
+        let mut policy = ExecutionPolicy::trusted_local();
+        policy.mode = ExecutionMode::Isolated;
+        policy.isolation = Some(crate::exec::ContainerIsolationConfig::for_image("x"));
+        let root = Path::new("/home/me/app");
+        let at = |p: &Path| p.display().to_string();
+        for (from, is_it) in [
+            (at(&copy), true),
+            (at(&real), true),
+            ("/workspace".to_string(), true),
+            (at(d.path()), false),
+            ("/srv/workspace".to_string(), false),
+            ("/workspace2".to_string(), false),
+            ("/workspace.old".to_string(), false),
+        ] {
+            let to = if is_it { "/home/me/app" } else { &from };
+            let text = |p: &str| format!("rootdir: {p}\n{p}/a.py:3: x\nsee file://{p}/b, {p}.\n");
+            let got = in_project(text(&from), &copy, &policy, root);
+            assert_eq!(got, text(to), "{from}");
+        }
+        // The broker has it nowhere else.
+        policy.mode = ExecutionMode::Brokered;
+        let kept = in_project("rootdir: /workspace\n".into(), &copy, &policy, root);
+        assert_eq!(kept, "rootdir: /workspace\n");
+    }
 
     // @req(CP-66)
     #[test]

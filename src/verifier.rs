@@ -983,8 +983,17 @@ fn run_baseline_tests(
     let expected = expected::Run::read(stdout, stderr);
     let mut summary = exec.into_summary_in(cmd, Some(root));
     let results_root = workspace.as_ref().map_or(root, |w| w.path());
-    let imported =
-        crate::results_import::import_new(results_root, &config.project.results, started, &there);
+    let in_project = |text: String| match &workspace {
+        Some(w) => crate::runner::in_project(text, w.path(), policy, root),
+        None => text,
+    };
+    let imported = crate::results_import::import_of_copy(
+        results_root,
+        &config.project.results,
+        started,
+        &there,
+        in_project,
+    );
     // A results file knows better than what the console says of the run. And
     // files without one test that ran say that none did, unless the console
     // knows of others (1.0.0-rc.6 audit: they passed without a requirement).

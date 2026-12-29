@@ -121,6 +121,18 @@ pub fn import_new(
     since: SystemTime,
     before: &Before,
 ) -> Imported {
+    import_of_copy(root, patterns, since, before, |text| text)
+}
+
+/// [`import_new`] of a run in a copy of the project: `in_project` puts the paths
+/// of the project in the place of those of the copy.
+pub(crate) fn import_of_copy(
+    root: &Path,
+    patterns: &[String],
+    since: SystemTime,
+    before: &Before,
+    mut in_project: impl FnMut(String) -> String,
+) -> Imported {
     // The run is over when its results are read: a later timestamp cannot
     // have been written by it.
     let until = SystemTime::now();
@@ -195,7 +207,7 @@ pub fn import_new(
             }
         };
         read += 1;
-        let mut parsed = parse(&text);
+        let mut parsed = parse(&in_project(text));
         if let Some(p) = &mut parsed
             && let Some((n, last)) = without_old(&mut p.results, since)
         {
