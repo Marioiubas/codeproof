@@ -60,6 +60,7 @@ type Member<'s> = (&'s str, &'s str);
 struct Class<'s> {
     mocks: HashSet<&'s str>,
     stubs: HashSet<Member<'s>>,
+    statics: bool,
     /// Its set-up runs something else, or may: it extends another class.
     open: bool,
 }
@@ -125,8 +126,13 @@ struct Reading<'a, 't, 's> {
     source: &'s str,
     helpers: &'a helpers::FileHelpers,
     imports: &'a Imports<'s>,
-    mocks: HashSet<&'s str>,
+    /// Those of the classes around, which every test of them shares.
+    outer: Vec<&'a HashSet<&'s str>>,
+    /// What the body makes a mock, and what it makes none.
+    own: HashMap<&'s str, bool>,
     stubs: HashSet<Member<'s>>,
+    /// A static method was stubbed: of which class is not looked at.
+    statics: bool,
     /// Everything is on the list.
     closed: bool,
     /// None of the project's own objects is made or used.
@@ -150,14 +156,16 @@ impl<'a, 't, 's> Reading<'a, 't, 's> {
         source: &'s str,
         helpers: &'a helpers::FileHelpers,
         imports: &'a Imports<'s>,
-        mocks: HashSet<&'s str>,
+        outer: Vec<&'a HashSet<&'s str>>,
     ) -> Self {
         Self {
             source,
             helpers,
             imports,
-            mocks,
+            outer,
+            own: HashMap::new(),
             stubs: HashSet::new(),
+            statics: false,
             closed: true,
             plain: true,
             calls: Vec::new(),
@@ -185,7 +193,9 @@ impl<'a, 't, 's> Reading<'a, 't, 's> {
     fn mock(&self, n: Node<'_>) -> Option<&'s str> {
         let name = text(n, self.source);
         let name = name.strip_prefix("this.").unwrap_or(name);
-        self.mocks.get(name).copied()
+        let own = self.own.get_key_value(name).map(|(m, is)| (*m, *is));
+        let outer = || Some((*self.outer.iter().find_map(|all| all.get(name))?, true));
+        own.or_else(outer).filter(|(_, is)| *is).map(|(m, _)| m)
     }
 
     fn take(&mut self, n: Node<'_>) {
@@ -209,7 +219,7 @@ impl<'a, 't, 's> Reading<'a, 't, 's> {
                 if makes_mock(value, self.source) {
                     self.is_mock(name, value);
                 } else {
-                    self.mocks.remove(name);
+                    self.own.insert(name, false);
                     self.locals.push((name, value.byte_range()));
                 }
                 true
@@ -275,10 +285,11 @@ impl<'a, 't, 's> Reading<'a, 't, 's> {
 
     fn is_mock(&mut self, name: &'s str, made: Node<'t>) {
         self.take(made);
-        self.mocks.insert(name);
+        self.own.insert(name, true);
         if text(made, self.source).contains("mockStatic(") {
             let of = args(made).first().map_or("", |a| text(*a, self.source));
-            self.mocks.extend(of.strip_suffix(".class"));
+            self.own
+                .extend(of.strip_suffix(".class").map(|m| (m, true)));
         }
     }
 
@@ -337,11 +348,8 @@ impl<'a, 't, 's> Reading<'a, 't, 's> {
                     if first[0].kind() == "method_reference" {
                         self.take(first[0]);
                     }
-                    if self.stubs.insert((mock, "*")) {
-                        let classes = self.mocks.iter();
-                        let classes = classes.filter(|m| m.starts_with(char::is_uppercase));
-                        self.stubs.extend(classes.map(|m| (*m, "*")));
-                    }
+                    self.stubs.insert((mock, "*"));
+                    self.statics = true;
                     return names.len() > 1 && names[1..].iter().all(|n| *n == "thenReturn");
                 }
                 self.calls
@@ -501,10 +509,17 @@ impl<'s> Classes<'s> {
                 || m.child_by_field_name("name")
                     .is_some_and(|n| text(n, source) == "setUp");
             if let Some(body) = m.child_by_field_name("body").filter(|_| sets_up) {
-                let r = Reading::new(source, helpers, imports, of.mocks.clone()).body(body);
+                let r = Reading::new(source, helpers, imports, vec![&of.mocks]).body(body);
                 of.open |= !(r.closed && r.plain && r.calls.is_empty());
-                of.mocks = r.mocks;
-                of.stubs.extend(r.stubs);
+                let (own, stubs, statics) = (r.own, r.stubs, r.statics);
+                for (name, is) in own {
+                    match is {
+                        true => of.mocks.insert(name),
+                        false => of.mocks.remove(name),
+                    };
+                }
+                of.stubs.extend(stubs);
+                of.statics |= statics;
             }
         }
         of
@@ -519,14 +534,14 @@ impl<'s> Classes<'s> {
         source: &'s str,
         helpers: &helpers::FileHelpers,
     ) -> Option<Of<'t>> {
-        let (mut mocks, mut stubs, mut open) = (HashSet::new(), HashSet::new(), false);
-        for class in around.iter().rev().take(NEAR) {
-            let of = (self.read.entry(class.id()))
+        let near = around.iter().rev().take(NEAR);
+        for class in near.clone() {
+            (self.read.entry(class.id()))
                 .or_insert_with(|| Self::read(*class, source, helpers, &self.imports));
-            mocks.extend(&of.mocks);
-            stubs.extend(&of.stubs);
-            open |= of.open;
         }
+        let classes: Vec<_> = near.filter_map(|c| self.read.get(&c.id())).collect();
+        let open = classes.iter().any(|c| c.open);
+        let mocks = classes.iter().map(|c| &c.mocks).collect();
         let mut r = Reading::new(source, helpers, &self.imports, mocks);
         // The rows of a table are written out.
         let given = method.child_by_field_name("parameters").map(named);
@@ -536,7 +551,7 @@ impl<'s> Classes<'s> {
                 .iter()
                 .any(|a| a.trim() == "@Mock")
             {
-                true => r.mocks.extend(name),
+                true => r.own.extend(name.map(|n| (n, true))),
                 false => r.locals.extend(name.map(|n| (n, 0..0))),
             }
         }
@@ -562,20 +577,22 @@ impl<'s> Classes<'s> {
         }
         let of_mock = |n: &&Node<'t>| has(&held, n.byte_range());
         let value = r.asserted.iter().find(of_mock).copied();
-        let told = |all: &HashSet<Member<'s>>, m: &Member<'s>| {
-            all.contains(m) || all.contains(&(m.0, "*"))
+        let told = |all: &HashSet<Member<'s>>, statics: bool, m: &Member<'s>| {
+            let of_class = statics && m.0.starts_with(char::is_uppercase);
+            of_class || all.contains(m) || all.contains(&(m.0, "*"))
         };
+        let told_before = |m: &Member<'s>| classes.iter().any(|c| told(&c.stubs, c.statics, m));
         let mut known = r.plain;
         if value.is_some() {
             let asked = r.calls.iter().filter(|(_, _, dropped)| !dropped);
-            let in_test = asked.clone().all(|(m, ..)| told(&r.stubs, m));
+            let in_test = asked.clone().all(|(m, ..)| told(&r.stubs, r.statics, m));
             if !in_test && open {
                 return None;
             }
             known &= in_test
                 || asked
                     .clone()
-                    .all(|(m, ..)| told(&r.stubs, m) || told(&stubs, m));
+                    .all(|(m, ..)| told(&r.stubs, r.statics, m) || told_before(m));
         }
         for (member, _, once) in &r.verified {
             // The test's own call is enough for it.
