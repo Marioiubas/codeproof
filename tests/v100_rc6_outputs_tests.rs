@@ -284,27 +284,39 @@ fn many_crates_with_tests_of_one_name_are_matched_quickly() {
             );
         }
     }
-    let case = Case {
-        name: "cargo: many crates",
-        files: files.iter().map(|(p, t)| (p.as_str(), t.clone())).collect(),
-        console,
-        tests: vec![
-            ("ran", "c/k3/src/lib.rs::works"),
-            ("no", "c/k7/src/lib.rs::works"),
-        ],
-        ..Case::default()
+    let run = |console: String| {
+        let case = Case {
+            name: "cargo: many crates",
+            files: files.iter().map(|(p, t)| (p.as_str(), t.clone())).collect(),
+            console,
+            tests: vec![
+                ("ran", "c/k3/src/lib.rs::works"),
+                ("no", "c/k7/src/lib.rs::works"),
+            ],
+            ..Case::default()
+        };
+        let start = std::time::Instant::now();
+        let report = report(&case);
+        let took = start.elapsed();
+        let said: Vec<String> = report["requirements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| word(r).to_string())
+            .collect();
+        (said, took)
     };
-    let start = std::time::Instant::now();
-    let report = report(&case);
-    let took = start.elapsed();
-    let said: Vec<&str> = report["requirements"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(word)
-        .collect();
+    // To write, add and read 800 files takes most of a minute on Windows. The
+    // same project with one result shows how long that is on this machine.
+    let one = console.split_inclusive("ok\n\n").next().unwrap();
+    let (_, files_only) = run(one.to_string());
+    let (said, took) = run(console);
     assert_eq!(said, ["ran", "no"]);
-    assert!(took.as_secs() < 60, "{took:?}");
+    let matching = took.saturating_sub(files_only);
+    assert!(
+        matching.as_secs() < 60,
+        "{took:?}, and {files_only:?} with one result"
+    );
 }
 
 // The person has to know what to change.
