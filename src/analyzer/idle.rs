@@ -575,7 +575,7 @@ impl<'t> Idle<'t> {
             text.contains("Task") || text.contains("async")
         };
         if family == Family::CSharp && (!helpers.coroutines.is_empty() || own()) {
-            let dropped = super::cs_tasks::dropped(body, source, &helpers.coroutines);
+            let dropped = super::cs_tasks::dropped(body, source, helpers);
             self.dead.extend(dropped.into_iter().map(|d| d.at));
         }
         if family == Family::Rust {
