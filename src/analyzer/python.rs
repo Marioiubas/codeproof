@@ -384,6 +384,7 @@ fn count_python_assertions(
         count += inert.credit(node, here);
         if inside { Visit::Descend } else { Visit::Skip }
     });
+    inert.note(body, count, out);
     count
 }
 

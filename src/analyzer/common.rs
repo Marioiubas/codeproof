@@ -214,6 +214,7 @@ pub(crate) fn count_assertions(
         let children: Vec<Node<'_>> = n.children(&mut w).collect();
         stack.extend(children.into_iter().rev());
     }
+    inert.note(node, count, out);
     count
 }
 

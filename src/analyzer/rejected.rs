@@ -9,7 +9,7 @@
 //! reads. Of a function that the file imports neither can be said: the
 //! assertion keeps its credit, and the report says so.
 
-use super::inert::{callee, named, short};
+use super::inert::{callee, named, only_writes, short};
 use super::node_text;
 use crate::walk::{Visit, preorder};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -49,7 +49,8 @@ pub(crate) fn read<'t>(root: Node<'t>, source: &str) -> Handlers {
     }
     let mut functions: HashMap<String, Option<Node<'t>>> = HashMap::new();
     let mut imported = BTreeSet::new();
-    let mut mocks: BTreeMap<String, usize> = BTreeMap::new();
+    // How often each is named, and whether it is asked.
+    let mut mocks: BTreeMap<String, (usize, bool)> = BTreeMap::new();
     preorder(root, |n, _| {
         let text = |n: Node<'_>| node_text(n, source).to_string();
         let mut declare = |name: String, f: Option<Node<'t>>| {
@@ -89,7 +90,7 @@ pub(crate) fn read<'t>(root: Node<'t>, source: &str) -> Handlers {
                 } else if name.kind() == "identifier" {
                     let name = text(name);
                     if is_mock(value, head) {
-                        mocks.insert(name.clone(), 0);
+                        mocks.insert(name.clone(), (0, false));
                     }
                     for m in named(value)
                         .into_iter()
@@ -121,23 +122,22 @@ pub(crate) fn read<'t>(root: Node<'t>, source: &str) -> Handlers {
     if !mocks.is_empty() {
         preorder(root, |n, _| {
             if n.child_count() == 0
-                && let Some(count) = mocks.get_mut(node_text(n, source))
+                && let Some((count, asked)) = mocks.get_mut(node_text(n, source))
             {
                 *count += 1;
+                // `expect(onError`, `wasCalled(onError`, `onError.`
+                let before = &source[..n.start_byte()];
+                *asked |= source[n.end_byte()..].starts_with('.')
+                    || ["expect(", "alled("].iter().any(|a| before.ends_with(a));
             }
             Visit::Descend
         });
     }
     // `const onError = jest.fn();`: whoever asks it names it again.
-    for (name, count) in mocks {
-        let asked = [
-            format!("expect({name}"),
-            format!("{name}."),
-            format!("alled({name}"),
-        ];
+    for (name, (count, asked)) in mocks {
         let does = match count {
             0..=2 => Does::Drops,
-            _ if asked.iter().any(|a| source.contains(a)) => Does::HandsOn,
+            _ if asked => Does::HandsOn,
             _ => Does::Unread,
         };
         all.named.insert(name, does);
@@ -194,6 +194,9 @@ fn known(name: &str) -> Option<Does> {
     let (receiver, last) = lower.rsplit_once('.').unwrap_or(("", &lower));
     let root = lower.split('.').next().unwrap_or("");
     let is = |all: &[&str]| all.contains(&last);
+    if only_writes(name) {
+        return Some(Does::Drops);
+    }
     if matches!(root, "assert" | "expect" | "chai" | "should")
         || [
             "fail", "reject", "assert", "expect", "throw", "rethrow", "raise",
@@ -223,22 +226,14 @@ fn known(name: &str) -> Option<Does> {
         return Some(Does::HandsOn);
     }
     if is(&[
-        "log",
-        "debug",
-        "info",
-        "warn",
-        "warning",
-        "trace",
-        "print",
-        "println",
         "diagnostic",
         "comment",
-        "write",
         "dir",
         "table",
-    ]) || (last == "error" && (receiver.contains("log") || receiver.ends_with("console")))
-        || is(&["noop", "isnan", "isarray"])
-    {
+        "noop",
+        "isnan",
+        "isarray",
+    ]) {
         return Some(Does::Drops);
     }
     let gives = match receiver {

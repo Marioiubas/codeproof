@@ -201,8 +201,14 @@ fn walk<'t>(
                             source,
                         ));
                     } else {
+                        // The method of an anonymous class overrides one, too.
+                        let mut inner = 0;
                         preorder(body, |n, _| {
-                            prod_issues_at(n, source, file, &method_name, is_override, out);
+                            if n.kind() == "class_body" {
+                                inner = inner.max(n.end_byte());
+                            }
+                            let overrides = is_override || n.start_byte() < inner;
+                            prod_issues_at(n, source, file, &method_name, overrides, out);
                             Visit::Descend
                         });
                     }
@@ -252,9 +258,15 @@ fn prod_issues_at(
             // a deliberate refusal.
             let compact: String = txt.chars().filter(|c| !c.is_whitespace()).collect();
             let bare_unsupported = compact.contains("UnsupportedOperationException()");
+            // Of Commons Lang: it has no other use.
+            let not_written = compact.contains("NotImplementedException(");
             // NetBeans writes `"Not supported yet."` into the methods it generates.
             let netbeans = compact.contains("UnsupportedOperationException(\"Notsupportedyet");
-            if contains_placeholder_phrase(txt) || netbeans || (bare_unsupported && !is_override) {
+            if contains_placeholder_phrase(txt)
+                || netbeans
+                || not_written
+                || (bare_unsupported && !is_override)
+            {
                 out.findings.push(make_finding(
                     FindingKind::PlaceholderImpl,
                     Severity::Critical,
@@ -343,6 +355,7 @@ fn count_java_assertions(
             Some((Some(node), in_class || node.kind() == "class_body"))
         },
     );
+    inert.note(body, count, out);
     (count, count > 0 && count == keywords)
 }
 
