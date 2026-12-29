@@ -59,6 +59,17 @@ impl ContractAdapter for SqliteContractAdapter {
             );
         }
 
+        if let Some(name) = reaches_files(query) {
+            return error_result(
+                spec,
+                raw_db,
+                start,
+                &format!(
+                    "the query names `{name}`, with which sqlite3 reads other files than the database or runs SQL from a text: a contract may not. A column or table of that name can be read through a view that gives it another one, and a value is recognised after `=`, `<`, `>` or `|`"
+                ),
+            );
+        }
+
         let db_path = match resolve_confined_db(&cfg.root, raw_db) {
             Ok(p) => p,
             Err(msg) => return error_result(spec, raw_db, start, &msg),
@@ -73,6 +84,7 @@ impl ContractAdapter for SqliteContractAdapter {
 
         let mut cmd = Command::new("sqlite3");
         // -safe disables .shell/.system, ATTACH, load_extension and file I/O functions;
+        // not fsdir, zipfile and sha3_query (`reaches_files`).
         // -init /dev/null and -batch keep sqlite3 from reading rc files or prompting.
         cmd.arg("-safe")
             .arg("-readonly")
@@ -81,6 +93,8 @@ impl ContractAdapter for SqliteContractAdapter {
             .arg("-init")
             .arg(if cfg!(windows) { "NUL" } else { "/dev/null" })
             .arg("-json")
+            .arg("-cmd")
+            .arg(STORED_FILE_TABLES)
             .arg(&db_path)
             // Below a line break: one that starts with `-`, as a comment
             // does, would be taken for an option.
@@ -148,6 +162,15 @@ impl ContractAdapter for SqliteContractAdapter {
         }
         let stdout = stdout.trim().to_string();
         let stderr = stderr.trim().to_string();
+        // Before anything of the query, which may have read such a file.
+        if stdout.starts_with(&format!("[{{\"{FILE_TABLE}\":")) {
+            return error_result(
+                spec,
+                raw_db,
+                start,
+                "the database has a virtual table that reads another file (CREATE VIRTUAL TABLE … USING zipfile): a contract may not ask it",
+            );
+        }
 
         if !status.success() {
             return ContractResult {
@@ -280,6 +303,57 @@ fn error_result(spec: &ContractSpec, target: &str, start: Instant, msg: &str) ->
         duration_ms: start.elapsed().as_millis() as u64,
         message: redact_secrets(msg),
     }
+}
+
+/// What `-safe` leaves of the shell's own functions and tables that reach
+/// other files (`fsdir`, `zipfile`), or run SQL that is in a text and so is
+/// not seen here (`sha3_query`). No option of the shell takes them away.
+const FILE_NAMES: [&str; 3] = ["fsdir", "zipfile", "sha3_query"];
+
+/// Asked before the query: a table over a file can be stored in the database,
+/// and has any name there.
+const STORED_FILE_TABLES: &str = "SELECT name AS codeproof_file_table FROM sqlite_master WHERE sql LIKE 'create virtual table%using%zipfile%' OR sql LIKE 'create virtual table%using%fsdir%' LIMIT 1;";
+const FILE_TABLE: &str = "codeproof_file_table";
+
+/// The first of [`FILE_NAMES`] that `query` uses as a name. SQLite takes a
+/// name in any quotes, in those of a text too (`FROM 'fsdir'`): such a text
+/// is a value only behind an operator.
+fn reaches_files(query: &str) -> Option<&'static str> {
+    let mut rest = query;
+    let mut before = ' ';
+    while let Some(c) = rest.chars().next() {
+        let is_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$') || !c.is_ascii();
+        // Up to where a token goes that ends with `end`.
+        let through = |from: usize, end: &str| {
+            let found = rest[from..].find(end);
+            found.map_or(rest.len(), |i| from + i + end.len())
+        };
+        let (len, word) = match c {
+            _ if rest.starts_with("--") => (through(2, "\n"), None),
+            _ if rest.starts_with("/*") => (through(2, "*/"), None),
+            '\'' | '"' | '`' | '[' => {
+                let close = if c == '[' { "]" } else { &rest[..1] };
+                let len = through(1, close);
+                let value = c == '\'' && "=<>|".contains(before);
+                let inner = rest[1..len].trim_end_matches(close);
+                (len, (!value).then_some(inner))
+            }
+            _ if is_name(c) => {
+                let len = rest.find(|c| !is_name(c)).unwrap_or(rest.len());
+                (len, Some(&rest[..len]))
+            }
+            _ => (c.len_utf8(), None),
+        };
+        let mut names = FILE_NAMES.into_iter();
+        if let Some(name) = names.find(|n| word.is_some_and(|w| w.eq_ignore_ascii_case(n))) {
+            return Some(name);
+        }
+        if !c.is_whitespace() && !rest.starts_with("--") && !rest.starts_with("/*") {
+            before = c;
+        }
+        rest = &rest[len..];
+    }
+    None
 }
 
 /// Whether no statement is left when the comments are taken away.
