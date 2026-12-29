@@ -1062,7 +1062,7 @@ fn a_suite_of_a_wrapper_counts_by_the_results_in_it() {
             "<testsuites><testsuite name=\"s\"><testcase classname=\"gives the rest\" name=\"gives the rest\"/>{of}</testsuite></testsuites>"
         )
     };
-    let mut told_of = |text: &str, suites: &[&str], level: EvidenceLevel| {
+    let told_of = |text: &str, suites: &[&str], level: EvidenceLevel| {
         let mut outputs = vec![tap(suites)];
         outputs.extend(forms.map(|f| xml(f, suites)));
         for output in outputs {
