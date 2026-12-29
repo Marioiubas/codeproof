@@ -69,6 +69,7 @@ impl Dir {
 /// The names of the programs that stand in for runners.
 const PROGRAMS: &[&str] = &[
     "pytest", "python3", "bun", "mocha", "deno", "make", "coverage", "jest", "ruby", "node", "mix",
+    "timeout",
 ];
 
 /// The verdict of a run of `command` in which each program prints what `out`
@@ -130,8 +131,9 @@ fn a_run_of_pytest_that_has_to_print_a_sum_ends_with_it() {
         ("pytest", vec![]),
     ];
     let mut wrong = Vec::new();
+    // `timeout` as well: macOS has none.
     let mut expect = |command: &str, more: &[(&str, &str)], text: &str, want: &str, says: &str| {
-        let programs = ["pytest", "python3", "coverage"].map(|name| (name, text));
+        let programs = ["pytest", "python3", "coverage", "timeout"].map(|name| (name, text));
         let (got, report) = verdict(command, more, &programs);
         if got != want || !report.contains(says) {
             wrong.push(format!("{command:?} {more:?} {text:?}: {got} {report}"));
