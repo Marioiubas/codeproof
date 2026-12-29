@@ -1395,12 +1395,21 @@ type KnownAliases = Option<((usize, usize), Vec<String>)>;
 
 thread_local! {
     static GO_ALIASES: std::cell::RefCell<KnownAliases> = const { std::cell::RefCell::new(None) };
+    /// The handles of its functions, by where these are, while the aliases of
+    /// their file are known.
+    static GO_HANDLES: std::cell::RefCell<KnownHandles> = std::cell::RefCell::default();
 }
 
+type KnownHandles = std::collections::HashMap<(usize, usize, u16), Vec<String>>;
+
 /// While this lives, the names that a Go file has for `testing` are read once,
-/// not for each parameter in it. It borrows the text, so no other can take its
-/// place.
-pub(crate) struct GoAliases<'s>(KnownAliases, std::marker::PhantomData<&'s str>);
+/// not for each parameter in it, and the handles of a function once and not
+/// for each that asks. It borrows the text, so no other can take its place.
+pub(crate) struct GoAliases<'s>(
+    KnownAliases,
+    KnownHandles,
+    std::marker::PhantomData<&'s str>,
+);
 
 impl<'s> GoAliases<'s> {
     pub(crate) fn of(source: &'s str) -> Self {
@@ -1409,13 +1418,18 @@ impl<'s> GoAliases<'s> {
             source_id(source),
             names.into_iter().map(str::to_string).collect(),
         );
-        Self(GO_ALIASES.replace(Some(own)), std::marker::PhantomData)
+        Self(
+            GO_ALIASES.replace(Some(own)),
+            GO_HANDLES.take(),
+            std::marker::PhantomData,
+        )
     }
 }
 
 impl Drop for GoAliases<'_> {
     fn drop(&mut self) {
         GO_ALIASES.set(self.0.take());
+        GO_HANDLES.set(std::mem::take(&mut self.1));
     }
 }
 
@@ -1447,6 +1461,27 @@ pub(crate) fn is_go_test(func: Node<'_>, name: &str, source: &str) -> bool {
 /// its own parameter and those of subtest closures (`t.Run(..., func(st
 /// *testing.T) {...})`).
 pub fn go_testing_names(func: Node<'_>, source: &str) -> Vec<String> {
+    let (known, aliased) = GO_ALIASES.with_borrow(|k| match k {
+        Some((of, names)) if *of == source_id(source) => (true, !names.is_empty()),
+        _ => (false, true),
+    });
+    // Without another name for it, a type of `testing` says so.
+    if !aliased && !node_text(func, source).contains("testing") {
+        return Vec::new();
+    }
+    if !known {
+        return go_testing_names_in(func, source);
+    }
+    let at = (func.start_byte(), func.end_byte(), func.kind_id());
+    if let Some(names) = GO_HANDLES.with_borrow(|k| k.get(&at).cloned()) {
+        return names;
+    }
+    let names = go_testing_names_in(func, source);
+    GO_HANDLES.with_borrow_mut(|k| k.insert(at, names.clone()));
+    names
+}
+
+fn go_testing_names_in(func: Node<'_>, source: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![func];
     while let Some(n) = stack.pop() {
@@ -1487,6 +1522,10 @@ pub(crate) fn go_helper_handles<'t>(func: Node<'t>, source: &str) -> Vec<String>
         }
     };
     let mut out = go_testing_names(func, source);
+    let mut after_a_point = node_text(func, source).split('.').skip(1);
+    if out.is_empty() && !after_a_point.any(|s| s.trim_start().starts_with('B')) {
+        return out;
+    }
     let is_handle = |n: Node<'_>, out: &[String]| {
         n.kind() == "identifier" && out.iter().any(|h| h == node_text(n, source))
     };

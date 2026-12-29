@@ -1690,3 +1690,60 @@ fn many_directories_and_paths_take_time_in_proportion() {
         );
     }
 }
+
+// A call with a title that is no test in the list (a wrapper) shares each
+// result with every loop that can have made it. What is said of such a list is
+// said once, not again for each result: 600 loops and 1000 calls took minutes.
+// @req(CP-79)
+#[test]
+fn what_many_loops_share_is_explained_once() {
+    use std::time::{Duration, Instant};
+    let run = |n: usize| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut source =
+            "const { it } = require('node:test');\nconst { itW } = require('./w');\n".to_string();
+        for i in 0..n {
+            source += &format!("for (const r of rows{i}) it(r.name, () => {{ check(r); }});\n");
+        }
+        for i in 0..2 * n {
+            source += &format!("itW('call number {i}', () => {{ check({i}); }});\n");
+        }
+        write(root, "test/a.test.js", &source);
+        let (_, analyses) = codeproof::analyzer::analyze_repo(root, &Default::default()).unwrap();
+        let mut tests: Vec<_> = analyses.into_iter().flat_map(|a| a.tests).collect();
+        assert_eq!(tests.len(), n);
+        let mut console = "TAP version 13\n".to_string();
+        for i in 0..2 * n {
+            let mut call = tests[0].clone();
+            call.name = format!("call number {i}");
+            (call.line, call.end_line) = (3 + n + i, 3 + n + i);
+            tests.push(call);
+            console += &format!("ok {} - call number {i}\n", i + 1);
+        }
+        console += &format!("1..{0}\n# tests {0}\n# pass {0}\n# fail 0\n", 2 * n);
+        let observed = parse_observed_tests_in(Some(root), &console, "", true).unwrap();
+        let start = Instant::now();
+        let matches = codeproof::observed_match::match_results_of(
+            Some(root),
+            Some("node --test --test-reporter=tap"),
+            &observed,
+            &tests,
+        );
+        let took = start.elapsed();
+        // Which loop made which result nobody can say, of those looked at.
+        let said: Vec<_> = tests.iter().map(|t| matches.of(t)).collect();
+        let unclear = |of: &[Observation]| of.iter().all(|s| *s == Observation::Ambiguous);
+        assert!(unclear(&said[..512]), "{:?} {:?}", said[0], said[n]);
+        took
+    };
+    // Both sizes are above the 512 calls that are looked at for one result.
+    let (mut small, mut large) = (Duration::MAX, Duration::MAX);
+    let in_proportion = (0..4).any(|_| {
+        small = small.min(run(520));
+        large = large.min(run(1040));
+        // The lists and the results: 4 times, and 8 with a list for each.
+        large < small * 6 && large < Duration::from_secs(20)
+    });
+    assert!(in_proportion, "twice as many took {large:?}, not {small:?}");
+}

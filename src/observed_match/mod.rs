@@ -925,6 +925,10 @@ fn match_all(
     // One that ran shows only by its subtests in node's JUnit report, and in
     // what `spec` prints.
     let live = as_suites(&tree, obs, tests, shared.keys().flatten().copied());
+    let squeezed: Vec<String> = match shared.is_empty() {
+        true => Vec::new(),
+        false => tests.iter().map(|t| squeeze(&t.name)).collect(),
+    };
     for (members, rs) in &shared {
         let said = of_several(members, rs, &seen, tests, &tree);
         // The skip can be that of a test in a suite that was skipped as a
@@ -951,20 +955,21 @@ fn match_all(
                     before if before == said => said,
                     _ => Observation::Ambiguous,
                 };
+                // Said once: a list of members can be long, and be there for
+                // each of many results.
+                if by_test[t] != Observation::Ambiguous || why.contains_key(&t) {
+                    continue;
+                }
                 // One of another name is not found by the name of this one.
                 let is_open = |i: usize| tree.titles().is_some_and(|t| t.is_computed(i));
                 let mut others = members.iter().filter(|&&m| {
-                    is_script(langs[t])
-                        && is_script(langs[m])
-                        && squeeze(&tests[m].name) != squeeze(&tests[t].name)
+                    is_script(langs[t]) && is_script(langs[m]) && squeezed[m] != squeezed[t]
                 });
                 let first = others.clone().next();
                 let other = others.find(|&&m| is_open(m)).or(first);
-                if let Some(&m) = other.filter(|_| by_test[t] == Observation::Ambiguous) {
-                    why.entry(t).or_insert_with(|| {
-                        let itself = is_open(t) && !is_open(m);
-                        computed_like(&tests[t], &tests[m], itself)
-                    });
+                if let Some(&m) = other {
+                    let itself = is_open(t) && !is_open(m);
+                    why.insert(t, computed_like(&tests[t], &tests[m], itself));
                 }
             }
         }
