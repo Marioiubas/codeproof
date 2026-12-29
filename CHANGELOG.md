@@ -29,7 +29,7 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 **The gate**
 - **A strict gate that asks for `remediation.*`** leaves a report unresolved when the fix was only judged by a default gate, or when the report is older than rc.12 and does not say. **Action needed:** gate the fix with `gate --strict` and run `codeproof remediation` again.
 - **Probes of `[infra]`** are judged on their own output only; one that times out is stopped with what it started.
-- **Results in a form that is not known** are refused: a `failures` field that is no list (conftest, OPA), a field that is there twice in a request, Prusti numbers that do not agree. A Kani log without its end and a Kyverno summary of an unknown form are inconclusive.
+- **Results in a form that is not known** are refused: a `failures` field that is no list (conftest, OPA), a field that is there twice in a request, Prusti numbers that do not agree. A Kyverno summary of an unknown form is inconclusive. A Kani log without its closing `Complete - …` line keeps its verdict, and the report names that as a limitation, which the gate prints. (Corrected in rc.13: this entry said that such a log is inconclusive.)
 - **`approve --approved-by`** refuses a name that is empty or cannot be read.
 
 **Static analysis**
@@ -38,8 +38,8 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - **Tests that were not found before:** methods of Python classes that extend a `TestCase` through a class of another file. The number of tests can change.
 
 **Evaluation**
-- **Errors of the baseline no longer hide a regression.** `eval compare` and `eval monitor` counted an item that the baseline could not answer as its wrong answer. Now it is taken both ways, and the result is `INCONCLUSIVE` where that decides. **Action needed:** run the baseline again for the items with errors, and make reports of earlier releases with `baseline_errors` above 0 again; their verdict stays as it was written.
-- **A sliced baseline that records errors only for the whole** makes more slices inconclusive in `eval monitor`.
+- **Errors of the baseline no longer hide a regression.** `eval compare` and `codeproof monitor` counted an item that the baseline could not answer as its wrong answer. Now it is taken both ways, and the result is `INCONCLUSIVE` where that decides. **Action needed:** run the baseline again for the items with errors, and make reports of earlier releases with `baseline_errors` above 0 again; their verdict stays as it was written.
+- **A sliced baseline that records errors only for the whole** makes more slices inconclusive in `codeproof monitor`.
 - **`eval model` records what it sent:** temperature, seed, token limit, and the SHA-256 and length of a system prompt. The gate warns of a system prompt.
 - **`curl` is called without `~/.curlrc`,** and without a proxy for a server on this machine.
 - **`audit verify-log --witness-key`** reads each key it is given: one that cannot be read is an error. Only `--witnesses N` asks for witnesses.

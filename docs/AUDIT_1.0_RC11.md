@@ -51,7 +51,7 @@ still pass, or have a note only. Each such limit is named under
 
 | ID | Severity | Finding | Status |
 | --- | --- | --- | --- |
-| B8 | medium (upper end) | `eval compare` and `eval monitor` counted an error of the baseline as its wrong answer, so 80 failed requests hid a real regression, without a word. Named in the [audit of 0.22](AUDIT_0.22.md) and built by half then. | Fixed: such an item is taken both ways, and the result is inconclusive where it decides. Also for empty answers that were cut off. |
+| B8 | medium (upper end) | `eval compare` and `codeproof monitor` counted an error of the baseline as its wrong answer, so 80 failed requests hid a real regression, without a word. Named in the [audit of 0.22](AUDIT_0.22.md) and built by half then. | Fixed: such an item is taken both ways, and the result is inconclusive where it decides. Also for empty answers that were cut off. |
 | A1 | medium | A probe of `[infra]` was judged on what an earlier one, still running, printed. | Fixed: a file for each attempt; one that times out is stopped with its process group. |
 | A2 | medium | A remediation report passed when neither decision was strict, and a strict gate took it. | Fixed: the report says it, and a strict gate that asks for remediation refuses it. |
 | B3 | medium | `eval model` said that its settings were recorded; they were not, nor was a system prompt that held the answers. | Fixed: recorded, and the gate warns of a system prompt. |
