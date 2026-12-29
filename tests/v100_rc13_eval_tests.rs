@@ -249,6 +249,89 @@ fn an_interval_that_is_overruled_is_named() {
     }
 }
 
+// "Sample more" sent the reader to the current side where the baseline was too
+// small for any number of items there.
+// @req(CP-80)
+#[test]
+fn a_baseline_that_is_too_small_is_what_the_reason_asks_for() {
+    let all = |n: usize, method: &str| share(n, n, n, 0.95, method);
+    for (base, now, look, least) in [
+        (60, 1_000_000, None, Some(93)),
+        (92, 1_000_000, None, Some(93)),
+        (150, 1_000_000, Some(10), Some(174)),
+        // Here the current side decides.
+        (93, 300, None, None),
+        (100, 300, None, None),
+        (1000, 60, None, None),
+    ] {
+        for method in ["wilson", TRIALS] {
+            let at = |base: usize, now: usize| {
+                drift(
+                    (&all(base, method), 0),
+                    &all(now, method),
+                    (0.02, 0.95, look),
+                )
+            };
+            let got = at(base, now);
+            let case = format!("{base} {now} {look:?}: {:?}", got.reasons);
+            assert_eq!(got.verdict, OPEN, "{case}");
+            let said = got.reasons.join(" ");
+            assert_eq!(said.contains("sample more"), least.is_none(), "{case}");
+            if let Some(least) = least {
+                assert!(
+                    said.contains(&format!("more items (at least {least})")),
+                    "{case}"
+                );
+                // With so many it can, and with one less it cannot.
+                assert_eq!(at(least, 1_000_000_000).verdict, PASS, "{case}");
+                assert_eq!(at(least - 1, 1_000_000_000).verdict, OPEN, "{case}");
+            } else {
+                assert_eq!(at(base, 1_000_000).verdict, PASS, "{case}");
+            }
+        }
+    }
+    // No number of items shows it without a margin.
+    let got = drift(
+        (&all(60, "wilson"), 0),
+        &all(60, "wilson"),
+        (0.0, 0.95, None),
+    );
+    assert!(got.reasons[0].ends_with("sample more"), "{:?}", got.reasons);
+}
+
+// A bound that is a rounding error outside of 0 to 1 made a share one that
+// cannot be compared.
+// @req(CP-80)
+#[test]
+fn a_rounding_error_beside_a_bound_is_no_reason_not_to_compare() {
+    for method in ["wilson", TRIALS] {
+        for (right, off, compared) in [
+            (300, 0.0, true),
+            (300, 2.3e-16, true),
+            (300, 1e-10, true),
+            (0, -1e-18, true),
+            (0, -1e-10, true),
+            (300, 1e-3, false),
+            (0, -1e-3, false),
+        ] {
+            let exact = share(right, 300, 300, 0.95, method);
+            let mut e = exact.clone();
+            if right == 0 {
+                (e.value, e.lower) = (e.value + off, e.lower + off);
+            } else {
+                (e.value, e.upper) = (e.value + off, e.upper + off);
+            }
+            let of = (0.05, 0.95, None);
+            let got = drift((&e, 0), &e, of);
+            let case = format!("{method} {right} {off}: {got:?}");
+            assert_eq!(got.verdict == PASS, compared, "{case}");
+            let want = drift((&exact, 0), &exact, of);
+            let same = |a: &Check, b: &Check| a.estimate == b.estimate;
+            assert_eq!(same(&got, &want), compared, "{case}");
+        }
+    }
+}
+
 struct Dir(tempfile::TempDir);
 
 impl Dir {
@@ -560,7 +643,7 @@ fn a_set_of_copies_is_named() {
             "row numbers",
             of(
                 60,
-                &|i| json!({"input": ask(i % 5), "expected": "y", "row": i, "Timestamp": format!("2026-01-01 10:00:{i}"), "metadata": {"hash": format!("ab{i}")}}),
+                &|i| json!({"input": ask(i % 5), "expected": "y", "row": i, "Created_At": format!("2026-01-01 10:00:{i}"), "hash": format!("ab{i}"), "task_id": format!("t/{i}"), "qid": i}),
             ),
             5,
         ),
@@ -599,6 +682,56 @@ fn a_set_of_copies_is_named() {
             of(
                 60,
                 &|i| json!({"input": format!("question {}", i % 57), "expected": "y"}),
+            ),
+            0,
+        ),
+        // A name of the list does not count within another field or with more
+        // than a plain value, and one that can be data is not on it.
+        (
+            "row of a table",
+            of(
+                60,
+                &|i| json!({"question": "does it pay?", "row": {"age": i}, "expected": "y"}),
+            ),
+            0,
+        ),
+        (
+            "id of a user",
+            of(
+                60,
+                &|i| json!({"question": "may it delete?", "user": {"id": i, "role": "guest"}, "expected": "y"}),
+            ),
+            0,
+        ),
+        (
+            "moment",
+            of(
+                60,
+                &|i| json!({"question": "is it there?", "video": "a.mp4", "timestamp": i * 5, "expected": "y"}),
+            ),
+            0,
+        ),
+        (
+            "commit",
+            of(
+                60,
+                &|i| json!({"prompt": "is it a bug?", "sha": format!("{i:040x}"), "expected": "y"}),
+            ),
+            0,
+        ),
+        (
+            "malware",
+            of(
+                60,
+                &|i| json!({"prompt": "is it bad?", "sha256": format!("{i:064x}"), "expected": "y"}),
+            ),
+            0,
+        ),
+        (
+            "product",
+            of(
+                60,
+                &|i| json!({"question": "is it sold?", "item_id": format!("B{i}"), "expected": "y"}),
             ),
             0,
         ),

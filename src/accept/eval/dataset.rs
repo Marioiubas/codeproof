@@ -118,44 +118,40 @@ fn item_text(v: &Value) -> String {
     parts.join("\n")
 }
 
-/// Fields that number an item or say when it was made, and are no part of it.
-/// Only names that leave no doubt: an `image_id`, a `date`, an `amount` or a
-/// `file` can be all that tells two items apart (1.0.0-rc.13 review).
-const BOOKKEEPING: [&str; 24] = [
+/// Fields that number an item or say when it was written down, and are no part
+/// of it. Only names that leave no doubt: an `image_id`, an `item_id`, a `date`,
+/// a `timestamp` or a `sha256` can be all that tells two items apart
+/// (1.0.0-rc.13 review).
+const BOOKKEEPING: [&str; 18] = [
     "id",
     "uid",
     "uuid",
     "guid",
-    "item_id",
+    "qid",
     "row_id",
     "question_id",
     "example_id",
     "sample_id",
+    "task_id",
     "row",
     "index",
     "idx",
     "seed",
     "hash",
-    "sha",
-    "sha1",
-    "sha256",
-    "sha512",
-    "md5",
     "created",
     "created_at",
     "updated_at",
-    "timestamp",
-    "ts",
 ];
 
-fn bookkeeping(field: &str) -> bool {
-    BOOKKEEPING.iter().any(|b| field.eq_ignore_ascii_case(b))
+/// Not one with a list or an object: a `row` can be the whole item.
+fn bookkeeping(field: &str, v: &Value) -> bool {
+    !v.is_object() && !v.is_array() && BOOKKEEPING.iter().any(|b| field.eq_ignore_ascii_case(b))
 }
 
 /// `v` however it is spaced. `row` is given within a question: a `(#n)` at the
 /// end then counts from there, so that one that only numbers the rows is the
-/// same in each. Elsewhere, bookkeeping fields are left out, at any depth.
-fn plain(v: &Value, asked: bool, row: Option<usize>) -> Value {
+/// same in each.
+fn plain(v: &Value, row: Option<usize>) -> Value {
     match v {
         Value::String(s) => {
             let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -166,10 +162,9 @@ fn plain(v: &Value, asked: bool, row: Option<usize>) -> Value {
             };
             Value::String(counter().unwrap_or(words))
         }
-        Value::Array(a) => a.iter().map(|x| plain(x, asked, row)).collect(),
+        Value::Array(a) => a.iter().map(|x| plain(x, row)).collect(),
         Value::Object(m) => {
-            let kept = m.iter().filter(|(k, _)| asked || !bookkeeping(k));
-            let fields = kept.map(|(k, x)| (k.clone(), plain(x, asked, row)));
+            let fields = m.iter().map(|(k, x)| (k.clone(), plain(x, row)));
             Value::Object(fields.collect())
         }
         other => other.clone(),
@@ -196,8 +191,8 @@ impl Distinct {
             let mut asks = false;
             let mut kept = serde_json::Map::new();
             for (k, v) in item.as_object()? {
-                if given(k) || !bookkeeping(k) {
-                    let v = plain(v, given(k), row.filter(|_| question(k)));
+                if given(k) || !bookkeeping(k, v) {
+                    let v = plain(v, row.filter(|_| question(k)));
                     let mut texts = Vec::new();
                     leaves(&v, &mut texts);
                     asks |= question(k) || (!given(k) && texts.iter().any(|t| t.contains(' ')));
@@ -225,7 +220,7 @@ pub(super) fn repeats(n: usize, distinct: usize) -> Option<String> {
     let again = n - distinct;
     (again * 20 > n).then(|| {
         format!(
-            "{}{again} of {n} item(s) repeat the text of another one in every field but those that only number or date an item (`id`, `row`, `seed`, `hash`, `timestamp` and the like), {distinct} are distinct: they inflate the sample size, and an interval over {n} items is narrower than so few support. Leave the copies out, unless they repeat on purpose",
+            "{}{again} of {n} item(s) repeat the text of another one in every field but those that only number or date an item (`id`, `row`, `seed`, `hash`, `created_at` and the like), {distinct} are distinct: they inflate the sample size, and an interval over {n} items is narrower than so few support. Leave the copies out, unless they repeat on purpose",
             crate::limitations::MARK
         )
     })
