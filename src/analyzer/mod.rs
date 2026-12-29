@@ -2112,6 +2112,7 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         unread_handlers: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
+        unread_checks: Vec::new(),
         loose_tags: Vec::new(),
         unanalyzed: Some(why),
     }
@@ -2187,6 +2188,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         unread_handlers: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
+        unread_checks: Vec::new(),
         loose_tags: Vec::new(),
         unanalyzed: None,
     };

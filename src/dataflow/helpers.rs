@@ -2699,6 +2699,100 @@ fn rust_macro_ways(definition: Node<'_>, source: &str) -> (BTreeSet<String>, boo
     (ways, passes_on)
 }
 
+/// The same as [`Judged`], for the definition that a use of the macro names:
+/// what it calls is written out, `$crate::left(…)` as `crate::left`, and
+/// followed from there. It `leaves` something to say where it calls what it is
+/// given, or declares things of its own, which are not read.
+fn rust_macro(definition: Node<'_>, source: &str) -> Judged {
+    let mut j = Judged {
+        drops: true,
+        ..Judged::default()
+    };
+    let mut ways = BTreeSet::new();
+    let mut w = definition.walk();
+    let mut stack: Vec<Node<'_>> = definition
+        .named_children(&mut w)
+        .filter(|r| r.kind() == "macro_rule")
+        .filter_map(|r| r.child_by_field_name("right"))
+        .collect();
+    while let Some(tree) = stack.pop() {
+        let mut w = tree.walk();
+        // The path before a token, whether it is a method, and how deep in the
+        // types it is given (`left::<Vec<$t>>`) that token is.
+        let (mut path, mut method, mut types) = (String::new(), false, 0usize);
+        let mut returns = false;
+        for c in tree.children(&mut w) {
+            let text = node_text(c, source);
+            if types > 0 {
+                types += text.matches('<').count();
+                types = types.saturating_sub(text.matches('>').count());
+                continue;
+            }
+            let called = std::mem::take(&mut path);
+            match c.kind() {
+                "::" => path = called + "::",
+                "<" if called.ends_with("::") => {
+                    path = called.trim_end_matches(':').to_string();
+                    types = 1;
+                }
+                "." => method = true,
+                "return" => returns = true,
+                "fn" | "impl" | "trait" | "const" | "static" => j.leaves = true,
+                "!" if called.starts_with('$') || called == "macro_rules" => j.leaves = true,
+                "!" if !called.is_empty() => {
+                    let inert = crate::index::rust_mod::INERT_MACROS.contains(&called.as_str());
+                    let last = base_name(&called);
+                    let asserts = last.contains("assert")
+                        || last.starts_with("expect_")
+                        || matches!(last, "panic" | "unreachable");
+                    let called = format!("{called}!");
+                    if way_to_fail(&called).is_some() && !inert {
+                        ways.insert(called.clone());
+                    }
+                    if asserts {
+                        j.named.insert(called.clone());
+                    }
+                    j.calls.insert((called, super::defs::ANY));
+                }
+                "token_tree" | "token_repetition" => {
+                    stack.push(c);
+                    if called.is_empty() || !text.starts_with('(') {
+                    } else if called.starts_with('$') {
+                        j.leaves = true;
+                    } else if method && way_to_fail(&called).is_some()
+                        || returns && base_name(&called) == "Err"
+                    {
+                        ways.insert(BY_ITSELF.to_string());
+                    } else if !method {
+                        if way_to_fail(&called).is_some() {
+                            ways.insert(called.clone());
+                            j.named.insert(called.clone());
+                        }
+                        j.calls.insert((called, super::defs::ANY));
+                    }
+                    (method, returns) = (false, false);
+                }
+                "metavariable" if text == "$crate" => path = "crate".to_string(),
+                "metavariable" => {
+                    path = text.to_string();
+                    j.drops = false;
+                }
+                _ if text.starts_with(|c: char| c.is_alphabetic() || c == '_') => {
+                    path = match called.ends_with("::") {
+                        true => called + text,
+                        false => text.to_string(),
+                    };
+                    continue;
+                }
+                _ => (method, returns) = (false, false),
+            }
+        }
+    }
+    j.asserts = ways.contains(BY_ITSELF);
+    j.ways = Some(ways);
+    j
+}
+
 /// What the body of a Rust function does: whether it asserts, how else it
 /// may fail, and which functions of this file named like assertions it
 /// calls. A nested `fn` is a helper of its own, read on its own.
@@ -2933,14 +3027,7 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     }) {
                         h.asserting_macros.insert(name.clone());
                     }
-                    judged.insert(
-                        n.start_byte(),
-                        Judged {
-                            asserts: h.asserting_macros.contains(&name),
-                            ways: Some(ways.clone()),
-                            ..Judged::default()
-                        },
-                    );
+                    judged.insert(n.start_byte(), rust_macro(n, source));
                     h.note_ways(&format!("{name}!"), ways);
                 }
             }

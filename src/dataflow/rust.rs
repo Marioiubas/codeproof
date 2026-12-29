@@ -418,8 +418,8 @@ fn is_asserting_closure(value: Node<'_>, source: &str, state: &RustTestState<'_>
             "closure_expression" | "function_item" if depth > 0 => return Visit::Skip,
             "macro_invocation" => {
                 let m = name("macro");
-                m.starts_with("assert")
-                    || m.starts_with("debug_assert")
+                let by_name = m.starts_with("assert") || m.starts_with("debug_assert");
+                by_name && state.helpers.verdict(n).is_none()
                     || state.helpers.macro_asserts_at(m, n)
             }
             "call_expression" => state.helpers.asserts_at(name("function"), n),
@@ -534,15 +534,17 @@ pub(super) fn collect_rust_assert_macro<'a>(
         });
         return;
     }
-    if !matches!(
-        name,
-        "assert"
-            | "assert_eq"
-            | "assert_ne"
-            | "debug_assert"
-            | "debug_assert_eq"
-            | "debug_assert_ne"
-    ) {
+    if state.helpers.verdict(node).is_some_and(|v| !v.guess)
+        || !matches!(
+            name,
+            "assert"
+                | "assert_eq"
+                | "assert_ne"
+                | "debug_assert"
+                | "debug_assert_eq"
+                | "debug_assert_ne"
+        )
+    {
         return;
     }
     let text = node_text(node, source);

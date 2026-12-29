@@ -64,6 +64,8 @@ pub(crate) struct Judged {
     pub returns: BTreeSet<String>,
     /// Python: it is a test by itself, and has these parameters.
     pub test: Option<String>,
+    /// Rust: a macro that expands to nothing it is given.
+    pub drops: bool,
 }
 
 /// Go: the type of testify's assertion objects.
@@ -93,7 +95,7 @@ impl Judged {
 }
 
 /// The verdict on the definition a call names.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Verdict {
     /// Calling it checks something.
     pub asserts: bool,
@@ -102,6 +104,13 @@ pub struct Verdict {
     /// Python: it is a test by itself (see [`super::py_base_tests`]), and has
     /// these parameters.
     pub test: Option<String>,
+    /// Rust: it goes by its name alone. It is, or may be, the project's, and
+    /// what it does is not known.
+    #[serde(default)]
+    pub guess: bool,
+    /// Rust: a macro that leaves out all it is given, assertions too.
+    #[serde(default)]
+    pub drops: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -3436,8 +3445,13 @@ impl<'s> Reader<'s> {
                     judged,
                     ..Def::default()
                 };
-                let name = format!("{}!", self.field(n, "name"));
-                self.declare(at.scope, &name, def);
+                let name = self.field(n, "name");
+                let id = self.declare(at.scope, &format!("{name}!"), def);
+                // Known at the top of the crate, whatever module it is in.
+                if notes.iter().any(|t| t.contains("macro_export")) {
+                    let own = self.d.exports.entry(format!("{name}!"));
+                    own.or_default().push(id);
+                }
                 return None;
             }
             "parameter" => {

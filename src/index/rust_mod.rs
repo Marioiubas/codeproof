@@ -45,7 +45,7 @@ pub struct RustModDecl {
 }
 
 /// Macros of the standard library that neither assert nor call helpers.
-const INERT_MACROS: &[&str] = &[
+pub(crate) const INERT_MACROS: &[&str] = &[
     "println",
     "print",
     "eprintln",
@@ -169,6 +169,21 @@ pub(super) fn rust_node<'t>(
                 path,
                 nested: inline_depth(n, fam) > 0,
             });
+        }
+        // `extern crate test_support as checks;`, `extern crate self as shop;`
+        "extern_crate_declaration" => {
+            let name = n.child_by_field_name("name");
+            let name = name.map_or("", |name| node_text(name, source).trim());
+            let local = n.child_by_field_name("alias");
+            let local = local.map_or(name, |a| node_text(a, source).trim());
+            if !name.is_empty() {
+                s.imports.push(Import {
+                    local: local.to_string(),
+                    spec: if name == "self" { "crate" } else { name }.to_string(),
+                    kind: ImportKind::Module,
+                    line: line_of(n),
+                });
+            }
         }
         "use_declaration" => {
             if let Some(arg) = n.child_by_field_name("argument") {
@@ -366,7 +381,14 @@ pub(super) struct RustTree {
     /// The directory of a `Cargo.toml` → the libraries it depends on, by the
     /// names the code calls them.
     dependencies: BTreeMap<String, BTreeSet<String>>,
+    /// The same for the dependencies with a `path`: the directory of each, or
+    /// `None` for one outside the repository.
+    beside: BTreeMap<String, Beside>,
+    /// The directory of a package → the file at the top of its library.
+    tops: BTreeMap<String, String>,
 }
+
+type Beside = BTreeMap<String, Option<String>>;
 
 /// Which files the `mod` declarations of each Rust file name.
 #[derive(Debug, Default)]
@@ -376,6 +398,10 @@ pub(crate) struct RustFiles {
     pub children: BTreeMap<String, BTreeMap<String, Option<String>>>,
     /// The libraries of the repository, by the name of the crate.
     pub crates: BTreeMap<String, Option<String>>,
+    /// The directory of each `Cargo.toml` → the dependencies it has by a
+    /// `path`, by the names the code calls them, which may be other names than
+    /// those of the crates. `None` where the library was not read.
+    pub beside: BTreeMap<String, BTreeMap<String, Option<String>>>,
 }
 
 /// What a Rust `use` or `mod` binds.
@@ -463,6 +489,16 @@ fn target_paths(manifest: &str) -> Vec<(String, bool)> {
 /// of the project's, whatever it is called here. `shared` is what the
 /// workspace declares for `workspace = true`; what it does not have is none.
 fn dependencies(manifest: &toml::Value, shared: &Workspace) -> BTreeSet<String> {
+    declared(manifest)
+        .filter(|(name, of)| match of.get("workspace") {
+            Some(_) => shared.libraries.contains(*name),
+            None => is_library(name, of, &shared.patched),
+        })
+        .map(|(name, _)| name.replace('-', "_"))
+        .collect()
+}
+
+fn declared(manifest: &toml::Value) -> impl Iterator<Item = (&String, &toml::Value)> {
     let targets = manifest.get("target").and_then(|t| t.as_table());
     std::iter::once(manifest)
         .chain(targets.into_iter().flat_map(|t| t.values()))
@@ -472,49 +508,74 @@ fn dependencies(manifest: &toml::Value, shared: &Workspace) -> BTreeSet<String> 
                 .filter_map(|kind| of.get(kind)?.as_table())
         })
         .flatten()
-        .filter(|(name, of)| match of.get("workspace") {
-            Some(_) => shared.libraries.contains(*name),
-            None => is_library(name, of, &shared.patched),
+}
+
+/// The others: where the code of each is, for the `Cargo.toml` of `dir`.
+fn beside(manifest: &toml::Value, dir: &str, shared: &Workspace) -> Beside {
+    declared(manifest)
+        .filter_map(|(name, of)| {
+            let at = match of.get("workspace") {
+                Some(_) => shared.beside.get(name).cloned()?,
+                None => place(name, of, dir, &shared.patched)?,
+            };
+            Some((name.replace('-', "_"), at))
         })
-        .map(|(name, _)| name.replace('-', "_"))
         .collect()
 }
 
 /// Whether a dependency is taken from elsewhere than the project.
-fn is_library(name: &str, of: &toml::Value, patched: &BTreeSet<String>) -> bool {
-    let package = of.get("package").and_then(|p| p.as_str());
-    of.get("path").is_none() && !patched.contains(package.unwrap_or(name))
+fn is_library(name: &str, of: &toml::Value, patched: &Beside) -> bool {
+    place(name, of, "", patched).is_none()
+}
+
+/// The directory of a dependency that a `path` or a `[patch]` leads to.
+fn place(name: &str, of: &toml::Value, dir: &str, patched: &Beside) -> Option<Option<String>> {
+    let text = |key: &str| of.get(key).and_then(|p| p.as_str());
+    match text("path") {
+        Some(path) => Some(super::normalize(&in_dir(dir, path))),
+        None => patched.get(text("package").unwrap_or(name)).cloned(),
+    }
 }
 
 /// What the `Cargo.toml` of a workspace says of dependencies.
 #[derive(Default)]
 struct Workspace {
     libraries: BTreeSet<String>,
+    beside: Beside,
     /// The packages that a `[patch]` takes from a directory.
-    patched: BTreeSet<String>,
+    patched: Beside,
 }
 
 impl Workspace {
     /// `None` for a manifest that is not the root of one.
-    fn read(manifest: &toml::Value) -> Option<Self> {
+    fn read(manifest: &toml::Value, dir: &str) -> Option<Self> {
         let patches = manifest.get("patch").and_then(|p| p.as_table());
         let shared = manifest.get("workspace");
         if patches.is_none() && shared.is_none() {
             return None;
         }
-        let patched: BTreeSet<String> = (patches.into_iter())
+        let patched: Beside = (patches.into_iter())
             .flat_map(|p| p.values().filter_map(|of| of.as_table()))
             .flatten()
-            .filter(|(_, of)| of.get("path").is_some())
-            .map(|(name, of)| of.get("package").and_then(|p| p.as_str()).unwrap_or(name))
-            .map(str::to_string)
+            .filter_map(|(name, of)| {
+                let package = of.get("package").and_then(|p| p.as_str());
+                let at = place(name, of, dir, &Beside::new())?;
+                Some((package.unwrap_or(name).to_string(), at))
+            })
             .collect();
         let all = shared.and_then(|w| w.get("dependencies")?.as_table());
         let libraries = (all.into_iter().flatten())
             .filter(|(name, of)| is_library(name, of, &patched))
             .map(|(name, _)| name.clone())
             .collect();
-        Some(Self { libraries, patched })
+        let beside = (all.into_iter().flatten())
+            .filter_map(|(name, of)| Some((name.clone(), place(name, of, dir, &patched)?)))
+            .collect();
+        Some(Self {
+            libraries,
+            beside,
+            patched,
+        })
     }
 }
 
@@ -586,7 +647,7 @@ impl RustTree {
         for d in dirs {
             let Some(m) = manifest(d) else { continue };
             if let Ok(m) = toml::from_str::<toml::Value>(&m) {
-                if let Some(own) = Workspace::read(&m) {
+                if let Some(own) = Workspace::read(&m, d) {
                     shared.insert(d, own);
                 }
                 let mut at = d;
@@ -599,6 +660,7 @@ impl RustTree {
                 };
                 t.dependencies
                     .insert(d.to_string(), dependencies(&m, around));
+                t.beside.insert(d.to_string(), beside(&m, d, around));
             }
             for (path, is_lib) in target_paths(&m) {
                 let Some(rel) = super::normalize(&in_dir(d, &path)) else {
@@ -614,6 +676,7 @@ impl RustTree {
         for (rel, pkg, is_lib) in &roots {
             let rel = rel.as_str();
             if *is_lib {
+                t.tops.insert(pkg.clone(), rel.to_string());
                 let name = manifest(pkg)
                     .and_then(|m| lib_name(&m))
                     .or_else(|| (!pkg.is_empty()).then(|| file_name(pkg).replace('-', "_")));
@@ -693,6 +756,11 @@ impl RustTree {
             let root = root.as_deref().and_then(|r| of.get(r));
             out.crates
                 .insert(name.clone(), root.map(|r| (*r).to_string()));
+        }
+        for (dir, all) in &self.beside {
+            let top = |at: &Option<String>| self.tops.get(at.as_deref()?).cloned();
+            let all = all.iter().map(|(name, at)| (name.clone(), top(at)));
+            out.beside.insert(dir.clone(), all.collect());
         }
         for input in inputs {
             let Some(id) = self.ids.get(input.rel_path) else {

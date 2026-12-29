@@ -240,6 +240,10 @@ pub struct FileAnalysis {
     /// certain that the code gave it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsure_output: Vec<usize>,
+    /// The lines of Rust's tests whose every assertion is a macro or a
+    /// function that may be the project's and was not found, or not followed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread_checks: Vec<usize>,
     /// The requirement tags that bind to no test of the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loose_tags: Vec<crate::analyzer::LooseTag>,

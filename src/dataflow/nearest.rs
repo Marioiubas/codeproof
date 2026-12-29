@@ -26,6 +26,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
+mod macros;
+
 /// The calls of one file that name a definition, by where they start and
 /// end.
 pub type Verdicts = BTreeMap<(u32, u32), Verdict>;
@@ -154,6 +156,13 @@ struct Engine<'a> {
     everywhere: bool,
     /// Rust: the files that have a `mod` for each file.
     around: HashMap<u32, Vec<u32>>,
+    /// Rust: the macros by the files that share helpers; those that a crate
+    /// exports, by its first file; and the `extern crate` of each file.
+    grouped_macros: HashMap<(&'a str, &'a str), Vec<DefRef>>,
+    exported_macros: HashMap<(u32, &'a str), Vec<DefRef>>,
+    externs: Vec<Vec<&'a Import>>,
+    imported_macros: Known<(u32, String), macros::Means>,
+    expansions: Known<(DefRef, bool), Verdict>,
     /// How many more modules are looked at for the path that is asked about.
     left: Cell<usize>,
     /// For each scope of each file, see [`Engine::whole`].
@@ -347,6 +356,11 @@ impl<'a> Engine<'a> {
             some: Vec::with_capacity(files.len()),
             everywhere: false,
             around: HashMap::new(),
+            grouped_macros: HashMap::new(),
+            exported_macros: HashMap::new(),
+            externs: Vec::with_capacity(files.len()),
+            imported_macros: RefCell::default(),
+            expansions: RefCell::default(),
             left: Cell::new(0),
             wholes: Vec::with_capacity(files.len()),
             parts: HashMap::new(),
@@ -397,6 +411,17 @@ impl<'a> Engine<'a> {
                     }
                 }
             }
+            let is_macro = |d: &usize| called[*d].ends_with('!');
+            for d in (0..called.len()).filter(is_macro) {
+                let key = (f.group.as_str(), called[d]);
+                e.grouped_macros.entry(key).or_default().push((i, d as u32));
+            }
+            let crates = (f.imports.iter())
+                .filter(|imp| imp.kind == ImportKind::Module && !imp.spec.contains("::"));
+            e.externs.push(match f.defs.family {
+                Some(Family::Rust) => crates.collect(),
+                _ => Vec::new(),
+            });
             e.called.push(called);
             e.some
                 .push(f.defs.family == Some(Family::Go) && go_on_some(f.path));
@@ -523,6 +548,19 @@ impl<'a> Engine<'a> {
                     if let Some(c) = e.by_path.get(child.as_str()) {
                         e.around.entry(*c).or_default().push(*file);
                     }
+                }
+            }
+        }
+        for (i, f) in files.iter().enumerate() {
+            let exports = f.defs.exports.iter().filter(|(n, _)| n.ends_with('!'));
+            let mut exports = exports.peekable();
+            if exports.peek().is_none() {
+                continue;
+            }
+            for root in e.roots(i as u32) {
+                for (name, ids) in exports.clone() {
+                    let all = e.exported_macros.entry((root.0, name.as_str()));
+                    all.or_default().extend(ids.iter().map(|d| (i as u32, *d)));
                 }
             }
         }
@@ -2138,76 +2176,13 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Rust: the module that a path names where it is written, as the
-    /// language finds it: from the crate's root (`crate::`), from the module
-    /// it is in (`self::`, `super::`), from one that is declared or imported
-    /// around it, or from another crate of the project. More than one where
-    /// several test binaries have a `mod` for one file. `None` where the path
-    /// goes through something else, or through what is not known.
+    /// Rust: the module that a path names where it is written, where that is
+    /// known and one of the project's: see [`Engine::lead`].
     fn module_at(&self, at: Place, path: &str, hops: usize) -> Option<Vec<Place>> {
-        let hops = hops.checked_sub(1)?;
-        self.left.set(self.left.get().checked_sub(1)?);
-        let mut segments = path.split("::").filter(|s| !s.is_empty()).peekable();
-        let first = *segments.peek()?;
-        let is_module = |s: &Place| matches!(self.scope(*s).kind, Kind::Module | Kind::File);
-        let mut here: Vec<Place> = match first {
-            "crate" => {
-                segments.next();
-                self.roots(at.0)
-            }
-            "self" | "super" => vec![self.outward(at).find(is_module)?],
-            _ => {
-                segments.next();
-                // The nearest that has the name.
-                let declared = self.outward(at).find_map(|s| self.child_module(s, first));
-                match (declared, self.imports[at.0 as usize].get(first)) {
-                    (Some(found), _) => found?,
-                    // `use support::refunds;`, and the same with another name.
-                    (None, Some(named)) => {
-                        let [imp] = named[..] else { return None };
-                        self.module_at((at.0, 0), &imp.spec, hops)?
-                    }
-                    (None, None) => {
-                        let crates = &self.files[at.0 as usize].modules.crates;
-                        let root = crates.get(first)?.as_deref()?;
-                        vec![(*self.by_path.get(root)?, 0)]
-                    }
-                }
-            }
-        };
-        for s in segments {
-            let mut next: Vec<Place> = Vec::new();
-            for m in here {
-                match s {
-                    "self" => next.push(m),
-                    "super" if m.1 != 0 => {
-                        let above = self.outward((m.0, self.scope(m).parent));
-                        next.push({ above }.find(is_module)?);
-                    }
-                    "super" => {
-                        let around = self.around.get(&m.0)?;
-                        if around.len() > NAMESAKES {
-                            return None;
-                        }
-                        next.extend(around.iter().map(|f| (*f, 0)));
-                    }
-                    _ => match self.child_module(m, s) {
-                        Some(found) => next.extend(found?),
-                        // `pub use refunds as back;`
-                        None => {
-                            let [imp] = self.imports[m.0 as usize].get(s)?[..] else {
-                                return None;
-                            };
-                            next.extend(self.module_at((m.0, 0), &imp.spec, hops)?);
-                        }
-                    },
-                }
-            }
-            next.sort_unstable();
-            next.dedup();
-            here = next;
+        match self.lead(at, path, hops, None) {
+            macros::Lead::In(found) => Some(found),
+            _ => None,
         }
-        (!here.is_empty()).then_some(here)
     }
 
     /// Rust: the module called `name` in another, or in a function: written
@@ -2317,7 +2292,7 @@ impl<'a> Engine<'a> {
         let mut owner = true;
         // Whether a class on the way out may have one that was not read.
         let mut clear = true;
-        // Rust: its macros are known in the modules below them.
+        // Rust: a module does not see the one around it.
         let mut sees = true;
         for s in self.outward(from.at) {
             let scope = self.scope(s);
@@ -2345,7 +2320,7 @@ impl<'a> Engine<'a> {
                 clear &= !hides || !self.has_field(of.at, name);
                 continue;
             }
-            if !sees && !name.ends_with('!') {
+            if !sees {
                 break;
             }
             if let Some(ids) = scope.names.get(name) {
@@ -2656,6 +2631,18 @@ impl<'a> Engine<'a> {
         given: &dyn Fn(u8) -> bool,
         again: &mut usize,
     ) -> Option<Ran> {
+        if callee.ends_with('!') && self.family(from.at.0) == Family::Rust {
+            let macros::Means::In(all) = self.macros(from.at, callee) else {
+                return None;
+            };
+            if all.iter().any(|d| self.is_tested_macro(from.at, *d)) && !macros::is_named(callee) {
+                return None;
+            }
+            return Some(Ran {
+                nodes: all.into_iter().map(|d| (d, None)).collect(),
+                certain: true,
+            });
+        }
         let name = last_segment(callee).trim_matches('`');
         let named = self.resolve(from, callee, args, STEPS * 2);
         if named.defs.len() > MANY {
@@ -2675,7 +2662,13 @@ impl<'a> Engine<'a> {
 
     /// Whether a function is one of the code under test.
     fn is_product(&self, d: DefRef) -> bool {
-        !self.files[d.0 as usize].support && !self.def(d).for_tests
+        // A crate of the repository that is made for tests, whatever it
+        // is called: `testkit::assert_paid(…)`.
+        let for_tests = || {
+            let name = self.called[d.0 as usize][d.1 as usize];
+            self.family(d.0) == Family::Rust && name.starts_with("assert_")
+        };
+        !self.files[d.0 as usize].support && !self.def(d).for_tests && !for_tests()
     }
 
     /// One body that a call on `on` runs, if it was read, and whether it is
@@ -2935,6 +2928,8 @@ pub(crate) fn verdicts<'a>(
     // and whether it asserts whatever that does.
     type Made<'a> = (usize, &'a Call, Vec<usize>, bool, Vec<usize>, bool);
     let mut calls: Vec<Made> = Vec::new();
+    // What is known of a call already: Rust's macros.
+    let mut expansions: Vec<(usize, (u32, u32), Verdict)> = Vec::new();
     // Go: functions that are named without being called.
     let mut values: Vec<(usize, (u32, u32), usize, bool)> = Vec::new();
     // Functions that call what they were given, or something with no name.
@@ -2959,6 +2954,11 @@ pub(crate) fn verdicts<'a>(
                 at: (i as u32, c.scope),
                 me: None,
             };
+            if f.defs.family == Some(Family::Rust) && c.callee.ends_with('!') {
+                let v = e.expansion(from.at, &c.callee);
+                expansions.extend(v.map(|v| (i, c.span, v)));
+                continue;
+            }
             let gives = matches!(f.defs.family, Some(Family::Go | Family::Rust));
             if gives {
                 let only = drops.entry((from.at, &c.callee)).or_insert(true);
@@ -2968,6 +2968,15 @@ pub(crate) fn verdicts<'a>(
             let mut found = e.bodies_given(from, &c.callee, c.args, &handed, &mut again);
             if found.is_none() && f.defs.family == Some(Family::Python) {
                 found = e.entered(from, c);
+            }
+            if found.is_none() && e.is_lost(from.at, &c.callee) && by_name(i, &c.callee) {
+                let v = Verdict {
+                    asserts: true,
+                    fails: true,
+                    guess: true,
+                    ..Verdict::default()
+                };
+                expansions.push((i, c.span, v));
             }
             if found.is_none() && c.scope != 0 && e.is_given(from, &c.callee) {
                 leave_open(c.scope);
@@ -3039,6 +3048,17 @@ pub(crate) fn verdicts<'a>(
             continue;
         }
         let def = e.def(d);
+        let name = e.called[d.0 as usize][d.1 as usize];
+        if name.ends_with('!') {
+            let v = e.expanded(d, macros::is_named(name));
+            reached.push(Reached {
+                asserts: v.asserts,
+                fails: v.fails || v.guess,
+                open: v.guess,
+                ..Reached::default()
+            });
+            continue;
+        }
         let Some(j) = &def.judged else {
             reached.push(Reached::default());
             continue;
@@ -3201,6 +3221,7 @@ pub(crate) fn verdicts<'a>(
             asserts: own || found.iter().filter(runs).any(|n| asserts[*n]),
             fails: own || found.iter().filter(runs).any(|n| fails[*n]),
             test: found.iter().find_map(|n| test_at(nodes[*n].0.0)),
+            ..Verdict::default()
         };
         // Against a test only what is certain: its name decides.
         let known = certain
@@ -3219,9 +3240,13 @@ pub(crate) fn verdicts<'a>(
                 asserts: asserts[n],
                 fails: runs,
                 test: None,
+                ..Verdict::default()
             };
             out[file].insert(span, v);
         }
+    }
+    for (file, span, v) in expansions {
+        out[file].insert(span, v);
     }
     out
 }

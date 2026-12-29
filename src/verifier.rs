@@ -171,6 +171,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let unread_handlers = lines_of(&analyses, |a| &a.unread_handlers);
     let by_keyword = lines_of(&analyses, |a| &a.by_keyword);
     let unsure_output = lines_of(&analyses, |a| &a.unsure_output);
+    let unread_checks = lines_of(&analyses, |a| &a.unread_checks);
     let of = |a: &crate::model::FileAnalysis| {
         let tags = a.loose_tags.clone().into_iter();
         tags.map(|t| (a.path.clone(), t)).collect::<Vec<_>>()
@@ -457,6 +458,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             unread_handlers,
             by_keyword,
             unsure_output,
+            unread_checks,
             loose,
             focuses,
             skips,
@@ -1338,6 +1340,7 @@ struct Beside<'a> {
     unread_handlers: BTreeSet<(String, usize)>,
     by_keyword: BTreeSet<(String, usize)>,
     unsure_output: BTreeSet<(String, usize)>,
+    unread_checks: BTreeSet<(String, usize)>,
     /// The tags that bind to no test, by their files.
     loose: Vec<(String, crate::analyzer::LooseTag)>,
     root: &'a Path,
@@ -2142,6 +2145,12 @@ fn evaluate_single_requirement(
         if beside.by_keyword.contains(&(t.file.clone(), t.line)) {
             limitations.push(format!(
                 "{} ({}:{}) checks only by Java's `assert`, which does nothing where assertions are switched off. Use an assertion of the test library: `assertEquals(4, price(2))`.",
+                t.name, t.file, t.line
+            ));
+        }
+        if beside.unread_checks.contains(&(t.file.clone(), t.line)) {
+            limitations.push(format!(
+                "{} ({}:{}) checks only by what is named as an assertion and may be the project's own, and what that does was not found or not followed. Assert in the test as well: `assert_eq!(price(2), 4)`.",
                 t.name, t.file, t.line
             ));
         }
