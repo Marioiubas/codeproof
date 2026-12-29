@@ -44,11 +44,12 @@ const DEEP: usize = 4;
 
 /// Reads a file's named functions, where it has a promise with a handler.
 pub(crate) fn read<'t>(root: Node<'t>, source: &str) -> Handlers {
-    if ![".catch(", ".then("].iter().any(|w| source.contains(w)) {
+    if !["catch", ".then("].iter().any(|w| source.contains(w)) {
         return Handlers::default();
     }
     let mut functions: HashMap<String, Option<Node<'t>>> = HashMap::new();
     let mut imported = BTreeSet::new();
+    let mut mocks: BTreeMap<String, usize> = BTreeMap::new();
     preorder(root, |n, _| {
         let text = |n: Node<'_>| node_text(n, source).to_string();
         let mut declare = |name: String, f: Option<Node<'t>>| {
@@ -87,6 +88,9 @@ pub(crate) fn read<'t>(root: Node<'t>, source: &str) -> Handlers {
                     });
                 } else if name.kind() == "identifier" {
                     let name = text(name);
+                    if is_mock(value, head) {
+                        mocks.insert(name.clone(), 0);
+                    }
                     for m in named(value)
                         .into_iter()
                         .filter(|_| value.kind() == "object")
@@ -114,6 +118,30 @@ pub(crate) fn read<'t>(root: Node<'t>, source: &str) -> Handlers {
         named: BTreeMap::new(),
         imported,
     };
+    if !mocks.is_empty() {
+        preorder(root, |n, _| {
+            if n.child_count() == 0
+                && let Some(count) = mocks.get_mut(node_text(n, source))
+            {
+                *count += 1;
+            }
+            Visit::Descend
+        });
+    }
+    // `const onError = jest.fn();`: whoever asks it names it again.
+    for (name, count) in mocks {
+        let asked = [
+            format!("expect({name}"),
+            format!("{name}."),
+            format!("alled({name}"),
+        ];
+        let does = match count {
+            0..=2 => Does::Drops,
+            _ if asked.iter().any(|a| source.contains(a)) => Does::HandsOn,
+            _ => Does::Unread,
+        };
+        all.named.insert(name, does);
+    }
     // Those that call no other of the file come first, and so on.
     for _ in 0..DEEP {
         let unread = functions
@@ -123,7 +151,10 @@ pub(crate) fn read<'t>(root: Node<'t>, source: &str) -> Handlers {
             let asks_no_other = |called: &str| {
                 called == name || all.named.contains_key(called) || !functions.contains_key(called)
             };
-            Some((name.clone(), all.body(*f, source, &asks_no_other)?))
+            Some((
+                name.clone(),
+                all.body(*f, source, &asks_no_other, &|_| false)?,
+            ))
         });
         let read: Vec<_> = read.collect();
         if read.is_empty() {
@@ -219,6 +250,26 @@ fn known(name: &str) -> Option<Does> {
     gives.then_some(Does::Gives)
 }
 
+/// `jest.fn()`, `sinon.stub()`, as `text` of `n` has it.
+fn is_mock(n: Node<'_>, text: &str) -> bool {
+    n.kind() == "call_expression"
+        && ["fn()", "stub()", "spy()", "fake()"]
+            .iter()
+            .any(|f| text.ends_with(f))
+}
+
+/// What `done(…)` takes for no error.
+pub(super) fn is_falsy(text: &str) -> bool {
+    matches!(text, "null" | "undefined" | "false" | "0" | "''" | "\"\"")
+}
+
+/// What the names around a promise are.
+pub(super) struct Names<'f> {
+    pub is_parameter: &'f dyn Fn(&str) -> bool,
+    /// `resolve` of a promise whose value nobody reads.
+    pub settles: &'f dyn Fn(&str) -> bool,
+}
+
 /// Whether `n` is no function, so that a promise goes on without it.
 fn is_nothing(n: Node<'_>) -> bool {
     matches!(
@@ -236,7 +287,7 @@ impl Handlers {
         handler: Node<'_>,
         source: &str,
         unread: bool,
-        is_parameter: &dyn Fn(&str) -> bool,
+        names: &Names<'_>,
     ) -> Option<Does> {
         let mut h = bare(handler);
         // `console.error.bind(console)`
@@ -253,10 +304,13 @@ impl Handlers {
         }
         let name = short(h, source).unwrap_or("");
         let does = match h.kind() {
-            _ if written(h) => self.body(h, source, &|_| true).unwrap_or(Does::HandsOn),
+            _ if written(h) => self
+                .body(h, source, &|_| true, names.settles)
+                .unwrap_or(Does::HandsOn),
             "identifier" | "member_expression" => {
                 let head = name.split(['.', '?']).next().unwrap_or(name);
-                match is_parameter(head) {
+                match (names.is_parameter)(head) {
+                    true if (names.settles)(name) => Does::Drops,
                     // `t.diagnostic`
                     true if head != name && known(name) == Some(Does::Drops) => Does::Drops,
                     true => Does::HandsOn,
@@ -264,13 +318,7 @@ impl Handlers {
                 }
             }
             // `jest.fn()`: nobody can ask it, for it has no name.
-            "call_expression"
-                if ["fn()", "stub()", "spy()", "fake()"]
-                    .iter()
-                    .any(|f| name.ends_with(f)) =>
-            {
-                Does::Drops
-            }
+            _ if is_mock(h, name) => Does::Drops,
             _ => Does::Unread,
         };
         Some(match does {
@@ -293,7 +341,13 @@ impl Handlers {
     /// What a function that is written out does with its first parameter.
     /// `None` when it calls one of which `readable` says that it is not known
     /// yet.
-    fn body(&self, f: Node<'_>, source: &str, readable: &dyn Fn(&str) -> bool) -> Option<Does> {
+    fn body(
+        &self,
+        f: Node<'_>,
+        source: &str,
+        readable: &dyn Fn(&str) -> bool,
+        settles: &dyn Fn(&str) -> bool,
+    ) -> Option<Does> {
         let Some(body) = f.child_by_field_name("body") else {
             return Some(Does::HandsOn);
         };
@@ -325,7 +379,7 @@ impl Handlers {
                 && args
                     .unwrap_or_default()
                     .first()
-                    .is_none_or(|a| is_nothing(*a))
+                    .is_none_or(|a| is_falsy(node_text(*a, source).trim()))
         };
         // Up to where what is written is only logged.
         let mut logged = 0;
@@ -344,6 +398,10 @@ impl Handlers {
                     let name = callee(n).and_then(|c| short(c, source)).unwrap_or("");
                     known &= readable(name);
                     match self.called(name) {
+                        _ if settles(name) => {
+                            logged = logged.max(n.end_byte());
+                            Does::Drops
+                        }
                         Some(Does::HandsOn) if is_completion(name, n) => Does::Drops,
                         Some(Does::HandsOn) => Does::HandsOn,
                         Some(Does::Drops) => {

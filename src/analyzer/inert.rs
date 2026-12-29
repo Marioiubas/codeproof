@@ -690,9 +690,9 @@ impl Voice {
                 return Some(Fails::Test);
             }
             args = arguments(n, source);
-            let nothing =
-                |a: Option<&String>| a.is_none_or(|a| matches!(a.as_str(), "null" | "undefined"));
-            if self.done.as_deref() == Some(text) && !nothing(args.first()) {
+            if self.done.as_deref() == Some(text)
+                && args.first().is_some_and(|a| !rejected::is_falsy(a))
+            {
                 return Some(Fails::Test);
             }
             last = text
@@ -1525,8 +1525,12 @@ struct Found<'t> {
     panics: Vec<(usize, Span)>,
     /// JavaScript: the functions that have a parameter of that name.
     parameters: HashMap<&'t str, Vec<Span>>,
-    /// The promises that a variable holds, by its name.
-    held: HashMap<&'t str, Span>,
+    /// The variables, with the promise that one holds, or the `async`
+    /// function.
+    held: HashMap<&'t str, Option<Span>>,
+    /// What settles a promise that the test returns or awaits, and the
+    /// function that is given it: `resolve`.
+    settles: HashMap<&'t str, Vec<Span>>,
     /// Where an assertion starts that the runner keeps, whoever takes what it
     /// throws.
     kept: Vec<usize>,
@@ -1641,13 +1645,23 @@ struct Guarded<'t> {
     does: Option<Does>,
     /// The whole handler, where `handler` is empty for one that is a name.
     by: Span,
+    /// The one variable that it keeps the error in, and does no more.
+    keeps: Option<&'t str>,
+    /// Where what the variable in `code` holds is written: see
+    /// [`Found::resolve_held`].
+    held: Option<Span>,
+    /// See [`ending`].
+    ends: Option<(&'t str, Vec<Span>)>,
 }
 
 impl Guarded<'_> {
     /// True when the handler may let the failure count: undecided is yes.
-    fn may_report(&self, f: &Found<'_>, r: &Reader<'_, '_>, voice: &Voice) -> bool {
+    fn may_report(&self, f: &Found<'_>) -> bool {
+        // `errors.push(e)`, and nobody reads them.
+        if self.keeps.is_some_and(|name| f.names_twice(name)) {
+            return false;
+        }
         match self.does {
-            Some(_) if self.never_ends(f, r, voice) => return true,
             Some(Does::Drops) => return false,
             // By name: there is no more to read.
             Some(_) if self.handler.0 == self.handler.1 => return true,
@@ -1685,42 +1699,76 @@ impl Guarded<'_> {
             .any(|(_, name)| f.uses.get(name).is_some_and(|at| after(at)))
     }
 
-    /// Whether the test waits for ever once this code failed: `done()`, which
-    /// the test was given, or the `resolve()` of a promise that it returns or
-    /// awaits, is called once there and nowhere else.
-    fn never_ends(&self, f: &Found<'_>, r: &Reader<'_, '_>, voice: &Voice) -> bool {
-        let (start, end) = self.code;
-        let done = voice.done.as_deref();
-        ["done", "resolve"].into_iter().chain(done).any(|name| {
-            // `return new Promise((resolve) => …)`
-            let waited = |from: usize| {
-                let before = r.source.get(..from).unwrap_or("").trim_end();
-                let before = before.strip_suffix('(').unwrap_or("").trim_end();
-                let before = before.strip_suffix("<void>").unwrap_or(before);
-                (before.strip_suffix("new Promise")).is_some_and(|b| {
-                    let b = b.trim_end();
-                    ["return", "await"].iter().any(|w| b.ends_with(w))
+    /// What of the code is dropped. Not the steps of a chain that ends in
+    /// `done()`, which the test was given, or in the `resolve()` of a promise
+    /// that it returns or awaits, where that is written nowhere else: a test
+    /// that never says so fails.
+    fn lost(&self, f: &Found<'_>, voice: &Voice) -> Vec<Span> {
+        let within = |of: &Span| of.0 <= self.code.0 && self.code.1 <= of.1;
+        let ends = self.ends.as_ref().filter(|(name, _)| {
+            let of = |all: &HashMap<&str, Vec<Span>>, own: bool| {
+                all.get(name).is_some_and(|all| {
+                    let mut all = all.iter().take(64);
+                    all.any(|s| within(s) && (own || s.0 == voice.start))
                 })
             };
-            let given = f.parameters.get(name).is_some_and(|of| {
-                (of.iter().take(64)).any(|(from, to)| {
-                    // `(t, done) => …` of `node:test`
-                    let own = *from == voice.start || Some(name) == done;
-                    *from <= start && end <= *to && (own || name == "resolve" && waited(*from))
-                })
-            });
-            let called = |p: &usize| r.source[p + name.len()..].starts_with('(');
-            given
-                && f.leaves.get(name).is_some_and(|at| {
-                    let within = |p: &&usize| **p >= start && **p < end;
-                    let mut calls = at.iter().filter(within);
-                    // Its declaration is the one other place.
-                    calls.next().is_some_and(called)
-                        && calls.next().is_none()
-                        && at.iter().filter(|p| !within(p)).count() == 1
-                })
-        })
+            let own = Some(*name) == voice.done.as_deref();
+            f.leaves.get(name).is_some_and(|at| at.len() == 2)
+                && (of(&f.settles, true) || of(&f.parameters, own))
+        });
+        let all = || self.held.into_iter().chain([self.code]).collect();
+        ends.map_or_else(all, |(_, rest)| rest.clone())
     }
+}
+
+/// `load(2).then((v) => { expect(v).toBe(4); done(); })`: the name of what
+/// the last step of a chain calls at its end, and what of the chain may fail
+/// without anything of that: its start, and functions within the steps.
+fn ending<'t>(chain: Node<'t>, source: &'t str) -> Option<(&'t str, Vec<Span>)> {
+    let (mut n, mut last, mut rest) = (chain, None, Vec::new());
+    while let Some(f) = callee(n)
+        && let Some(object) = f.child_by_field_name("object")
+        && (f.child_by_field_name("property")).is_some_and(|p| is(p, source, "then"))
+        && let Some([step]) = n.child_by_field_name("arguments").map(named).as_deref()
+        && rejected::written(*step)
+    {
+        let body = step.child_by_field_name("body")?;
+        let all = match body.kind() {
+            "statement_block" => named(body),
+            _ => vec![body],
+        };
+        // `if (v) expect(v).toBe(4);`, `v && expect(v).toBe(4)` may check nothing.
+        let runs = |s: &Node<'_>| {
+            let whole = s.kind() == "expression_statement";
+            let kind = s
+                .named_child(0)
+                .filter(|_| whole)
+                .map_or(s.kind(), |e| e.kind());
+            !kind.ends_with("_statement")
+                && !matches!(kind, "binary_expression" | "ternary_expression")
+        };
+        if !all.iter().all(runs) {
+            return None;
+        }
+        if last.is_none() {
+            let end = *all.last()?;
+            let end = short(end, source)?.trim_end_matches(';');
+            last = Some(end.strip_suffix("()").filter(|name| {
+                name.chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            })?);
+        }
+        preorder(*step, |c, _| {
+            if c.id() != step.id() && is_closure(c, source) {
+                rest.push(span(c));
+                return Visit::Skip;
+            }
+            Visit::Descend
+        });
+        n = object;
+    }
+    rest.push(span(n));
+    last.map(|name| (name, rest))
 }
 
 /// Kotlin: whether what the last line of the function given to `call` comes
@@ -1962,6 +2010,7 @@ impl<'s> Inert<'s> {
         };
         let voice = Voice::of(body, source, family);
         let mut f = Found::default();
+        settled(body, source, &mut f);
         let mut idle = super::idle::Idle::default();
         let top = At {
             in_class: false,
@@ -2125,24 +2174,24 @@ impl<'s> Inert<'s> {
             .guarded
             .iter()
             .filter(|g| {
-                let drops = !g.may_report(&f, &r, &voice);
-                match g.does {
-                    Some(_) if drops => {
-                        handled.push((g.code, g.by));
-                        // One that starts there and ends later has it within.
-                        let end = chains.entry(g.code.0).or_insert(usize::MAX);
-                        *end = (*end).min(g.by.0);
-                    }
-                    Some(Does::Unread) => unread.push(g.code),
-                    _ => {}
+                let drops = !g.may_report(&f);
+                if g.does == Some(Does::Unread) && !drops {
+                    unread.push(g.code);
                 }
                 drops
             })
-            .flat_map(|g| {
+            .flat_map(|g| g.lost(&f, &voice).into_iter().map(move |code| (g, code)))
+            .flat_map(|(g, code)| {
+                if g.does.is_some() {
+                    handled.push((code, g.by));
+                    // One that starts there and ends later has it within.
+                    let end = chains.entry(code.0).or_insert(usize::MAX);
+                    *end = (*end).min(g.by.0);
+                }
                 // `pytest.fail()` passes through `except AssertionError`.
-                let through = f.fails[f.fails.partition_point(|x| x.at < g.code.0)..]
+                let through = f.fails[f.fails.partition_point(|x| x.at < code.0)..]
                     .iter()
-                    .take_while(|x| x.at < g.code.1)
+                    .take_while(|x| x.at < code.1)
                     .filter(|x| {
                         family == Family::Python
                             && x.func.is_none()
@@ -2150,9 +2199,9 @@ impl<'s> Inert<'s> {
                             && !r.type_receives(g.types, x)
                     })
                     .map(|x| x.at);
-                let kept = f.kept[f.kept.partition_point(|at| *at < g.code.0)..].iter();
-                let kept = kept.take_while(|at| **at < g.code.1).copied();
-                let mut parts = vec![g.code];
+                let kept = f.kept[f.kept.partition_point(|at| *at < code.0)..].iter();
+                let kept = kept.take_while(|at| **at < code.1).copied();
+                let mut parts = vec![code];
                 for at in through.chain(kept).take(64) {
                     let last = parts.len() - 1;
                     let end = std::mem::replace(&mut parts[last].1, at);
@@ -2553,14 +2602,15 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             if r.family == Family::JavaScript
                 && let Some(m) = n
                     .child_by_field_name("function")
-                    .filter(|m| m.kind() == "member_expression")
+                    .filter(|m| matches!(m.kind(), "member_expression" | "subscript_expression"))
                 && let (Some(object), Some(property)) = (
                     m.child_by_field_name("object"),
-                    m.child_by_field_name("property"),
+                    m.child_by_field_name("property")
+                        .or_else(|| m.child_by_field_name("index")),
                 )
                 && let Some(args) = n.child_by_field_name("arguments")
             {
-                match node_text(property, source) {
+                match node_text(property, source).trim_matches(['"', '\'']) {
                     // `promise.then(…).catch(() => {})`, `.then(null, noop)`.
                     name @ ("catch" | "then") => {
                         let all = named(args);
@@ -2572,7 +2622,7 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
                             _ => all.get(1),
                         };
                         if let Some(handler) = handler {
-                            rejection(span(object), *handler, at.unread, r, f);
+                            rejection(object, *handler, at.unread, r, f);
                         }
                     }
                     "map" if is(object, source, "[]") => {
@@ -2787,19 +2837,54 @@ fn on_failure<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
     }
 }
 
+/// Notes the `resolve` of `return new Promise((resolve) => …)`, where that is a
+/// statement of the test itself: not in a function, a `try` or a call there.
+fn settled<'t>(body: Node<'t>, source: &'t str, f: &mut Found<'t>) {
+    let own = match body.child_by_field_name("body").unwrap_or(body) {
+        block if block.kind() == "statement_block" => named(block),
+        value => vec![value],
+    };
+    for mut n in own {
+        while matches!(
+            n.kind(),
+            "return_statement" | "expression_statement" | "await_expression"
+        ) && let Some(inner) = n.named_child(0)
+            // One that is not waited for says nothing.
+            && (n.kind() != "expression_statement" || inner.kind() == "await_expression")
+        {
+            n = inner;
+        }
+        if n.kind() == "new_expression"
+            && (n.child_by_field_name("constructor")).is_some_and(|c| is(c, source, "Promise"))
+            && let Some(given) = n.child_by_field_name("arguments").map(named)
+            && let Some(executor) = given.first()
+            && let Some(p) = super::chains::parameters(*executor).first()
+            && short(*p, source).is_some()
+            && let Some(name) = super::chains::bound(*p, source).first()
+        {
+            f.settles.entry(name).or_default().push(span(*executor));
+        }
+    }
+}
+
 /// Notes what [`rejection`] asks for: parameters, the promises in variables,
 /// and the assertions that need nobody to hear of their failure.
 fn promise_names<'t>(n: Node<'t>, r: &Reader<'t, '_>, voice: &Voice, f: &mut Found<'t>) {
     let source = r.source;
+    let is_async = |n: Node<'_>| n.child(0).is_some_and(|c| c.kind() == "async");
     match n.kind() {
         "variable_declarator" => {
-            if let (Some(name), Some(value)) = (
-                n.child_by_field_name("name"),
-                n.child_by_field_name("value"),
-            ) && name.kind() == "identifier"
-                && value.kind() == "call_expression"
-            {
-                f.held.insert(node_text(name, source), span(value));
+            let name = n.child_by_field_name("name");
+            if let Some(name) = name.filter(|n| n.kind() == "identifier") {
+                let value = n.child_by_field_name("value").filter(|v| {
+                    v.kind() == "call_expression" || rejected::written(*v) && is_async(*v)
+                });
+                f.held.insert(node_text(name, source), value.map(span));
+            }
+        }
+        "function_declaration" if is_async(n) => {
+            if let Some(name) = n.child_by_field_name("name") {
+                f.held.insert(node_text(name, source), Some(span(n)));
             }
         }
         "call_expression" => {
@@ -2841,28 +2926,53 @@ fn leaves_the_value(call: Node<'_>, source: &str) -> bool {
     }
 }
 
-/// Notes that the failure of the promise at `code` goes to `handler`.
+/// `(e) => errors.push(e)`, `(e) => { error = e; }`: the variable.
+fn keeps<'t>(handler: Node<'t>, source: &'t str) -> Option<&'t str> {
+    let mut n = handler.child_by_field_name("body")?;
+    while matches!(n.kind(), "statement_block" | "expression_statement") {
+        let [only] = named(n)[..] else { return None };
+        n = only;
+    }
+    let to = match n.kind() {
+        "assignment_expression" => n.child_by_field_name("left")?,
+        "call_expression" => callee(n)?.child_by_field_name("object")?,
+        _ => return None,
+    };
+    let name = (to.kind() == "identifier").then(|| node_text(to, source))?;
+    let stores = n.kind() != "call_expression" || tail(callee(n)?, source).ends_with(".push");
+    stores.then_some(name)
+}
+
+/// Notes that the failure of the promise at `chain` goes to `handler`.
 fn rejection<'t>(
-    code: Span,
+    chain: Node<'t>,
     handler: Node<'t>,
     unread: bool,
     r: &Reader<'t, '_>,
     f: &mut Found<'t>,
 ) {
-    let is_parameter = |name: &str| {
-        f.parameters.get(name).is_some_and(|of| {
+    let code = span(chain);
+    let around = |of: &HashMap<&str, Vec<Span>>, name: &str| {
+        of.get(name).is_some_and(|of| {
             (of.iter().take(64)).any(|(from, to)| *from <= code.0 && code.1 <= *to)
         })
     };
+    let names = rejected::Names {
+        is_parameter: &|name| around(&f.parameters, name),
+        settles: &|name| around(&f.settles, name),
+    };
     let handlers = &r.helpers.handlers;
-    let Some(does) = handlers.takes(handler, r.source, unread, &is_parameter) else {
+    let Some(does) = handlers.takes(handler, r.source, unread, &names) else {
         return;
     };
+    let ends = ending(chain, r.source);
     let handler = rejected::bare(handler);
     if rejected::written(handler) {
         guard(code, handler, r, f);
         if let Some(g) = f.guarded.last_mut() {
             g.does = Some(does);
+            g.keeps = keeps(handler, r.source);
+            g.ends = ends;
         }
         return;
     }
@@ -2876,19 +2986,29 @@ fn rejection<'t>(
         types: None,
         does: Some(if asserts { Does::HandsOn } else { does }),
         by: span(handler),
+        keeps: None,
+        held: None,
+        ends,
     });
 }
 
 impl Found<'_> {
-    /// `const p = check(2); await p.catch(noop);`: what is dropped is what the
-    /// variable holds, when nothing else uses it.
+    /// Whether a variable of the test is named where it is declared, and once
+    /// more.
+    fn names_twice(&self, name: &str) -> bool {
+        self.held.contains_key(name) && self.leaves.get(name).is_some_and(|at| at.len() == 2)
+    }
+
+    /// `const p = check(2); await p.catch(noop);`, `await run().catch(noop)`:
+    /// what the variable holds is dropped as well, when nothing else uses it.
     fn resolve_held(&mut self, source: &str) {
         for g in self.guarded.iter_mut().filter(|g| g.does.is_some()) {
-            let name = source.get(g.code.0..g.code.1).unwrap_or("");
-            if let Some(value) = self.held.get(name)
+            let code = source.get(g.code.0..g.code.1).unwrap_or("");
+            let name = code.split('(').next().unwrap_or(code);
+            if let Some(Some(value)) = self.held.get(name)
                 && self.leaves.get(name).is_some_and(|at| at.len() == 2)
             {
-                g.code = *value;
+                g.held = Some(*value);
             }
         }
     }
@@ -2920,6 +3040,9 @@ fn guard<'t>(code: Span, handler: Node<'t>, r: &Reader<'t, '_>, f: &mut Found<'t
         types: r.handler_types(handler),
         does: None,
         by: span(handler),
+        keeps: None,
+        held: None,
+        ends: None,
     });
 }
 
