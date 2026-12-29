@@ -73,10 +73,16 @@ impl Default for MonitorOptions {
     }
 }
 
-fn is_rate(e: &Estimate) -> bool {
-    [e.value, e.lower, e.upper]
-        .iter()
-        .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+/// `e` if it is a rate: its value and bounds are in [0, 1], but for a rounding
+/// error, which is taken off.
+fn as_rate(e: &Estimate) -> Option<Estimate> {
+    let within = |v: f64| (-1e-9..=1.0 + 1e-9).contains(&v).then(|| v.clamp(0.0, 1.0));
+    Some(Estimate {
+        value: within(e.value)?,
+        lower: within(e.lower)?,
+        upper: within(e.upper)?,
+        ..e.clone()
+    })
 }
 
 /// How far below and above its value the rate `e` can be at `confidence`: the
@@ -108,6 +114,25 @@ fn difference_of_intervals(be: &Estimate, ce: &Estimate, confidence: f64) -> (f6
     let ((b_down, b_up), (c_down, c_up)) = (reach(be, confidence), reach(ce, confidence));
     let d = ce.value - be.value;
     (d, d - c_down.hypot(b_up), d + c_up.hypot(b_down))
+}
+
+/// What would settle an open comparison with the baseline `be`. More current
+/// items do not where the baseline alone can be further off than the margin.
+fn sample_more(be: &Estimate, max_drop: f64, confidence: f64) -> String {
+    if max_drop <= 0.0 || reach(be, confidence).1 <= max_drop {
+        return "sample more".into();
+    }
+    // As `reach` stretches the interval; of a clustered one it says too few.
+    let margin = max_drop * z_for_confidence(be.confidence) / z_for_confidence(confidence);
+    let least = required_sample_size(be.value, margin, be.confidence);
+    let least = if least > be.n {
+        format!(" (at least {least})")
+    } else {
+        String::new()
+    };
+    format!(
+        "the baseline has too few items: at the same score now, no number of current ones can show that it did not. Make the baseline report with more items{least}"
+    )
 }
 
 /// What to say of the interval of `e` if it is narrower than so many answers,
@@ -319,13 +344,13 @@ pub fn monitor(
         }
         let stat = match (&b.estimate, &c.estimate) {
             (Some(be), Some(ce)) if be.metric == ce.metric => {
-                (is_rate(be) && is_rate(ce)).then(|| {
-                    let (d, mut lo, hi) = difference_of_intervals(be, ce, confidence);
-                    let errors = failed_in(baseline, b, be);
+                as_rate(be).zip(as_rate(ce)).map(|(be, ce)| {
+                    let (d, mut lo, hi) = difference_of_intervals(&be, &ce, confidence);
+                    let errors = failed_in(baseline, b, &be);
                     let some = errors.filter(|failed| failed.share > 0.0);
                     if let Some(failed) = some {
-                        let right = as_if_right(be, failed.share);
-                        lo = lo.min(difference_of_intervals(&right, ce, confidence).1);
+                        let right = as_if_right(&be, failed.share);
+                        lo = lo.min(difference_of_intervals(&right, &ce, confidence).1);
                     }
                     (be, ce, (d, lo, hi), errors)
                 })
@@ -391,17 +416,17 @@ pub fn monitor(
             } else {
                 let next = match failed {
                     Some(Failed { at_most: true, .. }) => {
-                        "make the baseline report again: it then says how many failed here"
+                        "make the baseline report again: it then says how many failed here".into()
                     }
-                    Some(_) => "make the baseline report again without failed requests",
-                    None => "sample more",
+                    Some(_) => "make the baseline report again without failed requests".into(),
+                    None => sample_more(&be, opts.max_drop, confidence),
                 };
                 k.verdict(CheckVerdict::Inconclusive).reason(format!(
                     "{ci}: cannot tell whether it dropped by more than {}; {next}",
                     opts.max_drop
                 ))
             };
-            for (side, e) in [("baseline", be), ("current", ce)] {
+            for (side, e) in [("baseline", &be), ("current", &ce)] {
                 if let Some(why) = overruled(e) {
                     k = k.reason(format!("the {side} report {why}"));
                 }
