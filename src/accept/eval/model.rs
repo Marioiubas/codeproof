@@ -13,14 +13,14 @@
 //! inconclusive: the slow ones may be those that have none. An answer whose
 //! `finish_reason` says that it was cut off is scored as it is, and named.
 
-use super::numbers;
+use super::{dataset, numbers};
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, SourceRef, Subject, SubjectKind,
     sha256_hex,
 };
 use crate::accept::policy::percent;
 use crate::accept::stats::{
-    bootstrap_mean_interval, bootstrap_resolves, clopper_pearson_interval, mcnemar_exact_p,
+    bootstrap_mean_interval, bootstrap_resolves, clopper_pearson_interval, mcnemar_exact_p, mean,
     paired_difference_bounds, paired_difference_exact_interval, paired_difference_interval,
     quantile, whole_items, wilson_interval, wilson_interval_of,
 };
@@ -175,6 +175,20 @@ pub struct Dataset {
     pub path: PathBuf,
     pub sha256: String,
     pub items: Vec<Item>,
+    /// How many are left when each text counts once.
+    pub(crate) distinct: usize,
+}
+
+impl Dataset {
+    /// `c` with what to say of items that repeat others, if many do.
+    fn repeats(&self, c: Check) -> Check {
+        match dataset::repeats(self.items.len(), self.distinct) {
+            Some(why) => c
+                .measure("distinct_items", self.distinct as f64)
+                .reason(why),
+            None => c,
+        }
+    }
 }
 
 /// Loads a JSONL dataset. Duplicate or missing ids are errors: an item that
@@ -184,6 +198,7 @@ pub fn load_dataset(path: &Path) -> Result<Dataset> {
         std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
     let text = String::from_utf8(bytes.clone()).context("dataset is not UTF-8")?;
     let mut items = Vec::new();
+    let mut lines = Vec::new();
     let mut seen = BTreeSet::new();
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
@@ -236,10 +251,12 @@ pub fn load_dataset(path: &Path) -> Result<Dataset> {
             expected: expected.clone(),
             attributes,
         });
+        lines.push(v);
     }
     Ok(Dataset {
         path: path.to_path_buf(),
         sha256: sha256_hex(&bytes),
+        distinct: dataset::distinct(lines.iter()),
         items,
     })
 }
@@ -634,7 +651,8 @@ pub fn evaluate_model(
             "{unknown_ids} prediction(s) name ids that are not in the dataset and were ignored"
         ));
     }
-    let doubt: Doubtful = doubtful(ds, preds, &outs).into_iter().sum();
+    let doubts = doubtful(ds, preds, &outs);
+    let doubt: Doubtful = doubts.iter().copied().sum();
     c = doubt.measured(c);
     if doubt.null > 0 {
         c = c.reason(format!(
@@ -645,22 +663,46 @@ pub fn evaluate_model(
     if let Some(why) = doubt.cut_off_reason("", false) {
         c = c.reason(why);
     }
+    c = ds.repeats(c);
 
     let mut checks = vec![c];
 
-    let recorded = |of: fn(&Prediction) -> Option<f64>| -> Vec<f64> {
-        let items = ds.items.iter();
-        items
-            .filter_map(|it| of(preds.by_id.get(&it.id)?))
-            .collect()
+    // Of the items with an answer, and of the others.
+    let recorded = |of: fn(&Prediction) -> Option<f64>| -> [Vec<f64>; 2] {
+        let mut recorded = [Vec::new(), Vec::new()];
+        for ((it, outcome), doubt) in ds.items.iter().zip(&outs).zip(&doubts) {
+            if let Some(x) = preds.by_id.get(&it.id).and_then(of) {
+                let none = outcome.is_none() || doubt.no_answer() + doubt.empty > 0;
+                recorded[usize::from(none)].push(x);
+            }
+        }
+        recorded
+    };
+    // A request that failed at once is no fast answer, and one that ran into
+    // its timeout is a slow one. So one without an answer counts only where it
+    // is above the figure of the answers (1.0.0-rc.12 audit).
+    let figure = |[answers, others]: &[Vec<f64>; 2], of: &dyn Fn(&[f64]) -> f64| {
+        if answers.is_empty() {
+            return of(others);
+        }
+        let mut all = answers.clone();
+        let least = of(answers);
+        all.extend(others.iter().filter(|x| **x > least));
+        of(&all)
     };
     // Of all items, or it says nothing of the evaluation: a request that ran
     // into its timeout is the one without a latency (1.0.0-rc.6 audit). The
     // gate takes no figure of such a check. That a failed request has none
     // is no fault in the predictions, though, and by itself no reason to
     // leave the evaluation open (1.0.0-rc.7 review).
-    let complete = |c: Check, have: usize, what: &str, of: fn(&Prediction) -> Option<f64>| {
+    let complete = |c: Check,
+                    values: &[Vec<f64>; 2],
+                    what: &str,
+                    of: fn(&Prediction) -> Option<f64>| {
+        let unanswered = values[1].len();
+        let have = values[0].len() + unanswered;
         let mut c = c
+            .measure("errors", errors as f64)
             .measure("n", have as f64)
             .measure("samples", have as f64)
             .measure("missing", (n - have) as f64)
@@ -669,6 +711,15 @@ pub fn evaluate_model(
         let items = ds.items.iter().zip(&outs);
         let answered = items.filter(|(it, o)| without(it) && o.is_some()).count();
         let failed = n - have - answered;
+        if unanswered == have {
+            c = c.verdict(CheckVerdict::Inconclusive).reason(format!(
+                "none of the {have} request(s) with a {what} was answered: the figures say nothing of answers"
+            ));
+        } else if unanswered > 0 {
+            c = c.reason(format!(
+                "{unanswered} of {have} request(s) with a {what} failed or gave no answer: each counts only where it is above the figure of the answered ones, so a fast or free failure lowers none"
+            ));
+        }
         if failed > 0 {
             c = c.reason(format!(
                 "{failed} of {n} item(s) failed and have no {what}: the figures are of the others only, and a rule on them stays unresolved"
@@ -682,28 +733,29 @@ pub fn evaluate_model(
         c
     };
     let lat = recorded(|p| p.latency_ms);
-    if !lat.is_empty() {
+    if lat.iter().any(|v| !v.is_empty()) {
         let c = Check::new(
             "model.latency",
             "Latency per request",
             EvidenceKind::Observed,
         )
-        .measure("p50_ms", quantile(&lat, 0.50))
-        .measure("p95_ms", quantile(&lat, 0.95))
-        .measure("p99_ms", quantile(&lat, 0.99));
-        checks.push(complete(c, lat.len(), "`latency_ms`", |p| p.latency_ms));
+        .measure("p50_ms", figure(&lat, &|v| quantile(v, 0.50)))
+        .measure("p95_ms", figure(&lat, &|v| quantile(v, 0.95)))
+        .measure("p99_ms", figure(&lat, &|v| quantile(v, 0.99)));
+        checks.push(complete(c, &lat, "`latency_ms`", |p| p.latency_ms));
     }
     let costs = recorded(|p| p.cost_usd);
-    if !costs.is_empty() {
-        let total: f64 = costs.iter().sum();
+    let priced = costs[0].len() + costs[1].len();
+    if priced > 0 {
+        let total: f64 = costs.iter().flatten().sum();
         let mut cost = Check::new("model.cost", "Cost", EvidenceKind::Observed)
             .measure("usd_total", total)
-            .measure("usd_per_request", total / costs.len() as f64);
+            .measure("usd_per_request", figure(&costs, &|v| mean(v)));
         // The cost of some of the requests says nothing of all successes.
-        if successes > 0 && costs.len() == n {
+        if successes > 0 && priced == n {
             cost = cost.measure("usd_per_success", total / successes as f64);
         }
-        checks.push(complete(cost, costs.len(), "`cost_usd`", |p| p.cost_usd));
+        checks.push(complete(cost, &costs, "`cost_usd`", |p| p.cost_usd));
     }
 
     let mut report = AcceptanceReport::new(model_subject(model), checks);
@@ -1030,13 +1082,15 @@ pub fn compare_models(
     let (or_b, or_c) = (count(false, None), count(true, None));
     let unanswered = or_b + or_c;
     // A line that carries neither an output nor an error says nothing about
-    // the item: it is as missing as an absent line.
+    // the item: it is as missing as an absent line. So is `null`, unless that
+    // is the answer (1.0.0-rc.12 audit).
     let missing = |p: &Predictions| -> Vec<&str> {
         ds.items
             .iter()
             .filter(|it| {
                 p.by_id.get(&it.id).is_none_or(|x| {
-                    x.error.is_none() && x.output.as_ref().is_none_or(Value::is_null)
+                    let none = |o: &Value| o.is_null() && !it.expected.is_null();
+                    x.error.is_none() && x.output.as_ref().is_none_or(none)
                 })
             })
             .map(|it| it.id.as_str())
@@ -1220,7 +1274,7 @@ pub fn compare_models(
             .measure("baseline_empty", base_doubt.empty as f64)
             .reason(empty_baseline(base_doubt.empty));
     }
-    check = check.verdict(verdict);
+    check = ds.repeats(check).verdict(verdict);
 
     let mut report = AcceptanceReport::new(model_subject(candidate), vec![check]);
     report.sources = vec![
@@ -1401,11 +1455,24 @@ pub fn evaluate_trials(
         ));
     }
     let each = trials.iter().zip(&per_trial);
-    let doubt: Doubtful = each.flat_map(|(p, outs)| doubtful(ds, p, outs)).sum();
+    let mut doubt = Doubtful::default();
+    for (i, (p, outs)) in each.enumerate() {
+        let of: Doubtful = doubtful(ds, p, outs).into_iter().sum();
+        let without = outs.iter().filter(|o| o.is_none()).count() + of.null;
+        if without > 0 {
+            c = c.reason(format!(
+                "trial {} ({}): {without} of {n} item(s) had no prediction, an error or the output null; counted as failures",
+                i + 1,
+                p.path.display()
+            ));
+        }
+        doubt = [doubt, of].into_iter().sum();
+    }
     c = doubt.measured(c);
     if let Some(why) = doubt.cut_off_reason(" over all trials", false) {
         c = c.reason(why);
     }
+    c = ds.repeats(c);
     let verdict = if t < 2 {
         c = c.reason("repeated-trial evaluation needs at least 2 trials");
         CheckVerdict::Inconclusive

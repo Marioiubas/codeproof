@@ -118,6 +118,66 @@ fn item_text(v: &Value) -> String {
     parts.join("\n")
 }
 
+/// The text of an item, to see whether another one repeats it: everything but
+/// its id, however it is spaced, and without a counter in brackets or after a
+/// `#` at its end. Under a name that says nothing, a number or a word with a
+/// digit in it (a row, a hash, a date) is no text. `None` where the item has no
+/// question that could be compared.
+fn text_to_compare(item: &Value) -> Option<String> {
+    let counter = |w: &str| {
+        let digits = w.trim_matches(['#', '(', ')', '[', ']']);
+        digits.len() < w.len() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    };
+    let mut asks = false;
+    let mut by_field: BTreeMap<&str, String> = BTreeMap::new();
+    for (field, value) in item.as_object()?.iter().filter(|(f, _)| *f != "id") {
+        let mut texts = Vec::new();
+        leaves(value, &mut texts);
+        let question = ["input", "prompt", "question"].contains(&field.as_str());
+        let answer = ["expected", "answer"].contains(&field.as_str());
+        if !question && !answer {
+            texts.retain(|t| t.contains(char::is_whitespace) || !t.contains(char::is_numeric));
+            asks |= texts.iter().any(|t| t.contains(char::is_whitespace));
+        }
+        asks |= question;
+        let text = by_field.entry(field).or_default();
+        for t in &texts {
+            let mut words: Vec<&str> = t.split_whitespace().collect();
+            if !answer && words.len() > 1 && words.last().is_some_and(|w| counter(w)) {
+                words.pop();
+            }
+            text.push_str(&words.join(" "));
+            text.push('\n');
+        }
+    }
+    asks.then(|| format!("{by_field:?}"))
+}
+
+/// How many of `items` are left when each text counts once. One without a text
+/// to compare counts as it is.
+pub(super) fn distinct<'a>(items: impl Iterator<Item = &'a Value>) -> usize {
+    let mut seen = HashSet::new();
+    items
+        .map(text_to_compare)
+        .filter(|t| {
+            t.as_ref()
+                .is_none_or(|t| seen.insert(sha256_hex(t.as_bytes())))
+        })
+        .count()
+}
+
+/// What the gate shows of a set of `n` items if more than a twentieth of them
+/// repeat another one. It is no error, because a set may do so on purpose.
+pub(super) fn repeats(n: usize, distinct: usize) -> Option<String> {
+    let again = n - distinct;
+    (again * 20 > n).then(|| {
+        format!(
+            "{}{again} of {n} item(s) repeat the text of another one, {distinct} are distinct: they inflate the sample size, and an interval over {n} items is narrower than so few support. Leave the copies out, unless they repeat on purpose",
+            crate::limitations::MARK
+        )
+    })
+}
+
 /// What a text of an item is for.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Part {
@@ -629,6 +689,7 @@ pub fn check_dataset(
     }
     let dup_ids = ids.values().filter(|n| **n > 1).count();
     let dup_items: usize = texts.values().filter(|n| **n > 1).map(|n| n - 1).sum();
+    let distinct = distinct(items.iter());
     let missing_ids = items.iter().filter(|v| v.get("id").is_none()).count();
     let mut wf = Check::new(
         "dataset.integrity",
@@ -640,6 +701,7 @@ pub fn check_dataset(
     .measure("duplicate_ids", dup_ids as f64)
     .measure("missing_ids", missing_ids as f64)
     .measure("duplicate_items", dup_items as f64)
+    .measure("distinct_items", distinct as f64)
     .attr("sha256", digest.clone());
     let mut wf_verdict = CheckVerdict::Pass;
     if items.is_empty() {
@@ -659,7 +721,9 @@ pub fn check_dataset(
         ));
         wf_verdict = CheckVerdict::Fail;
     }
-    if dup_items > 0 {
+    if let Some(why) = repeats(items.len(), distinct) {
+        wf = wf.reason(why);
+    } else if dup_items > 0 {
         // Duplicates inflate n and narrow intervals; a warning, not a failure.
         wf = wf.reason(format!(
             "{dup_items} item(s) repeat another item's text; they inflate the sample size"
