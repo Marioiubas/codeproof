@@ -155,6 +155,52 @@ impl Walk {
         }
     }
 
+    /// Whether a file that this shell reads (`. ./env.sh`) can leave it in
+    /// another place. The script of a virtual environment does not.
+    fn sourced(&mut self, file: &Word, dir: &Dir, depth: usize) -> bool {
+        let text = dir.as_ref().and_then(|d| read(&d.join(&file.text)));
+        name_of(&file.text) != "activate" && text.is_none_or(|t| self.moves(&t, dir, depth))
+    }
+
+    /// The same of a text. The variables that it sets are kept.
+    fn moves(&mut self, text: &str, dir: &Dir, depth: usize) -> bool {
+        self.texts += 1;
+        if depth > MAX_CALLS || self.texts > MAX_TEXTS {
+            return true;
+        }
+        let Ok((list, _)) = commands(text, true) else {
+            return true;
+        };
+        // A function can do anything under any name.
+        self.any_moves(&list, dir, depth) || text.contains("()")
+    }
+
+    fn any_moves(&mut self, list: &[Chain], dir: &Dir, depth: usize) -> bool {
+        let mut moves = false;
+        let pipes = list.iter().flat_map(|c| &c.pipes);
+        for command in pipes.flat_map(|p| &p.commands) {
+            let words = match command {
+                Command::Simple(words) => words,
+                Command::Block(block) => {
+                    moves |= self.any_moves(&block.list, dir, depth) && !block.own_shell;
+                    continue;
+                }
+            };
+            let sets = words.iter().take_while(|w| setting(w).is_some()).count();
+            let own = &words[sets..];
+            match own.first().map(|w| w.text.as_str()) {
+                None | Some("export") => self.set(words),
+                Some("cd" | "pushd" | "popd" | "function") => moves = true,
+                Some("." | "source") => {
+                    moves |= own.get(1).is_none_or(|f| self.sourced(f, dir, depth + 1));
+                }
+                Some("eval") => moves |= own[1..].iter().any(|w| w.runs.is_empty()),
+                _ => {}
+            }
+        }
+        moves
+    }
+
     fn set(&mut self, words: &[Word]) {
         for (name, value) in words.iter().filter_map(setting) {
             let is = self.vars.entry(name.to_string()).or_default();
@@ -332,12 +378,16 @@ impl Walk {
         let first = &bare[0];
         let name = name_of(&first.text);
         if matches!(name, "." | "source") {
-            // Of what it does only this is for pytest.
-            let path = at.as_ref().zip(bare.get(1)).map(|(h, f)| h.join(&f.text));
-            let text = path.and_then(|p| read(&p)).unwrap_or_default();
-            let sets = |l: &&str| l.trim_start().starts_with("export PYTEST_ADDOPTS=");
-            for line in text.lines().filter(sets) {
-                self.text(line, true, at.clone(), depth + 1);
+            if bare.get(1).is_some_and(|f| self.sourced(f, &at, depth)) {
+                *here = None;
+            }
+            return;
+        }
+        if name == "eval" {
+            let is_open = |w: &Word| w.expands && w.runs.is_empty();
+            let text = self.joined(bare[1..].iter());
+            if self.moves(&text, &at, depth) || bare[1..].iter().any(is_open) {
+                *here = None;
             }
             return;
         }
@@ -628,7 +678,7 @@ impl Walk {
         if text.as_ref().is_some_and(is_one) {
             return self.unknown();
         }
-        let made = text.map(|t| Makefile::read(&with_included(&t, &dir), vars));
+        let made = text.map(|t| Makefile::read(&with_included(&t, &dir), vars, &self.vars));
         let recipes = made.as_ref().and_then(|m| m.recipes(&goals));
         if made.as_ref().is_some_and(|m| m.left.get() == 0) {
             return self.unknown();
@@ -639,10 +689,12 @@ impl Walk {
         let before = self.vars.clone();
         self.vars
             .extend(made.map(|m| m.exported).unwrap_or_default());
+        // A shell of its own.
+        let args = self.args.replace(String::new());
         for line in recipes {
             self.text(&line, false, Some(dir.clone()), depth + 1);
         }
-        self.vars = before;
+        (self.vars, self.args) = (before, args);
     }
 }
 
@@ -1038,8 +1090,9 @@ struct Makefile {
 }
 
 impl Makefile {
-    /// `set` are the variables that the command sets.
-    fn read(text: &str, set: BTreeMap<String, String>) -> Self {
+    /// `set` are the variables that the command gives it, and `env` those that
+    /// were set before.
+    fn read(text: &str, set: BTreeMap<String, String>, env: &BTreeMap<String, String>) -> Self {
         let text = text.replace("\\\r\n", " ").replace("\\\n", " ");
         let mut out = Self {
             vars: set.clone(),
@@ -1049,6 +1102,8 @@ impl Makefile {
             left: Cell::new(MAX_MADE),
         };
         let mut open: Vec<String> = Vec::new();
+        // How many conditions are open, and what was set under one.
+        let (mut ifs, mut by_chance) = (0_usize, BTreeSet::new());
         for line in text.lines() {
             if let Some(recipe) = line.strip_prefix('\t') {
                 for t in &open {
@@ -1064,7 +1119,13 @@ impl Makefile {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            open.clear();
+            let line = line.trim_start();
+            match line.split([' ', '\t', '(']).next() {
+                Some("ifdef" | "ifndef" | "ifeq" | "ifneq") => ifs += 1,
+                Some("endif") => ifs = ifs.saturating_sub(1),
+                Some("else") => {}
+                _ => open.clear(),
+            }
             let plain = |s: &str| {
                 let s = s.trim().trim_end_matches([':', '?', '+', '!']).trim();
                 (!s.is_empty() && !s.contains([' ', ':', '\t'])).then(|| s.to_string())
@@ -1072,15 +1133,39 @@ impl Makefile {
             if let Some((name, value)) = line.split_once('=')
                 && let Some(name) = plain(name.trim_start_matches("export "))
             {
-                if line.starts_with("export ") {
+                let sign = line.split_once('=').map_or("", |(n, _)| n).trim_end();
+                let is_other = sign.ends_with('?');
+                let has_one = env.contains_key(&name) || out.vars.contains_key(&name);
+                if line.starts_with("export ") && !(is_other && has_one) {
                     let value = out.put_in(value.trim(), ("", ""));
                     out.exported.entry(name.clone()).or_insert(value);
                 }
                 if !set.contains_key(&name) {
-                    let is_more = line.split_once('=').is_some_and(|(n, _)| n.ends_with('+'));
-                    let before = out.vars.get(&name).filter(|_| is_more);
-                    let value = format!("{} {value}", before.map_or("", String::as_str));
-                    out.vars.insert(name, value.trim().to_string());
+                    let before = out.vars.get(&name).cloned();
+                    if is_other && before.is_some() && !by_chance.contains(&name) {
+                        continue;
+                    }
+                    let more = before.as_ref().filter(|_| sign.ends_with('+'));
+                    let value = format!("{} {value}", more.map_or("", String::as_str));
+                    let mut value = value.trim().to_string();
+                    // The shell is asked for it, with each value it can have.
+                    let asked = format!("$${{{name}}}");
+                    if let Some(before) = before.filter(|b| *b != value && (ifs > 0 || is_other)) {
+                        let all = out.exported.get(&name).cloned();
+                        let all = all.unwrap_or_else(|| out.put_in(&before, ("", "")));
+                        let all = format!("{all} {}", out.put_in(&value, ("", "")));
+                        out.exported.insert(name.clone(), all);
+                        value = asked;
+                    } else if let Some(is) = env.get(&name).filter(|_| is_other) {
+                        let is_one = !is.contains([' ', '$', '`']);
+                        value = if is_one { is.clone() } else { asked };
+                    }
+                    if ifs > 0 {
+                        by_chance.insert(name.clone());
+                    } else if !is_other {
+                        by_chance.remove(&name);
+                    }
+                    out.vars.insert(name, value);
                 }
                 continue;
             }

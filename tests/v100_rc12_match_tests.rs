@@ -1133,7 +1133,13 @@ fn a_whole_path_below_the_project_needs_no_remark() {
 /// the two remarks (`beside`, `open`), or `none`.
 #[cfg(unix)]
 fn check_remarks(files: Files<'_>, cases: &[(&str, &str)]) {
-    let ran = |rootdir| format!("cat <<END\n{}END", session(rootdir, &[&line(ID, "PASSED")]));
+    // With `-q` no line says where it ran.
+    let quiet =
+        format!("case \"$*\" in *-q*) printf 'PASSED {ID}\\n1 passed in 0.01s\\n'; exit;; esac");
+    let ran = |rootdir| {
+        let text = session(rootdir, &[&line(ID, "PASSED")]);
+        format!("{quiet}\ncat <<END\n{text}END")
+    };
     let names = ["pytest", "uv", "poetry", "conda", "pip", "which"];
     let names = names.iter().chain(&["python3", "npm", "make"]);
     let mut tools: Vec<_> = names.map(|n| (*n, ran("$PWD"))).collect();
@@ -1291,6 +1297,75 @@ fn what_is_put_together_when_it_runs_is_said_in_a_remark() {
     let r = &r["requirements"][0];
     assert_eq!(r["evidence_level"], "tested", "{r:#}");
     assert!(!r["limitations"].to_string().contains("beside"), "{r:#}");
+}
+
+// M1 of the joint review: a file that is sourced, `eval`, and a variable that
+// make has from outside or under a condition can lead to the directory beside,
+// and nothing said so.
+// @req(CP-79)
+#[cfg(unix)]
+#[test]
+fn a_directory_that_is_changed_out_of_sight_has_a_remark() {
+    let make = "D ?= .\nexport X ?= .\nG = .\nG ?= ../b\nifdef HOME\nE = ../b\nS = .\nelse\nE = .\nS = .\nendif\n\
+        d-q:\n\tcd $(D) && pytest -q -rA\nx-q:\n\tcd $(X) && pytest -q -rA tests $$X\ng-q:\n\tcd $(G) && pytest -q -rA\n\
+        e-q:\n\tcd $(E) && pytest -q -rA\ns-q:\n\tcd $(S) && pytest -q -rA\n\
+        a-q:\n\tpytest -q -rA tests $(E)\n";
+    let env = "# cd is not run\nexport CI=1\nDIR=\"$(cd . && pwd)\"\nif [ -n \"$X\" ]; then export Y=1; fi\n";
+    let files = &[
+        ("a/tests/test_app.py", OWN),
+        ("b/tests/test_app.py", TWIN),
+        ("a/pytest.ini", INI),
+        ("b/pytest.ini", INI),
+        ("a/go.sh", "export CI=1\ncd ../b\n"),
+        ("a/activate.sh", "cd ../b\n"),
+        ("a/if.sh", "if [ -d ../b ]; then\n  cd ../b\nfi\n"),
+        ("a/fn.sh", "there() {\n  cd ../b\n}\n"),
+        ("a/next.sh", ". ./go.sh\n"),
+        ("a/dir.sh", "export D=../b\n"),
+        ("a/env.sh", env),
+        (
+            "a/.venv/bin/activate",
+            "deactivate () {\n    cd /\n}\nexport V=1\n",
+        ),
+        ("a/Makefile", make),
+    ];
+    check_remarks(
+        files,
+        &[
+            (". ./go.sh; pytest -q -rA", "beside"),
+            (". ./if.sh; pytest -q -rA", "beside"),
+            (". ./activate.sh; pytest -q -rA", "beside"),
+            (". ./fn.sh; there; pytest -q -rA", "beside"),
+            (". ./next.sh; pytest -q -rA", "beside"),
+            ("[ -f no.sh ] && . ./no.sh; pytest -q -rA", "beside"),
+            ("eval \"cd ../b\" && pytest -q -rA", "beside"),
+            ("C='cd ../b'; eval \"$C\"; pytest -q -rA", "beside"),
+            ("make e-q", "beside"),
+            ("D=../b; cd $D; pytest -q -rA", "beside"),
+            ("D=.; [ -n \"$N\" ] || D=../b; export D; make d-q", "beside"),
+            // Here the text tells the place.
+            ("cd ../b; pytest -q -rA", "none"),
+            ("D=../b make d-q", "none"),
+            ("export D=../b; make d-q", "none"),
+            ("X=../b make x-q", "none"),
+            (". ./dir.sh; make d-q", "none"),
+            ("make a-q", "none"),
+            // Nothing leads away.
+            (". ./env.sh; pytest -q -rA", "tested"),
+            (". .venv/bin/activate; pytest -q -rA", "tested"),
+            (
+                ". .venv/bin/activate && . ./env.sh && pytest -q -rA",
+                "tested",
+            ),
+            ("eval \"export A=1\"; pytest -q -rA", "tested"),
+            ("eval \"$(cat env.sh)\"; pytest -q -rA", "tested"),
+            ("D=. make d-q", "tested"),
+            ("make d-q", "tested"),
+            ("make x-q", "tested"),
+            ("make g-q", "tested"),
+            ("make s-q", "tested"),
+        ],
+    );
 }
 
 // O2: a test that prints what a `unittest -v` of its own says gave the credit
@@ -1527,6 +1602,36 @@ fn a_report_that_shows_the_whole_command_has_no_other_gate() {
     let said = diff.evidence_regressions.join("\n");
     assert!(said.contains("a gate now fails"), "{said}");
     assert!(!said.contains("not-a-real-one"), "{said}");
+}
+
+// L1 of the joint review: the sum of a runner in a gate's text has its time,
+// and `compare` saw another gate when that was another.
+// @req(CP-79)
+#[cfg(unix)]
+#[test]
+fn a_time_in_the_text_of_a_gate_makes_no_other_gate() {
+    let files = &[("a/tests/test_app.py", OWN)][..];
+    let r = verify(files, "", "pytest", &[("pytest", "exit 1".to_string())]);
+    let mut old: codeproof::model::VerificationReport = serde_json::from_value(r).unwrap();
+    let gate = |sum: &str| {
+        vec![format!(
+            "its runner reports failures: `{sum}` (t.py::test_a)"
+        )]
+    };
+    old.threshold_failures = gate("1 failed in 0.06s");
+    for (sum, is_same) in [
+        ("1 failed in 0.07s", true),
+        ("1 failed in 61.01s (0:01:01)", true),
+        ("1 failed in 12ms", true),
+        ("1 failed in a3s", false),
+        ("1 error in 0.06s", false),
+    ] {
+        let mut now = old.clone();
+        now.threshold_failures = gate(sum);
+        let diff = codeproof::compare::compare_reports(&old, &now);
+        let said = &diff.evidence_regressions;
+        assert_eq!(said.is_empty(), is_same, "{sum}: {said:?}");
+    }
 }
 
 // O1: each path is looked for in each directory that a run is given. With many
