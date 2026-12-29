@@ -9,7 +9,8 @@ use crate::model::TestCase;
 use regex::Regex;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -47,19 +48,96 @@ pub(super) fn read(root: &Path, rel: &str) -> Option<String> {
         .map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
-/// The project's files that `wanted` takes, by their paths from the root.
-pub(super) fn files(root: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<String> {
-    ignore::WalkBuilder::new(root)
-        .filter_entry(|e| !matches!(e.file_name().to_str(), Some(".git" | "node_modules")))
-        .build()
-        .flatten()
-        .filter(|e| e.file_type().is_some_and(|t| t.is_file()) && wanted(e.path()))
-        .take(MOST_FILES)
-        .filter_map(|e| {
-            let rel = e.path().strip_prefix(root).ok()?;
-            Some(rel.to_string_lossy().replace('\\', "/"))
-        })
-        .collect()
+/// What git tracks in a directory.
+type Tracked = Rc<Vec<PathBuf>>;
+
+thread_local! {
+    /// The project of an [`Asked`], and what git said of it when it was asked.
+    static TRACKED: RefCell<Option<(PathBuf, Option<Tracked>)>> = const { RefCell::new(None) };
+}
+
+/// While the first of these is there, git is asked once which files it tracks.
+pub(crate) struct Asked(bool);
+
+pub(crate) fn ask_once(root: Option<&Path>) -> Asked {
+    TRACKED.with_borrow_mut(|t| {
+        let is_first = t.is_none() && root.is_some();
+        if let Some(root) = root.filter(|_| is_first) {
+            *t = Some((root.to_path_buf(), None));
+        }
+        Asked(is_first)
+    })
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if self.0 {
+            TRACKED.set(None);
+        }
+    }
+}
+
+/// `None` for a directory beside the project, of which git is not asked.
+fn tracked(root: &Path) -> Option<Tracked> {
+    let known = TRACKED.with_borrow(Clone::clone);
+    match known {
+        Some((of, _)) if of != root => return None,
+        Some((_, Some(files))) => return Some(files),
+        _ => {}
+    }
+    let absolute = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    let is_there = |d: &Path| std::fs::symlink_metadata(d.join(".git")).is_ok();
+    let files = match absolute.ancestors().any(is_there) {
+        true => crate::git::tracked_files(root).files().to_vec(),
+        false => Vec::new(),
+    };
+    let files = Rc::new(files);
+    TRACKED.with_borrow_mut(|t| {
+        if let Some((_, known)) = t {
+            *known = Some(files.clone());
+        }
+    });
+    Some(files)
+}
+
+/// The project's files that `wanted` takes, by their paths from the root: all
+/// that git tracks, whatever an ignore file or a leading dot says, and those
+/// beside them that neither names, and all of a directory beside the project.
+/// Never what a package manager put there.
+pub(crate) fn files(root: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<String> {
+    let is_apart = |name: &OsStr| name == ".git" || name == "node_modules";
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |rel: &Path| {
+        out.push(rel.to_string_lossy().replace('\\', "/"));
+        out.len() < MOST_FILES
+    };
+    let tracked = tracked(root);
+    let mut left: HashSet<&Path> = { tracked.iter().flat_map(|t| t.iter()) }
+        .map(PathBuf::as_path)
+        .filter(|p| wanted(p) && !p.iter().any(is_apart))
+        .collect();
+    let walk = ignore::WalkBuilder::new(root)
+        .standard_filters(tracked.is_some())
+        .filter_entry(move |e| !is_apart(e.file_name()))
+        .build();
+    for e in walk.flatten() {
+        let is_file = e.file_type().is_some_and(|t| t.is_file());
+        let Ok(rel) = e.path().strip_prefix(root) else {
+            continue;
+        };
+        if is_file && (left.remove(rel) || wanted(e.path())) && !add(rel) {
+            return out;
+        }
+    }
+    let mut left: Vec<&Path> = left.into_iter().collect();
+    left.sort_unstable();
+    for rel in left {
+        let is_file = std::fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.is_file());
+        if is_file && !add(rel) {
+            break;
+        }
+    }
+    out
 }
 
 /// `a/b` and `../c.rs` as `a/c.rs`, `None` above the root.

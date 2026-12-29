@@ -135,6 +135,7 @@ pub fn resolve_project_root(path: &Path) -> Result<PathBuf> {
 /// Executes the end-to-end CodeProof verification pipeline with strict evidence semantics.
 pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let root = resolve_project_root(&opts.root)?;
+    let _asked = crate::observed_match::ask_once(Some(&root));
     let (config, resolved_config_path) = CodeProofConfig::load(&root, opts.config_path.as_deref())?;
     if let Some(ws) = &config.workspace {
         anyhow::bail!(

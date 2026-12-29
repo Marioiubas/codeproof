@@ -49,7 +49,7 @@ pub(crate) use advice::{
 };
 pub(crate) use finished::Finished;
 pub(crate) use go_build::is_for_one_platform;
-pub(crate) use places::reading;
+pub(crate) use places::{ask_once, files, reading};
 pub(crate) use skips::{CanSkip, Skipped, of as skipped_of, read as read_skips};
 
 use crate::analyzer::subtests::Focus;
@@ -659,6 +659,7 @@ fn match_listed(
     focuses: &[Focus],
     read_for: ReadFor,
 ) -> Matches {
+    let _asked = ask_once(root);
     let all = (tests, focuses, read_for);
     let (mut out, left_out) = match_all(root, command, obs, all, true);
     if left_out {

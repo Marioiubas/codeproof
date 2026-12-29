@@ -927,15 +927,10 @@ pub(crate) fn go_modules(root: Option<&Path>) -> Vec<(String, String)> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for entry in ignore::WalkBuilder::new(root)
-        .max_depth(Some(8))
-        .build()
-        .flatten()
-    {
-        if entry.file_name() != "go.mod" || !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        let Ok(text) = crate::confined::read_confined(root, entry.path(), 1 << 20) else {
+    let is_near = |p: &Path| p.strip_prefix(root).unwrap_or(p).components().count() <= 8;
+    let wanted = |p: &Path| p.file_name().is_some_and(|n| n == "go.mod") && is_near(p);
+    for file in crate::observed_match::files(root, wanted) {
+        let Ok(text) = crate::confined::read_confined(root, &root.join(&file), 1 << 20) else {
             continue;
         };
         let text = String::from_utf8_lossy(&text);
@@ -945,12 +940,7 @@ pub(crate) fn go_modules(root: Option<&Path>) -> Vec<(String, String)> {
             rest.starts_with([' ', '\t'])
                 .then(|| rest.trim().trim_matches(['"', '`']).to_string())
         });
-        let dir = entry
-            .path()
-            .parent()
-            .and_then(|p| p.strip_prefix(root).ok())
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default();
+        let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
         if let Some(name) = name.filter(|n| !n.is_empty()) {
             out.push((name, dir));
         }
