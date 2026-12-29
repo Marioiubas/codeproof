@@ -205,6 +205,8 @@ pub(crate) struct Failures {
     pub not_again: Vec<String>,
     /// Tests that Turborepo had from its cache, without showing what they said.
     pub unseen: BTreeSet<String>,
+    /// Tests of Node's runner that its list has not.
+    pub unlisted: crate::node_run::Unlisted,
 }
 
 /// How many sums are kept. Of more, those without a failure are left out.
@@ -1359,6 +1361,11 @@ pub(crate) fn judge(
             "`{}` printed no sum, with which each run of it ends: a test may have ended the process itself (as by `os._exit(0)`)",
             shown_text(run)
         ))
+    } else if let Some(tests) = &said.unlisted.missing {
+        advice = Some("Look there, and in the code that it tests, for what ends the process (`process.exit()`, also in an `after` hook), and close servers and timers instead. If a test is left out on purpose, let it say so (`{ skip: true }`): the runner lists it then".into());
+        Some(format!(
+            "tests in a file that Node's runner ran are not in its list, so they did not run to their end, or their result was lost: {tests}. A file that ends its process itself (as by `process.exit(0)`) counts as passed there, also if a test of it failed"
+        ))
     } else if !said.unseen.is_empty() {
         let tasks: Vec<&String> = said.unseen.iter().collect();
         advice = Some("Run them now (`turbo run test --force`), or let it show the logs that it has (`--output-logs=full`)".into());
@@ -1387,6 +1394,7 @@ pub(crate) fn judge(
         _ => ended(0, by) + ended(1, by),
     });
     let of_pass = of_pass.into_iter().chain(by_code);
+    let of_pass = of_pass.chain(said.unlisted.limits.iter().cloned());
     // What limits a pass is not said without one.
     let of_pass = of_pass.filter(|_| failed.is_none());
     let limits = of_pass.chain(said.not_again.iter().cloned()).collect();

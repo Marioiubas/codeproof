@@ -983,9 +983,18 @@ fn run_baseline_tests(
     let expected = expected::Run::read(stdout, stderr);
     let mut summary = exec.into_summary_in(cmd, Some(root));
     let results_root = workspace.as_ref().map_or(root, |w| w.path());
-    let in_project = |text: String| match &workspace {
-        Some(w) => crate::runner::in_project(text, w.path(), policy, root),
-        None => text,
+    // The list of Node's runner can be in the file that it wrote.
+    let mut listed = crate::node_run::Listing::default();
+    let has_no_list = summary.failures.unlisted.has_no_list;
+    let in_project = |mut text: String| {
+        if let Some(w) = &workspace {
+            text = crate::runner::in_project(text, w.path(), policy, root);
+        }
+        if has_no_list {
+            listed.is_file = true;
+            text.lines().for_each(|l| listed.read(l));
+        }
+        text
     };
     let imported = crate::results_import::import_of_copy(
         results_root,
@@ -1012,6 +1021,10 @@ fn run_baseline_tests(
         {
             summary.zero_tests_detected = true;
         }
+    }
+    if listed.is_file && summary.passed {
+        summary.failures.unlisted =
+            crate::node_run::unlisted(root, &[cmd], &summary.failures.started, &listed);
     }
     let has_results = imported.observed.is_some() && summary.failures.started.programs <= 1;
     summary.observed_tests =

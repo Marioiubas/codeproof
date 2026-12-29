@@ -88,6 +88,8 @@ pub(crate) struct Said {
     names_tasks: bool,
     /// Of these, the tests that Turborepo does not show.
     unseen: BTreeSet<String>,
+    /// The tests that Node's runner lists.
+    node: crate::node_run::Listing,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -126,6 +128,7 @@ impl Said {
         self.names_tasks |= part.names_tasks;
         self.unseen.extend(part.unseen.iter().cloned());
         self.unread = true;
+        self.node.is_part = true;
     }
 
     /// Puts the sums of the part that is not kept in their place. `stream` is
@@ -141,7 +144,12 @@ impl Said {
         if !self.names_tasks {
             cached.extend(not_again::asked_quietly(&started.runs));
         }
+        let mut texts: Vec<&str> = self.scripts.iter().map(|(_, s)| s.as_str()).collect();
+        texts.push(command);
+        let list = &self.node;
+        let unlisted = root.map(|root| crate::node_run::unlisted(root, &texts, &started, list));
         Failures {
+            unlisted: unlisted.unwrap_or_default(),
             started,
             sums: self.sums,
             cached,
@@ -427,6 +435,7 @@ pub(crate) fn said(root: Option<&Path>, stdout: &str, stderr: &str) -> Said {
             }
             echo.read(raw, &mut said);
             node.read(raw);
+            said.node.read(raw);
             tap.read(raw, &node);
             tap.has_sum |= said.read(raw, Some(&mut node));
         }
@@ -723,7 +732,7 @@ fn code_of(file: &Path, source: &str) -> Option<String> {
 
 /// Whether `source` takes from `node:test` what declares a test, itself or
 /// from a file of the project that does.
-fn takes_node_tests(file: &Path, source: &str, depth: usize) -> bool {
+pub(crate) fn takes_node_tests(file: &Path, source: &str, depth: usize) -> bool {
     let words = |names: &str| -> Vec<String> {
         let words = names.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'));
         words.map(str::to_string).collect()
@@ -841,10 +850,10 @@ pattern!(NODE, r"^(?:#|ℹ|<!--) (pass|fail) +(\d+)(?: -->)?$");
 pattern!(NODE_SPEC_POINT, r"^✔ (.+) \(\d+(?:\.\d+)?ms\)$");
 pattern!(NODE_TAP_POINT, r"^ok \d+ - (.+)$");
 pattern!(NODE_JUNIT_POINT, r#"^\t<testcase name="([^"]+)""#);
-pattern!(NODE_FILE, r"\.[cm]?[jt]sx?$");
+pattern!(pub(crate) NODE_FILE, r"\.[cm]?[jt]sx?$");
 // An import of `node:test`, or of a file beside.
 pattern!(
-    NODE_IMPORT,
+    pub(crate) NODE_IMPORT,
     r#"(?:import\s+([^;'"`]*?)\s+from\s*|(?:const|let|var)\s+([^;=]*?)\s*=\s*(?:await\s+)?(?:require|import)\s*\(\s*)['"`](node:test|\.{1,2}/[^'"`\s]+)['"`]\s*\)?(?:\s*(?:;|\n|$))"#
 );
 // Any use of it, and what is taken from it on the spot.
@@ -855,7 +864,7 @@ pattern!(
 pattern!(NODE_MEMBER, r"^\s*\)\s*\.\s*(\w+)");
 // What a file calls itself.
 pattern!(
-    OWN_NAME,
+    pub(crate) OWN_NAME,
     r"\b__filename\b|\bimport\s*\.\s*meta\b|\.\s*filename\b|\bprocess\s*\.\s*argv\b"
 );
 pattern!(TAP_SKIP, r"(?i)#\s*skip");
