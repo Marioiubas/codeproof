@@ -236,6 +236,8 @@ struct Sessions {
     /// Results outside a run, or a run in another: the lines of two can stand
     /// among each other.
     mixed: bool,
+    /// A run began in another: nobody knows whose lines are whose.
+    at_once: bool,
     /// How often each id passed in this run, by its line and in the summary at
     /// the end, and those that were skipped.
     counts: BTreeMap<String, [u32; 2]>,
@@ -248,15 +250,17 @@ struct Sessions {
 
 impl Sessions {
     fn line(&mut self, line: &str) {
-        if line.starts_with('=') && line.contains(" test session starts ") {
+        let begins = line.contains(" test session starts ");
+        self.at_once |= begins && (self.open || !line.starts_with('='));
+        if begins && line.starts_with('=') {
             self.mixed |= self.open;
             self.open = true;
             self.at_root = false;
             self.settle(None);
         } else if let Some(passed) = pytest_end(line) {
+            self.settle((!self.at_once).then_some(passed));
             self.mixed |= !self.open;
             self.open = false;
-            self.settle(Some(passed));
             let paths = std::mem::take(&mut self.paths);
             // It lists all that it counts, and no other one's.
             let all = std::mem::take(&mut self.passed).len() == passed;
