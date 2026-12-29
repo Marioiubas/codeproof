@@ -178,6 +178,10 @@ pub struct FileHelpers {
     /// tape, tap, AVA), where Vitest's throws. Per file.
     #[serde(default)]
     pub skip_returns: bool,
+    /// JavaScript: the handle a test is given notes a failed assertion and
+    /// goes on (tape, tap, AVA, QUnit). That of node:test throws. Per file.
+    #[serde(default)]
+    pub keeps_failures: bool,
     /// JavaScript: every test of the file fails when it makes no assertion
     /// (`expect.hasAssertions()`, a count set in `beforeEach`, AVA).
     #[serde(default)]
@@ -4965,10 +4969,14 @@ fn js_function_body(v: Node<'_>) -> Option<Node<'_>> {
 /// and function or arrow expressions bound to a variable) whose body
 /// asserts, and what each calls.
 pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
+    let quoted =
+        |m: &&str| source.contains(&format!("'{m}'")) || source.contains(&format!("\"{m}\""));
+    let noting = ["tape", "blue-tape", "tap", "libtap", "ava"];
+    let noting = noting.iter().any(quoted);
     let mut h = FileHelpers {
-        skip_returns: ["node:test", "tape", "blue-tape", "tap", "libtap", "ava"]
-            .iter()
-            .any(|m| source.contains(&format!("'{m}'")) || source.contains(&format!("\"{m}\""))),
+        skip_returns: noting || quoted(&"node:test"),
+        keeps_failures: (noting || quoted(&"qunit") || source.contains("QUnit.test("))
+            && !source.contains("node:test"),
         counts_assertions: [
             "expect.hasAssertions(",
             "from \"ava\"",
@@ -5060,6 +5068,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let settings = FileHelpers {
         constants: crate::analyzer::inert::constants(root, source),
         skip_returns: h.skip_returns,
+        keeps_failures: h.keeps_failures,
         counts_assertions: h.counts_assertions,
         lost: h.lost.clone(),
         handlers: h.handlers.clone(),

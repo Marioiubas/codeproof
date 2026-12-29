@@ -773,6 +773,97 @@ const helper = { ignore() {} };
     );
 }
 
+// `t.equal(…)` of a subtest of tape and tap and `assert.equal(…)` of QUnit are
+// noted where they fail, and nothing is thrown for `.catch(console.error)` to
+// drop; they were taken for assertions that throw. Those that do are the
+// controls: Node's `assert`, the handle of node:test, and `expect`.
+// @req(CP-79)
+#[test]
+fn a_handler_drops_nothing_that_the_runner_notes() {
+    judge(
+        &[("src/load.js", "exports.load = async () => 4;\n")],
+        "test/{}.test.js",
+        "",
+        &[
+            (
+                "of_the_test",
+                Quiet,
+                "const test = require('tape');\nconst { load } = require('../src/load');\ntest('x', (t) => { load().then((v) => { t.equal(v, 4); t.end(); }).catch(console.error); });\n",
+            ),
+            (
+                "of_a_subtest",
+                Quiet,
+                "const test = require('tape');\nconst { load } = require('../src/load');\ntest('x', (t) => { t.test('in', (st) => { load().then((v) => { st.equal(v, 4); st.end(); }).catch(console.error); }); });\n",
+            ),
+            (
+                "of_a_subtest_with_options",
+                Quiet,
+                "const test = require('tape');\nconst { load } = require('../src/load');\ntest('x', (t) => { t.test('in', { timeout: 9 }, function (st) { load().then((v) => { st.equal(v, 4); st.end(); }).catch(console.error); }); });\n",
+            ),
+            (
+                "of_a_subtest_of_a_subtest",
+                Quiet,
+                "const t = require('tap');\nconst { load } = require('../src/load');\nt.test('x', (a) => { a.test('in', (b) => { b.test('in', (c) => load().then((v) => { c.equal(v, 4);  }).catch(console.error)); }); });\n",
+            ),
+            (
+                "of_the_test_around",
+                Quiet,
+                "const t = require('tap');\nconst { load } = require('../src/load');\nt.test('x', (a) => { a.test('in', (b) => load().then((v) => { a.equal(v, 4);  }).catch(console.error)); });\n",
+            ),
+            (
+                "qunit_returned",
+                Quiet,
+                "const { load } = require('../src/load');\nQUnit.test('x', (assert) => { return load().then((v) => { assert.equal(v, 4);  }).catch(console.error); });\n",
+            ),
+            (
+                "qunit_done",
+                Quiet,
+                "const { load } = require('../src/load');\nQUnit.test('x', (assert) => { const done = assert.async(); load().then((v) => { assert.equal(v, 4); done(); }).catch(console.error); });\n",
+            ),
+            (
+                "qunit_imported",
+                Quiet,
+                "import { module, test } from 'qunit';\nconst { load } = require('../src/load');\nmodule('m', () => { test('x', async (assert) => { await load().then((v) => { assert.equal(v, 4);  }).catch(console.error); }); });\n",
+            ),
+            (
+                "qunit_with_the_assert_of_node",
+                EMPTY,
+                "const assert = require('node:assert');\nconst { load } = require('../src/load');\nQUnit.test('x', () => { return load().then((v) => { assert.equal(v, 4);  }).catch(console.error); });\n",
+            ),
+            (
+                "tape_with_the_assert_of_node",
+                EMPTY,
+                "const test = require('tape');\nconst { load } = require('../src/load');\nconst assert = require('node:assert');\ntest('x', (t) => { t.test('in', (st) => { load().then((v) => { assert.equal(v, 4); st.end(); }).catch(console.error); }); });\n",
+            ),
+            (
+                "no_handle_but_its_name",
+                EMPTY,
+                "const test = require('tape');\nconst { load } = require('../src/load');\nconst assert = require('node:assert');\ntest('x', (t) => { [assert].forEach((st) => { load().then((v) => { st.equal(v, 4); t.end(); }).catch(console.error); }); });\n",
+            ),
+            (
+                "hides_the_handle",
+                EMPTY,
+                "const test = require('tape');\nconst { load } = require('../src/load');\nconst assert = require('node:assert');\ntest('x', (t) => { [assert].forEach((t) => { load().then((v) => { t.equal(v, 4);  }).catch(console.error); }); });\n",
+            ),
+            (
+                "node_test",
+                EMPTY,
+                "const test = require('node:test');\nconst { load } = require('../src/load');\ntest('x', async (t) => { await load().then((v) => { t.assert.equal(v, 4);  }).catch(console.error); });\n",
+            ),
+            (
+                "node_subtest",
+                EMPTY,
+                "const test = require('node:test');\nconst { load } = require('../src/load');\ntest('x', async (t) => { await t.test('in', async (st) => { await load().then((v) => { st.assert.equal(v, 4);  }).catch(console.error); }); });\n",
+            ),
+            (
+                "jest",
+                EMPTY,
+                "const { load } = require('../src/load');\ntest('x', async () => { await load().then((v) => { expect(v).toBe(4); }).catch(console.error); });\n",
+            ),
+        ],
+    );
+}
+
 // The same of what `expect(p).resolves` and `.rejects` give, and in TypeScript.
 // Vitest's `expect.soft` and what a test does with an error it asked for are
 // controls.

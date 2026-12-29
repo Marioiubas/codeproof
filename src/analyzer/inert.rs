@@ -17,7 +17,9 @@
 //!   but log it, and leaves no result behind (`contextlib.suppress`, a
 //!   dropped `catch_unwind` or `runCatching`, and `.catch(() => {})`
 //!   likewise; what a promise's handler does, by whatever name it is given,
-//!   [`super::rejected`] reads);
+//!   [`super::rejected`] reads), unless the runner notes the failure before
+//!   anything is thrown: an assertion of the handle that tape, tap, AVA and
+//!   QUnit give the test, or a subtest around it, and `expect.soft`;
 //! - in a function or closure declared in the test and never named again;
 //! - only in code that runs when something threw or returned an error (a
 //!   `catch`, `except` or `rescue`, `.catch(e => …)`, Rust's `if let Err(e)`,
@@ -918,7 +920,7 @@ struct Reader<'s, 'h> {
     /// The body is a helper's: a skip in it skips every test that calls it.
     /// In a test, the skip itself is what the analyzers report.
     in_helper: bool,
-    /// tape, tap and AVA note a failed `t.equal(…)`, and go on.
+    /// tape, tap, AVA and QUnit note a failed `t.equal(…)`, and go on.
     keeps: bool,
 }
 
@@ -1534,6 +1536,12 @@ struct Found<'t> {
     /// Where an assertion starts that the runner keeps, whoever takes what it
     /// throws.
     kept: Vec<usize>,
+    /// JavaScript: the functions around what is read, the innermost last, by
+    /// each name that one is given; and whether that is a handle whose
+    /// assertions the runner keeps.
+    around: Vec<(Span, &'t str, bool)>,
+    /// Where the function starts that `t.test("…", (st) => …)` is given.
+    subtest: Option<usize>,
 }
 
 impl OnFailure<'_> {
@@ -2012,7 +2020,7 @@ impl<'s> Inert<'s> {
             context,
             records_failures: helpers.records_failures,
             in_helper,
-            keeps: helpers.skip_returns && !source.contains("node:test"),
+            keeps: helpers.keeps_failures,
         };
         let voice = Voice::of(body, source, family);
         let mut f = Found::default();
@@ -2877,6 +2885,9 @@ fn settled<'t>(body: Node<'t>, source: &'t str, f: &mut Found<'t>) {
 /// and the assertions that need nobody to hear of their failure.
 fn promise_names<'t>(n: Node<'t>, r: &Reader<'t, '_>, voice: &Voice, f: &mut Found<'t>) {
     let source = r.source;
+    while f.around.last().is_some_and(|a| a.0.1 <= n.start_byte()) {
+        f.around.pop();
+    }
     let is_async = |n: Node<'_>| n.child(0).is_some_and(|c| c.kind() == "async");
     match n.kind() {
         "variable_declarator" => {
@@ -2896,19 +2907,33 @@ fn promise_names<'t>(n: Node<'t>, r: &Reader<'t, '_>, voice: &Voice, f: &mut Fou
         "call_expression" => {
             let start = n.start_byte();
             let text = source.get(start..).unwrap_or("");
-            let own = voice.done.as_deref().filter(|_| r.keeps);
-            let own = own.and_then(|t| text.strip_prefix(t));
-            if (text.starts_with("expect.soft(") || own.is_some_and(|t| t.starts_with('.')))
-                && f.kept.last() != Some(&start)
+            // The innermost function that has the name says what it is.
+            let mut around = f.around.iter().rev().take(64);
+            let own = around.find_map(|(_, name, keeps)| {
+                let of = text.strip_prefix(name)?.strip_prefix('.')?;
+                Some((of, *keeps))
+            });
+            let own = own.and_then(|(of, keeps)| keeps.then_some(of));
+            if (text.starts_with("expect.soft(") || own.is_some()) && f.kept.last() != Some(&start)
             {
                 f.kept.push(start);
             }
+            if own.is_some_and(|of| of.starts_with("test(")) {
+                let given = n.child_by_field_name("arguments").map(named);
+                let last = given.and_then(|all| all.last().map(|g| g.start_byte()));
+                f.subtest = last.or(f.subtest);
+            }
         }
         kind if is_function(kind) || is_closure(n, source) => {
+            let start = n.start_byte();
+            let handle = r.keeps && (start == voice.start || f.subtest == Some(start));
             // A long one is a default with functions of its own.
-            let all = super::chains::parameters(n).into_iter();
-            for p in all.filter(|p| short(*p, source).is_some()) {
+            let all = super::chains::parameters(n).into_iter().enumerate();
+            for (i, p) in all.filter(|(_, p)| short(*p, source).is_some()) {
+                let whole = p.child_by_field_name("pattern").unwrap_or(p);
+                let handle = handle && i == 0 && whole.child_count() == 0;
                 for name in super::chains::bound(p, source) {
+                    f.around.push((span(n), name, handle));
                     f.parameters.entry(name).or_default().push(span(n));
                 }
             }
