@@ -603,7 +603,7 @@ fn an_assertion_of_a_crate_that_the_package_depends_on_counts() {
     let evens = "pub fn evens(n: u32) -> Vec<u32> { (0..n).filter(|x| x % 2 == 0).collect() }\n";
     let cases = [
         (
-            "use serde_test::{assert_tokens, Token};",
+            "use serde_test::{assert_de_tokens, assert_tokens, Token};",
             "assert_tokens(&evens(4), &[Token::U32(0)]);",
             "",
         ),
@@ -1194,4 +1194,394 @@ fn what_waits_for_a_task_is_read_once() {
         assert!(small > n as u64, "{what}: not counted: {small}");
         assert!(large < 6 * small, "{what}: {small} steps, then {large}");
     }
+}
+
+/// A shop whose own methods are called as the assertions of the libraries that
+/// its tests use, and give tasks.
+const SHOP: &str = "using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+namespace Shop;
+public interface IStock {
+  Task<bool> Contains(string sku);
+  Task Throws(int code);
+  Task SendAsync(string sku);
+}
+public class Order {
+  private readonly List<string> lines = new();
+  public List<string> Lines => lines;
+  public int Total(int price, int count) => price * count;
+  public async Task AddAsync(string sku, IStock stock) { await stock.SendAsync(sku); lines.Add(sku); }
+  public async Task<bool> Contains(string sku) { await Task.Yield(); return lines.Contains(sku); }
+  public async Task<bool> Equal(Order other) { await Task.Yield(); return other.lines.Count == lines.Count; }
+  public async Task<bool> True() { await Task.Yield(); return lines.Count > 0; }
+  public async Task That(string sku) { await Task.Yield(); lines.Add(sku); }
+  public async Task<bool> AreEqual(int a, int b) { await Task.Yield(); return a == b; }
+  public async Task<string> Single() { await Task.Yield(); return lines[0]; }
+  public async Task Be(string state) { await Task.Yield(); lines.Add(state); }
+  public async Task ShouldBe(string state) { await Task.Yield(); lines.Add(state); }
+  public async Task Verify(int count) { await Task.Yield(); if (lines.Count != count) throw new Exception(); }
+  public async Task VerifyAll(int count) { await Task.Yield(); if (lines.Count != count) throw new Exception(); }
+  public async void Null() { await Task.Yield(); lines.Clear(); }
+}
+";
+
+// One method of the project that gives a task, `Task<bool> Contains(string)`,
+// made each `Assert.Contains(…)` of the repository a task that nobody waits
+// for.
+// @req(CP-79)
+#[test]
+fn an_assertion_of_a_library_is_no_task_of_the_project() {
+    let file = |uses: &str, mark: &str, returns: &str, body: &str, own: &str| {
+        format!(
+            "using System;\nusing System.Threading.Tasks;\n{uses}\nnamespace Shop.Tests;\npublic class OrderTests {{\n  {mark}\n  public {returns} Holds() {{\n    var o = new Order();\n    {body}\n  }}\n  {own}\n}}\n"
+        )
+    };
+    let xunit = ("using Xunit;", "[Fact]");
+    let nunit = ("using NUnit.Framework;", "[Test]");
+    let ms = (
+        "using Microsoft.VisualStudio.TestTools.UnitTesting;",
+        "[TestMethod]",
+    );
+    let fluent = ("using Xunit;\nusing FluentAssertions;", "[Fact]");
+    let shouldly = ("using Xunit;\nusing Shouldly;", "[Fact]");
+    let moq = ("using Xunit;\nusing Moq;", "[Fact]");
+    let nsub = ("using Xunit;\nusing NSubstitute;", "[Fact]");
+    let mock = "var stock = new Mock<IStock>(); await o.AddAsync(\"a\", stock.Object);";
+    let sub = "var stock = Substitute.For<IStock>(); await o.AddAsync(\"a\", stock);";
+    let paid = "private static async Task ShouldBePaid(Order o) { await Task.Yield(); Assert.Equal(6, o.Total(2, 3)); }";
+    let own = "private async Task Equal(int want, Order o) { await Task.Yield(); Assert.Equal(want, o.Total(2, 3)); }";
+    let checks = "private async Task Verify(Func<int> want, Order o) { await Task.Yield(); Assert.Equal(want(), o.Total(2, 3)); }";
+    let mut cases = Vec::new();
+    for ((uses, mark), returns, body, helper, want) in [
+        (xunit, "void", "Assert.Contains(\"a\", o.Lines);", "", ""),
+        (xunit, "void", "Assert.Equal(6, o.Total(2, 3));", "", ""),
+        (xunit, "void", "Assert.Equal(6, o.Total(2, 3));", own, ""),
+        (xunit, "void", "Assert.True(o.Total(2, 3) == 6);", "", ""),
+        (xunit, "void", "Assert.Single(o.Lines);", "", ""),
+        (xunit, "void", "Assert.Null(o.Lines);", "", ""),
+        (
+            xunit,
+            "void",
+            "Xunit.Assert.Throws<Exception>(() => o.Total(2, 3));",
+            "",
+            "",
+        ),
+        (
+            nunit,
+            "void",
+            "Assert.That(o.Total(2, 3), Is.EqualTo(6));",
+            "",
+            "",
+        ),
+        (
+            nunit,
+            "void",
+            "ClassicAssert.AreEqual(6, o.Total(2, 3));",
+            "",
+            "",
+        ),
+        (ms, "void", "Assert.AreEqual(6, o.Total(2, 3));", "", ""),
+        (
+            ms,
+            "void",
+            "CollectionAssert.Contains(o.Lines, \"a\");",
+            "",
+            "",
+        ),
+        (fluent, "void", "o.Total(2, 3).Should().Be(6);", "", ""),
+        (
+            fluent,
+            "void",
+            "o.Lines.Should().NotBeNull().And.Contain(\"a\").And.Be(o);",
+            "",
+            "",
+        ),
+        (shouldly, "void", "o.Total(2, 3).ShouldBe(6);", "", ""),
+        (
+            moq,
+            "async Task",
+            &*format!("{mock} stock.VerifyAll();"),
+            "",
+            "",
+        ),
+        (
+            moq,
+            "async Task",
+            &*format!("{mock} stock.Verify(s => s.SendAsync(\"a\"));"),
+            "",
+            "",
+        ),
+        (
+            moq,
+            "async Task",
+            &*format!("{mock} stock.Verify();"),
+            "",
+            "",
+        ),
+        (
+            nsub,
+            "async Task",
+            &*format!("{sub} stock.Received(1).SendAsync(\"a\");"),
+            "",
+            "",
+        ),
+        // Controls: what the project's own check keeps in a task.
+        (xunit, "void", "Equal(6, o);", own, EMPTY),
+        (xunit, "void", "this.Equal(6, o);", own, EMPTY),
+        (xunit, "async Task", "await Equal(6, o);", own, ""),
+        (xunit, "void", "this.ShouldBePaid(o);", paid, EMPTY),
+        (xunit, "async Task", "await this.ShouldBePaid(o);", paid, ""),
+        (
+            xunit,
+            "void",
+            "var t = this; t.Verify(() => 6, o);",
+            checks,
+            EMPTY,
+        ),
+        (xunit, "void", "o.Contains(\"a\");", "", EMPTY),
+        // An assertion of the library that gives a task itself.
+        (
+            xunit,
+            "void",
+            "Assert.ThrowsAsync<Exception>(() => o.That(\"a\"));",
+            "",
+            EMPTY,
+        ),
+        (
+            xunit,
+            "async Task",
+            "await Assert.ThrowsAsync<Exception>(() => o.That(\"a\"));",
+            "",
+            "",
+        ),
+        (
+            xunit,
+            "void",
+            "Assert.ThrowsAsync<Exception>(() => o.That(\"a\"));",
+            "private async Task ThrowsAsync(int n) { await Task.Yield(); }",
+            EMPTY,
+        ),
+    ] {
+        let test = file(uses, mark, returns, body, helper);
+        let project = "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>\n";
+        let of = files([
+            ("src/Shop/Shop.csproj", project),
+            ("src/Shop/Order.cs", SHOP),
+            ("tests/Shop.Tests/Shop.Tests.csproj", project),
+            ("tests/Shop.Tests/OrderTests.cs", &test),
+        ]);
+        cases.push((format!("{body} {helper}"), of, want));
+    }
+    each(cases);
+}
+
+// A closure in a field, a map or a variable of the package counted as dropped
+// though the test ran it; and one in an unused list, or in a second name that
+// nobody reads, as handed on.
+// @req(CP-79)
+#[test]
+fn a_closure_counts_by_where_it_goes() {
+    let pays = "func pays(want string) func(*testing.T) {\n\treturn func(t *testing.T) { if got := NewMem().Get(\"a\"); got != want { t.Fatal(got) } }\n}\nfunc two(want string) (func(*testing.T), error) { return pays(want), nil }\ntype box struct{ f func(*testing.T) }\nfunc (b *box) run(t *testing.T) { b.f(t) }\nvar shared = &box{}\nvar kept func(*testing.T)\nfunc all(t *testing.T) { kept(t); shared.f(t) }\n";
+    let mut cases = Vec::new();
+    for (body, want) in [
+        (
+            "m := map[string]func(*testing.T){}; m[\"a\"] = pays(\"\"); for n, f := range m { t.Run(n, f) }",
+            "",
+        ),
+        (
+            "m := map[string]func(*testing.T){}; m[\"a\"] = pays(\"\"); m[\"a\"](t)",
+            "",
+        ),
+        (
+            "m := map[string]func(*testing.T){}; m[\"a\"] = pays(\"\"); _ = m",
+            EMPTY,
+        ),
+        (
+            "fs := make([]func(*testing.T), 1); fs[0] = pays(\"\"); for _, f := range fs { f(t) }",
+            "",
+        ),
+        ("c := &box{}; c.f = pays(\"\"); c.run(t)", ""),
+        ("c := box{}; c.f = pays(\"\"); _ = c", EMPTY),
+        ("c := shared; c.f = pays(\"\"); shared.run(t)", ""),
+        ("var f func(*testing.T); p := &f; *p = pays(\"\"); f(t)", ""),
+        ("kept = pays(\"\"); shared.f = pays(\"\"); all(t)", ""),
+        ("var f = pays(\"\"); f(t)", ""),
+        ("var f = pays(\"\"); _ = f", EMPTY),
+        (
+            "f, err := two(\"\"); if err != nil { t.Fatal(err) }; f(t)",
+            "",
+        ),
+        (
+            "f, err := two(\"\"); if err != nil { t.Log(err) }; _ = f",
+            EMPTY,
+        ),
+        ("f, g := pays(\"\"), 1; f(t); _ = g", ""),
+        ("f, g := pays(\"\"), 1; t.Log(g); _ = f", EMPTY),
+        (
+            "var fs []func(*testing.T); fs = append(fs, pays(\"\")); for _, f := range fs { f(t) }",
+            "",
+        ),
+        (
+            "var fs []func(*testing.T); fs = append(fs, pays(\"\")); _ = fs",
+            EMPTY,
+        ),
+        (
+            "fs := []func(*testing.T){pays(\"\")}; for i := range fs { fs[i](t) }",
+            "",
+        ),
+        (
+            "for _, c := range []box{{pays(\"\")}} { t.Run(\"a\", c.f) }",
+            "",
+        ),
+        ("for _, c := range []box{{pays(\"\")}} { _ = c }", EMPTY),
+        ("f := pays(\"\"); g := f; g(t)", ""),
+        ("f := pays(\"\"); g := f; _ = g", EMPTY),
+        ("f := pays(\"\"); if f == nil { t.Log(1) }", EMPTY),
+        ("f := pays(\"\"); if f != nil { f(t) }", ""),
+        ("fmt.Println(pays(\"\"))", EMPTY),
+    ] {
+        let imports = if body.contains("fmt.") {
+            "import \"fmt\"\n"
+        } else {
+            ""
+        };
+        let test = format!("{imports}{pays}func TestIt(t *testing.T) {{ {body} }}\n");
+        cases.push((body.to_string(), go(&test, ""), want));
+    }
+    let helper = "#[cfg(test)]\npub mod s { pub fn mk(w: u32) -> impl Fn() { move || assert_eq!(crate::refund(4, 1), Some(w)) } }\n";
+    for (runs, want) in [
+        (
+            "let mut v = Vec::new(); v.push(mk(3)); for f in v { f(); }",
+            "",
+        ),
+        ("let mut v = Vec::new(); v.push(mk(3));", EMPTY),
+        (
+            "let mut v = Vec::new(); v.push(mk(3)); v.push(mk(4));",
+            EMPTY,
+        ),
+        ("let f = mk(3); let g = f; g();", ""),
+        ("let f = mk(3); let _g = f;", EMPTY),
+        ("let f = mk(3); let _ = &f;", EMPTY),
+        ("let g = { mk(3) }; g();", ""),
+        ("let _ = { mk(3) };", EMPTY),
+        ("let g = if true { mk(3) } else { mk(4) }; g();", ""),
+        ("let _ = if true { mk(3) } else { mk(4) };", EMPTY),
+        (
+            "struct Q<F: Fn()> { f: F } let q = Q { f: mk(3) }; (q.f)();",
+            "",
+        ),
+        (
+            "struct Q<F: Fn()> { f: F } let q = Q { f: mk(3) }; let Q { f } = q; f();",
+            "",
+        ),
+        ("struct Q<F: Fn()> { f: F } let _q = Q { f: mk(3) };", EMPTY),
+        ("let (f, _n) = (mk(3), 1); f();", ""),
+        ("let (_f, _n) = (mk(3), 1);", EMPTY),
+        ("let f; f = mk(3); f();", ""),
+        ("std::mem::forget(mk(3));", EMPTY),
+        ("core::mem::drop(mk(3));", EMPTY),
+        ("let f = mk(3); let _ = std::mem::size_of_val(&f);", EMPTY),
+        (
+            "let mut g = LIST.lock().unwrap(); g.push(Box::new(mk(3))); all();",
+            "",
+        ),
+    ] {
+        let uses = "use crate::s::mk; static LIST: std::sync::Mutex<Vec<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(Vec::new()); fn all() { for f in LIST.lock().unwrap().iter() { f(); } }";
+        let lib = format!("{REFUND}{helper}{}", rust_test(uses, runs));
+        cases.push((runs.to_string(), rust(&lib, &[]), want));
+    }
+    each(cases);
+}
+
+// `Token::U32(1)` of the library passed for a value of the code; the task in
+// `ContinueWith((t, state) => …)` was looked for in the last parameter; and an
+// `impl` of `DerefMut` over two lines was not seen.
+// @req(CP-79)
+#[test]
+fn a_value_a_task_and_a_guard_are_known_by_what_they_are() {
+    let mut cases = Vec::new();
+    for (body, want) in [
+        ("refund(1, 1); assert_tokens(&1, &[Token::U32(1)]);", EMPTY),
+        (
+            "refund(1, 1); assert_tokens(&(), &[serde_test::Token::Unit]);",
+            EMPTY,
+        ),
+        (
+            "refund(1, 1); assert_tokens(&1, &[Token::Struct { name: \"a\", len: 1 }]);",
+            EMPTY,
+        ),
+        ("assert_de_tokens::<Order>(&[Token::Str(\"a\")]);", ""),
+        (
+            "refund(1, 1); assert_de_tokens::<Vec<u32>>(&[Token::Str(\"a\")]);",
+            EMPTY,
+        ),
+        (
+            "assert_tokens(&refund(1, 1), &[Token::Some, Token::U32(0)]);",
+            "",
+        ),
+        (
+            "let w = refund(1, 1); assert_tokens(&1, &[Token::Struct { name: \"a\", len: w }]);",
+            "",
+        ),
+    ] {
+        let lib = format!(
+            "{REFUND}{}",
+            rust_test(
+                "use serde_test::{assert_de_tokens, assert_tokens, Token};",
+                body
+            )
+        );
+        let mut of = rust(&lib, &[]);
+        of.retain(|(p, _)| p != "Cargo.toml");
+        of.push((
+            "Cargo.toml".into(),
+            format!("{CARGO}[dev-dependencies]\nserde_test = \"1\"\n"),
+        ));
+        cases.push((body.to_string(), of, want));
+    }
+    let with_self = format!("{HELPER} private PayTests Self() => this;");
+    for (body, want) in [
+        (
+            "await Check(3, 1, 2).ContinueWith((t, s) => t.Wait(), null);",
+            "",
+        ),
+        (
+            "await Check(3, 1, 2).ContinueWith((Task t, object s) => { t.Wait(); }, null);",
+            "",
+        ),
+        (
+            "await Check(3, 1, 2).ContinueWith((t, s) => { }, null);",
+            EMPTY,
+        ),
+        (
+            "await Check(3, 1, 2).ContinueWith((t, s) => s, null);",
+            EMPTY,
+        ),
+        (
+            "await Task.WhenAny(Check(3, 1, 2), Task.Delay(9)).Unwrap();",
+            "",
+        ),
+        ("await Task.WhenAny(Check(3, 1, 2), Task.Delay(9));", EMPTY),
+        ("var h = this; await h?.Self()?.Check(3, 1, 2);", ""),
+        ("var h = this; h?.Self()?.Check(3, 1, 2);", EMPTY),
+    ] {
+        let of = csharp("async Task", &format!("{{ {body} }}"), &with_self);
+        cases.push((body.to_string(), of, want));
+    }
+    let guard = |of: &str| {
+        format!(
+            "pub struct O {{ pub n: u32 }}\npub struct Cell(O);\nimpl Cell {{ pub fn new(n: u32) -> Cell {{ Cell(O {{ n }}) }} }}\nimpl std::ops::Deref for Cell {{ type Target = O; fn deref(&self) -> &O {{ &self.0 }} }}\n{of} {{ fn deref_mut(&mut self) -> &mut O {{ &mut self.0 }} }}\n{}",
+            rust_test("", "let mut c = Cell::new(1); c.n = 5; assert_eq!(c.n, 5);")
+        )
+    };
+    for (of, want) in [
+        ("impl std::ops::DerefMut for Cell", ""),
+        ("impl std::ops::DerefMut\n    for Cell", ""),
+        ("impl std::ops::DerefMut for\n    Cell", ""),
+        ("impl std::ops::DerefMut\n    for Other", OWN),
+    ] {
+        cases.push((of.to_string(), rust(&guard(of), &[]), want));
+    }
+    each(cases);
 }
