@@ -42,10 +42,17 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
                 checks.push(DoctorCheck {
                     name: "codeproof.toml".to_string(),
                     ok: true,
-                    detail: format!(
+                    detail: std::iter::once(format!(
                         "Valid configuration ({} requirement(s))",
                         cfg.requirements.len()
-                    ),
+                    ))
+                    .chain(
+                        cfg.small_percentages()
+                            .iter()
+                            .map(|p| format!("Warning: {p}")),
+                    )
+                    .collect::<Vec<_>>()
+                    .join(". "),
                 });
                 Some(cfg)
             }

@@ -523,6 +523,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     );
     limitations.extend(unmeasured);
     limitations.extend(outcome.notes());
+    limitations.extend(config.small_percentages());
     limitations.extend(
         crate::contracts::notes(&config, &contract_cfg)
             .iter()
