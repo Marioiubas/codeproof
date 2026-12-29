@@ -363,6 +363,9 @@ pub(super) struct RustTree {
     crates: BTreeMap<String, Option<String>>,
     /// Module id → the inline modules its files declare.
     inline: BTreeMap<String, BTreeSet<String>>,
+    /// The directory of a `Cargo.toml` → the libraries it depends on, by the
+    /// names the code calls them.
+    dependencies: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// Which files the `mod` declarations of each Rust file name.
@@ -455,6 +458,66 @@ fn target_paths(manifest: &str) -> Vec<(String, bool)> {
     out
 }
 
+/// The libraries among the dependencies of a `Cargo.toml`, of any kind and for
+/// any target: with a `path`, or a `[patch]` that has one, a dependency is code
+/// of the project's, whatever it is called here. `shared` is what the
+/// workspace declares for `workspace = true`; what it does not have is none.
+fn dependencies(manifest: &toml::Value, shared: &Workspace) -> BTreeSet<String> {
+    let targets = manifest.get("target").and_then(|t| t.as_table());
+    std::iter::once(manifest)
+        .chain(targets.into_iter().flat_map(|t| t.values()))
+        .flat_map(|of| {
+            ["dependencies", "dev-dependencies", "dev_dependencies"]
+                .into_iter()
+                .filter_map(|kind| of.get(kind)?.as_table())
+        })
+        .flatten()
+        .filter(|(name, of)| match of.get("workspace") {
+            Some(_) => shared.libraries.contains(*name),
+            None => is_library(name, of, &shared.patched),
+        })
+        .map(|(name, _)| name.replace('-', "_"))
+        .collect()
+}
+
+/// Whether a dependency is taken from elsewhere than the project.
+fn is_library(name: &str, of: &toml::Value, patched: &BTreeSet<String>) -> bool {
+    let package = of.get("package").and_then(|p| p.as_str());
+    of.get("path").is_none() && !patched.contains(package.unwrap_or(name))
+}
+
+/// What the `Cargo.toml` of a workspace says of dependencies.
+#[derive(Default)]
+struct Workspace {
+    libraries: BTreeSet<String>,
+    /// The packages that a `[patch]` takes from a directory.
+    patched: BTreeSet<String>,
+}
+
+impl Workspace {
+    /// `None` for a manifest that is not the root of one.
+    fn read(manifest: &toml::Value) -> Option<Self> {
+        let patches = manifest.get("patch").and_then(|p| p.as_table());
+        let shared = manifest.get("workspace");
+        if patches.is_none() && shared.is_none() {
+            return None;
+        }
+        let patched: BTreeSet<String> = (patches.into_iter())
+            .flat_map(|p| p.values().filter_map(|of| of.as_table()))
+            .flatten()
+            .filter(|(_, of)| of.get("path").is_some())
+            .map(|(name, of)| of.get("package").and_then(|p| p.as_str()).unwrap_or(name))
+            .map(str::to_string)
+            .collect();
+        let all = shared.and_then(|w| w.get("dependencies")?.as_table());
+        let libraries = (all.into_iter().flatten())
+            .filter(|(name, of)| is_library(name, of, &patched))
+            .map(|(name, _)| name.clone())
+            .collect();
+        Some(Self { libraries, patched })
+    }
+}
+
 /// The library crate name a `Cargo.toml` declares.
 fn lib_name(manifest: &str) -> Option<String> {
     let v: toml::Value = toml::from_str(manifest).ok()?;
@@ -518,8 +581,25 @@ impl RustTree {
                 d = parent_dir(d);
             }
         }
+        // The workspace of each directory; those above it come first.
+        let (mut shared, none) = (BTreeMap::<&str, Workspace>::new(), Workspace::default());
         for d in dirs {
             let Some(m) = manifest(d) else { continue };
+            if let Ok(m) = toml::from_str::<toml::Value>(&m) {
+                if let Some(own) = Workspace::read(&m) {
+                    shared.insert(d, own);
+                }
+                let mut at = d;
+                let around = loop {
+                    match shared.get(at) {
+                        Some(found) => break found,
+                        None if at.is_empty() => break &none,
+                        None => at = parent_dir(at),
+                    }
+                };
+                t.dependencies
+                    .insert(d.to_string(), dependencies(&m, around));
+            }
             for (path, is_lib) in target_paths(&m) {
                 let Some(rel) = super::normalize(&in_dir(d, &path)) else {
                     continue;
@@ -637,6 +717,44 @@ impl RustTree {
     /// The module of a Rust file, if a crate root reaches it.
     pub(super) fn module_of(&self, rel_path: &str) -> Option<&String> {
         self.ids.get(rel_path)
+    }
+
+    /// What a file calls the crates that its package depends on and that are
+    /// not the project's own, and the functions it imports from them that are
+    /// named as assertions: `use serde_test::{self as st, assert_tokens};`.
+    pub(super) fn libraries(&self, input: &IndexInput<'_>) -> (BTreeSet<String>, Vec<String>) {
+        let mut dir = parent_dir(input.rel_path);
+        let all = loop {
+            match self.dependencies.get(dir) {
+                Some(all) => break all,
+                None if dir.is_empty() => return Default::default(),
+                None => dir = parent_dir(dir),
+            }
+        };
+        let own = |name: &str| {
+            let symbols = input.symbols;
+            self.crates.contains_key(name)
+                || symbols.rust_mods.iter().any(|m| m.name == name)
+                || symbols.inline_mods.contains(name)
+                || symbols.rebound.contains(name)
+        };
+        let mut crates: BTreeSet<String> = all.iter().filter(|c| !own(c)).cloned().collect();
+        let mut asserting = Vec::new();
+        let mut more = Vec::new();
+        for i in &input.symbols.imports {
+            let mut path = i.spec.split("::").filter(|s| !s.is_empty());
+            let from = path.next().is_some_and(|first| crates.contains(first));
+            if !from || matches!(i.kind, ImportKind::Star) || own(&i.local) {
+                continue;
+            }
+            match path.last() {
+                Some(last) if last.starts_with("assert_") => asserting.push(i.local.clone()),
+                _ => {}
+            }
+            more.push(i.local.clone());
+        }
+        crates.extend(more);
+        (crates, asserting)
     }
 
     fn child(&self, id: &str, name: &str) -> Option<&Result<String, &'static str>> {

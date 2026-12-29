@@ -158,10 +158,11 @@ fn fails_a_test(n: Node<'_>, generic: &[&str], source: &str) -> Option<GoHandle>
 pub(super) fn is_handle(n: Node<'_>, source: &str) -> bool {
     let kind = n.child_by_field_name("type").and_then(|t| short(t, source));
     kind.is_some_and(|k| {
+        let of = k.trim_start_matches('*');
         matches!(
-            k.trim_start_matches('*'),
+            of,
             "testing.T" | "testing.B" | "testing.TB" | "testing.F" | "qt.C"
-        )
+        ) || super::decl::is_go_handle_type(k, source)
     })
 }
 

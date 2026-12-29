@@ -2,6 +2,7 @@ pub(crate) mod chains;
 pub(crate) mod chains_jvm;
 pub(crate) mod collected;
 pub mod common;
+mod cs_tasks;
 pub mod csharp;
 pub mod decl;
 pub(crate) mod expected;
@@ -22,6 +23,7 @@ pub mod python;
 mod reading;
 pub mod ruby;
 pub mod rust;
+mod rust_own;
 pub(crate) mod scope;
 pub mod setup;
 mod subtest_bodies;
@@ -1420,11 +1422,76 @@ pub fn declared_test_modules(files: &[ScannedFile]) -> std::collections::BTreeSe
     out
 }
 
-/// The out-of-line module declarations (`mod name;`) in `f` that are test
+/// The files of `declared` that are test code wherever they are built: not
+/// `store.rs` of a `#[cfg(test)] mod store;` in `main.rs` when `lib.rs` says
+/// `pub mod store;`, nor what is below it.
+fn only_in_tests(
+    files: &[ScannedFile],
+    declared: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    let by_path: std::collections::HashMap<&str, &ScannedFile> = files
+        .iter()
+        .filter(|f| f.language == Language::Rust)
+        .map(|f| (f.rel_path.as_str(), f))
+        .collect();
+    // The files that declare the modules of a directory: `a/lib.rs`, `a.rs`.
+    let mut plain: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let mut shared: Vec<String> = Vec::new();
+    for path in declared.iter().filter(|p| by_path.contains_key(p.as_str())) {
+        let of = path.strip_suffix("/mod.rs").or(path.strip_suffix(".rs"));
+        let Some(of) = of else { continue };
+        let (dir, name) = of.rsplit_once('/').map_or(("", of), |(d, n)| (d, n));
+        let base = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
+        let names = plain.entry(base).or_insert_with_key(|base| {
+            let roots = ["lib.rs", "main.rs", "mod.rs"].map(|r| format!("{base}{r}"));
+            (roots.into_iter().chain([format!("{dir}.rs")]))
+                .filter(|p| !declared.contains(p))
+                .filter_map(|p| by_path.get(p.as_str()))
+                .flat_map(|f| rust_mod_decls(f, false))
+                .filter(|(at, _, test)| !test && at == base)
+                .map(|(_, name, _)| name)
+                .collect()
+        });
+        if names.iter().any(|n| n == name) {
+            shared.push(of.to_string());
+        }
+    }
+    let is_shared = |p: &str| {
+        shared.iter().any(|s| {
+            p.strip_prefix(s.as_str())
+                .is_some_and(|rest| rest == ".rs" || rest.starts_with('/'))
+        })
+    };
+    let own = declared.iter().filter(|p| !is_shared(p));
+    own.cloned().collect()
+}
+
+/// Of [`rust_mod_decls`], those that are test
 /// code: under `#[cfg(test)]`, inside an inline `#[cfg(test)]` module, or
 /// any declaration when the whole file is test code (`all`). Each is the
 /// directory its file lives in (with a trailing `/`) and its name.
 fn rust_test_mod_decls(f: &ScannedFile, all: bool) -> Vec<(String, String)> {
+    let all = rust_mod_decls(f, all).into_iter();
+    all.filter(|(_, _, test)| *test)
+        .map(|(dir, name, _)| (dir, name))
+        .collect()
+}
+
+/// The out-of-line module declarations (`mod name;`) in `f`, and whether each
+/// is test code.
+fn rust_mod_decls(f: &ScannedFile, all: bool) -> Vec<(String, String, bool)> {
+    // Most files declare none, and need not be parsed to say so.
+    let declares = f.source.match_indices("mod").any(|(i, _)| {
+        let mut after = f.source[i..].chars().take(200);
+        after.find(|c| matches!(c, ';' | '{')) != Some('{')
+    });
+    if !declares {
+        return Vec::new();
+    }
     let Ok(tree) = parse_guarded(Language::Rust, &f.source) else {
         return Vec::new();
     };
@@ -1478,7 +1545,7 @@ fn rust_test_mod_decls(f: &ScannedFile, all: bool) -> Vec<(String, String)> {
             match c.child_by_field_name("body") {
                 Some(body) => stack.push((body, format!("{dir}{name}/"), is_test)),
                 // A `#[path = "..."]` module lives elsewhere: not resolved.
-                None if is_test && !has_path_attr => out.push((dir.clone(), name)),
+                None if !has_path_attr => out.push((dir.clone(), name, is_test)),
                 None => {}
             }
         }
@@ -2180,6 +2247,9 @@ pub struct PackageIndex {
     /// Python functions that every definition makes `async`, with the
     /// modules that define them.
     py_coroutines: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// C#: the names of which each method of the project gives a task, or is
+    /// `async void` ([`cs_tasks`]).
+    cs_tasks: std::collections::BTreeSet<String>,
     /// What other files use of a Python file, by its path.
     py_used: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// The hooks and base classes that skip the tests of other files.
@@ -2253,9 +2323,12 @@ impl PackageIndex {
         let mut py_coroutines: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut py_plain_functions: BTreeSet<String> = BTreeSet::new();
         let mut py_uses: Vec<(&str, BTreeSet<String>)> = Vec::new();
+        let (mut cs_tasks, mut cs_plain) = (BTreeSet::new(), BTreeSet::new());
         // Parsing and extraction run on the workers; the merge below runs in
         // file order, so the result does not depend on the worker count.
         let placed = tests_by_place(files);
+        // `#[cfg(test)] mod support;`: its file is test code whatever its name.
+        let declared = only_in_tests(files, &declared_test_modules(files));
         let extracted = par_map(files, jobs, |f| {
             // Past the deadline the index is thrown away: stop parsing.
             if crate::deadline::expired() {
@@ -2365,7 +2438,7 @@ impl PackageIndex {
                             abs_path: &f.abs_path,
                             language: f.language,
                             product: setup.is_product(f),
-                            placed: placed.contains(&*f.rel_path),
+                            placed: declared.contains(&f.rel_path),
                             contribution: c,
                         }),
                         _ => keyed = false,
@@ -2375,7 +2448,7 @@ impl PackageIndex {
                         abs_path: &f.abs_path,
                         language: f.language,
                         product: setup.is_product(f),
-                        placed: placed.contains(&*f.rel_path),
+                        placed: declared.contains(&f.rel_path),
                         helpers: h,
                         symbols: sym,
                     })
@@ -2479,6 +2552,13 @@ impl PackageIndex {
                             .cloned(),
                     );
                 }
+                if f.language == Language::CSharp {
+                    let bare = |n: &String| n.trim_start_matches(cs_tasks::VOID).to_string();
+                    let own: BTreeSet<String> = h.coroutines.iter().map(bare).collect();
+                    let all = h.no_return.iter().chain(&h.returns_value);
+                    cs_plain.extend(all.filter(|n| !own.contains(*n)).cloned());
+                    cs_tasks.extend(std::mem::take(&mut h.coroutines));
+                }
                 // A name of one file says nothing about the next one's.
                 h.coroutines.clear();
                 if !h.used.is_empty() {
@@ -2545,6 +2625,7 @@ impl PackageIndex {
         let py_overridden = helpers::python_overridden(&py_classes);
         let py_renamed = renaming_directories(files);
         py_coroutines.retain(|n, _| !py_plain_functions.contains(n));
+        cs_tasks.retain(|n: &String| !cs_plain.contains(n.trim_start_matches(cs_tasks::VOID)));
         parked.settle();
         let py_files: Vec<&str> = files
             .iter()
@@ -2558,6 +2639,7 @@ impl PackageIndex {
             typed_value,
             py_overridden,
             py_coroutines,
+            cs_tasks,
             py_used,
             py_plain_cases: helpers::python_plain_cases(&py_classes),
             py_test_mixins: helpers::python_test_mixins(&py_classes),
@@ -2684,6 +2766,14 @@ impl PackageIndex {
                     .map(|(_, _, local)| local.to_string()),
             );
         }
+        if file.language == Language::CSharp && !self.cs_tasks.is_empty() {
+            for ident in idents() {
+                let void = format!("{}{ident}", cs_tasks::VOID);
+                let known = [ident.to_string(), void];
+                out.coroutines
+                    .extend(known.into_iter().filter(|n| self.cs_tasks.contains(n)));
+            }
+        }
         if let Some(used) = self.py_used.get(&file.rel_path) {
             out.used.extend(used.iter().cloned());
         }
@@ -2704,6 +2794,7 @@ impl PackageIndex {
             out.shadowed.extend(b.shadowed.iter().cloned());
             out.production.extend(b.production.iter().cloned());
             out.of_tests.extend(b.of_tests.iter().cloned());
+            out.crates.extend(b.crates.iter().cloned());
         }
         out.indexed = true;
         out.setup = self.setup.of(file);

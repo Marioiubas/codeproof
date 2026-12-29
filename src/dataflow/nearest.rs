@@ -45,6 +45,8 @@ const MANY: usize = 16;
 const GROUP: u32 = u32::MAX;
 /// How many imports a path of Rust's is followed through.
 const MODULES: usize = 6;
+/// Through how many functions a closure is followed that they give back.
+const MOST_GIVEN: usize = 4;
 /// How many modules are looked at for one path.
 const MOST_MODULES: usize = 256;
 /// How many bodies are read again for a class that overrides what they call.
@@ -2388,6 +2390,24 @@ impl<'a> Engine<'a> {
                 sees = scope.bases.iter().any(|b| b == "super");
             }
         }
+        // `use crate::support::check;`, also of a module of the same file. A
+        // function of the code under test that asserts, as of what it is
+        // given, is no check of a test's.
+        if family == Family::Rust
+            && let Some([imp]) = self.imports[file as usize].get(name).map(Vec::as_slice)
+            && let ImportKind::Name(n) = &imp.kind
+            && let Some((path, _)) = imp.spec.rsplit_once("::")
+        {
+            self.left.set(MOST_MODULES);
+            let modules = self.module_at(from.at, path, MODULES);
+            let found = modules.and_then(|m| self.item_of(&m, n, MODULES));
+            let is_helper = |d: &DefRef| !self.is_product(*d);
+            if let Some(found) =
+                found.filter(|f| !f.defs.is_empty() && f.defs.iter().all(is_helper))
+            {
+                return found;
+            }
+        }
         if !sees {
             return Named::default();
         }
@@ -2639,6 +2659,11 @@ impl<'a> Engine<'a> {
         Some(Ran { nodes, certain })
     }
 
+    /// Whether a function is one of the code under test.
+    fn is_product(&self, d: DefRef) -> bool {
+        !self.files[d.0 as usize].support && !self.def(d).for_tests
+    }
+
     /// One body that a call on `on` runs, if it was read, and whether it is
     /// certain to be that one as far as the body goes.
     fn body(
@@ -2650,7 +2675,7 @@ impl<'a> Engine<'a> {
         again: &mut usize,
     ) -> Option<(Node, bool)> {
         let def = self.def(d);
-        let foreign = d.0 != from.at.0 && !self.files[d.0 as usize].support;
+        let foreign = d.0 != from.at.0 && self.is_product(d);
         let judged = def.judged.as_ref()?;
         if foreign && !judged.checks_if_given(given) {
             return None;
@@ -2665,6 +2690,77 @@ impl<'a> Engine<'a> {
         certain &= me.is_some() == changed.is_some();
         *again += usize::from(me.is_some());
         Some(((d, me), certain))
+    }
+
+    /// What a call runs whose value is dropped, of `nodes`: of a function that
+    /// gives back a closure, its own or that of another such function, what it
+    /// calls before that. And whether one of those asserts before that itself,
+    /// and whether all are such.
+    fn before(&self, nodes: Vec<Node>, depth: usize, again: &mut usize) -> (Vec<Node>, bool, bool) {
+        let (mut out, mut asserts, mut all) = (Vec::new(), false, true);
+        for n in nodes {
+            let def = (n.0.0 != GROUP).then(|| self.def(n.0));
+            let Some((def, judged)) = def.and_then(|d| Some((d, d.judged.as_ref()?))) else {
+                all = false;
+                out.push(n);
+                continue;
+            };
+            let from = From {
+                at: (n.0.0, def.scope),
+                me: n.1,
+            };
+            let first = judged.first.as_deref();
+            // `func outer(want int) func(*testing.T) { return pays(want) }`
+            let mut inner = (Vec::new(), false, false);
+            if first.is_none() && depth > 0 {
+                let mut given = Vec::new();
+                for (callee, args) in &judged.calls {
+                    if judged.returns.contains(callee)
+                        && let Some(ran) = self.bodies(from, callee, *args, again)
+                    {
+                        given.extend(ran.nodes);
+                    }
+                }
+                if !given.is_empty() {
+                    inner = self.before(given, depth - 1, again);
+                }
+            }
+            if first.is_none() && !inner.2 {
+                all = false;
+                out.push(n);
+                continue;
+            }
+            let first = first.unwrap_or(judged);
+            out.extend(inner.0);
+            asserts |= first.asserts || inner.1;
+            asserts |= (first.named.iter()).any(|c| !first.calls.iter().any(|(k, _)| k == c));
+            for (callee, args) in &first.calls {
+                if first.returns.contains(callee) {
+                    continue;
+                }
+                match self.bodies(from, callee, *args, again) {
+                    Some(ran) => out.extend(ran.nodes),
+                    None => asserts |= first.named.contains(callee),
+                }
+            }
+        }
+        (out, asserts, all)
+    }
+
+    /// Go: whether a `Test…` is called without the handle of a test:
+    /// `TestStore(nil, 3)`. A method may have it from its suite.
+    fn lacks_handle(&self, call: &Call, ran: &Ran) -> bool {
+        let is_test = |n: &Node| {
+            n.0.0 != GROUP && {
+                let def = self.def(n.0);
+                let gives = def.judged.as_ref().is_some_and(|j| j.first.is_some());
+                let of = self.scope((n.0.0, def.scope)).parent;
+                !gives && self.scope((n.0.0, of)).kind == Kind::File
+            }
+        };
+        call.handles.is_empty()
+            && last_segment(&call.callee).starts_with("Test")
+            && ran.nodes.iter().all(is_test)
     }
 
     /// [`Engine::certain`] of a name that may stand for another function.
@@ -2817,13 +2913,16 @@ pub(crate) fn verdicts<'a>(
             nodes.len() - 1
         })
     };
-    // The file, what the call runs, whether that is certain, what it is given.
-    type Made<'a> = (usize, &'a Call, Vec<usize>, bool, Vec<usize>);
+    // The file, what the call runs, whether that is certain, what it is given,
+    // and whether it asserts whatever that does.
+    type Made<'a> = (usize, &'a Call, Vec<usize>, bool, Vec<usize>, bool);
     let mut calls: Vec<Made> = Vec::new();
     // Go: functions that are named without being called.
     let mut values: Vec<(usize, (u32, u32), usize, bool)> = Vec::new();
     // Functions that call what they were given, or something with no name.
     let mut given_calls: HashSet<DefRef> = HashSet::new();
+    // Go, Rust: what a function calls only to drop what it gives.
+    let mut drops: HashMap<(Place, &str), bool> = HashMap::new();
     for (i, f) in files.iter().enumerate() {
         let mut body_of: Vec<Option<u32>> = vec![None; f.defs.scopes.len()];
         for (d, def) in f.defs.defs.iter().enumerate() {
@@ -2842,6 +2941,11 @@ pub(crate) fn verdicts<'a>(
                 at: (i as u32, c.scope),
                 me: None,
             };
+            let gives = matches!(f.defs.family, Some(Family::Go | Family::Rust));
+            if gives {
+                let only = drops.entry((from.at, &c.callee)).or_insert(true);
+                *only &= c.alone;
+            }
             let handed = |p: u8| c.handles.contains(&p);
             let mut found = e.bodies_given(from, &c.callee, c.args, &handed, &mut again);
             if found.is_none() && f.defs.family == Some(Family::Python) {
@@ -2850,11 +2954,19 @@ pub(crate) fn verdicts<'a>(
             if found.is_none() && c.scope != 0 && e.is_given(from, &c.callee) {
                 leave_open(c.scope);
             }
+            found =
+                found.filter(|ran| f.defs.family != Some(Family::Go) || !e.lacks_handle(c, ran));
             if let Some(Ran {
-                nodes: ran,
-                certain,
+                nodes: mut ran,
+                mut certain,
             }) = found
             {
+                let mut asserts = false;
+                if gives && c.alone {
+                    let all;
+                    (ran, asserts, all) = e.before(ran, MOST_GIVEN, &mut again);
+                    certain |= all;
+                }
                 let mut given: Vec<usize> = Vec::new();
                 let mut certain = certain && !(c.spreads && e.counts(&ran));
                 for h in c.hands.iter().filter(|h| *h != LAMBDA) {
@@ -2869,7 +2981,7 @@ pub(crate) fn verdicts<'a>(
                 }
                 let ran = ran.into_iter();
                 let ran = ran.map(|n| id_given(n, &handed, &mut nodes)).collect();
-                calls.push((i, c, ran, certain, given));
+                calls.push((i, c, ran, certain, given, asserts));
             }
         }
         let go = f.defs.family == Some(Family::Go);
@@ -2984,7 +3096,20 @@ pub(crate) fn verdicts<'a>(
                 of.take_while(|(c, at, _)| c == callee && *at == p)
                     .any(|(_, _, own)| own.is_none() || handed)
             };
-            let ran = e.bodies_given(from, callee, *args, &given, &mut again);
+            let mut ran = e.bodies_given(from, callee, *args, &given, &mut again);
+            if let Some(ran) = &mut ran {
+                // A helper that only calls a function of the code under test
+                // checks nothing by what that asserts of its own.
+                if def.for_tests && !e.files[d.0 as usize].support && !named {
+                    ran.nodes.retain(|n| n.0.0 == GROUP || !e.is_product(n.0));
+                }
+                if drops.get(&(from.at, callee)) == Some(&true) {
+                    let before = e.before(std::mem::take(&mut ran.nodes), MOST_GIVEN, &mut again);
+                    ran.nodes = before.0;
+                    r.asserts |= before.1;
+                    r.fails |= before.1;
+                }
+            }
             let spread = j.spreads.contains(callee);
             let certain =
                 (ran.as_ref()).is_some_and(|r| r.certain && !(spread && e.counts(&r.nodes)));
@@ -3044,15 +3169,15 @@ pub(crate) fn verdicts<'a>(
     }
     let open = spread(&reached, left, |r| &r.leads, |_| true);
     let mut out: Vec<Verdicts> = files.iter().map(|_| Verdicts::new()).collect();
-    for (file, c, found, certain, given) in calls {
+    for (file, c, found, certain, given, own) in calls {
         // A generator that nobody asks for a value runs nothing; and a test
         // of Playwright's is over before what it does not await.
         let left = c.alone
             && (e.family(file as u32) != Family::JavaScript || e.imports_playwright(file as u32));
         let runs = |n: &&usize| !(left && nodes[**n].0.0.0 != GROUP && e.def(nodes[**n].0.0).lazy);
         let v = Verdict {
-            asserts: found.iter().filter(runs).any(|n| asserts[*n]),
-            fails: found.iter().filter(runs).any(|n| fails[*n]),
+            asserts: own || found.iter().filter(runs).any(|n| asserts[*n]),
+            fails: own || found.iter().filter(runs).any(|n| fails[*n]),
         };
         // Against a test only what is certain: its name decides.
         let known = certain

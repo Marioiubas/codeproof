@@ -1320,7 +1320,112 @@ pub fn java_test_annotation(annotation: &str) -> Option<TestKind> {
     }
 }
 
-/// Names bound to `*testing.T`, `*testing.F` or `testing.TB` anywhere in a Go function,
+/// Whether a type, written without spaces, is that of a test's handle:
+/// `*testing.T`, `testing.TB`, by whatever name the file imports the package.
+/// Not `*testing.B`: what fails in a benchmark, also in one that a test runs
+/// with `testing.Benchmark`, fails no test.
+pub(crate) fn is_go_handle_type(ty: &str, source: &str) -> bool {
+    let (pointer, ty) = match ty.strip_prefix('*') {
+        Some(ty) => (true, ty),
+        None => (false, ty),
+    };
+    // `import . "testing"`
+    let (package, name) = ty.split_once('.').unwrap_or((".", ty));
+    let is = match name {
+        "T" | "F" => pointer,
+        "TB" => !pointer,
+        _ => false,
+    };
+    is && (package == "testing" || go_testing_alias(package, source))
+}
+
+/// Whether a Go file imports `testing` by this name.
+fn go_testing_alias(name: &str, source: &str) -> bool {
+    let known = GO_ALIASES.with_borrow(|k| {
+        let k = k.as_ref()?;
+        (k.0 == source_id(source)).then(|| k.1.iter().any(|a| a == name))
+    });
+    known.unwrap_or_else(|| go_testing_aliases(source).contains(&name))
+}
+
+/// The names by which a Go file imports `testing`. Nothing but imports and
+/// comments stands before the first declaration, so no more is read.
+fn go_testing_aliases(source: &str) -> Vec<&str> {
+    let ends = |l: &str| {
+        ["func ", "type ", "var ", "const "]
+            .iter()
+            .any(|w| l.starts_with(w))
+    };
+    source
+        .lines()
+        .take_while(|l| !ends(l))
+        .inspect(|_| _ = crate::walk::count(1))
+        .filter_map(|l| {
+            let name = l.split_once("\"testing\"")?.0.trim();
+            let name = name.strip_prefix("import").unwrap_or(name).trim_start();
+            Some(name.strip_prefix('(').unwrap_or(name).trim())
+        })
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+fn source_id(source: &str) -> (usize, usize) {
+    (source.as_ptr() as usize, source.len())
+}
+
+type KnownAliases = Option<((usize, usize), Vec<String>)>;
+
+thread_local! {
+    static GO_ALIASES: std::cell::RefCell<KnownAliases> = const { std::cell::RefCell::new(None) };
+}
+
+/// While this lives, the names that a Go file has for `testing` are read once,
+/// not for each parameter in it. It borrows the text, so no other can take its
+/// place.
+pub(crate) struct GoAliases<'s>(KnownAliases, std::marker::PhantomData<&'s str>);
+
+impl<'s> GoAliases<'s> {
+    pub(crate) fn of(source: &'s str) -> Self {
+        let names = go_testing_aliases(source);
+        let own = (
+            source_id(source),
+            names.into_iter().map(str::to_string).collect(),
+        );
+        Self(GO_ALIASES.replace(Some(own)), std::marker::PhantomData)
+    }
+}
+
+impl Drop for GoAliases<'_> {
+    fn drop(&mut self) {
+        GO_ALIASES.set(self.0.take());
+    }
+}
+
+/// Whether `go test` takes a function for a test, by its name and by what it
+/// is given: the handle and nothing else. `TestStore(t, NewMem())` of a suite
+/// that several packages run is a helper of the tests that call it. A method
+/// is run by a library, as a suite's are.
+pub(crate) fn is_go_test(func: Node<'_>, name: &str, source: &str) -> bool {
+    let only = func.child_by_field_name("parameters").and_then(|list| {
+        let mut w = list.walk();
+        let mut all = list
+            .named_children(&mut w)
+            .filter(|p| p.kind() != "comment");
+        let one = all.next().filter(|_| all.next().is_none())?;
+        let mut w = one.walk();
+        let names = one.children_by_field_name("name", &mut w).count();
+        one.child_by_field_name("type").filter(|_| names < 2)
+    });
+    // `Testthing`, which `go test` passes over, is one that was meant to run.
+    name.starts_with("Test")
+        && only.is_some_and(|ty| {
+            let ty = node_text(ty, source);
+            let ty: String = ty.chars().filter(|c| !c.is_whitespace()).collect();
+            ty.ends_with('T') && is_go_handle_type(&ty, source)
+        })
+}
+
+/// Names bound to a type of [`is_go_handle_type`] anywhere in a Go function,
 /// its own parameter and those of subtest closures (`t.Run(..., func(st
 /// *testing.T) {...})`).
 pub fn go_testing_names(func: Node<'_>, source: &str) -> Vec<String> {
@@ -1334,7 +1439,7 @@ pub fn go_testing_names(func: Node<'_>, source: &str) -> Vec<String> {
                 .chars()
                 .filter(|c| !c.is_whitespace())
                 .collect();
-            if matches!(ty.as_str(), "*testing.T" | "*testing.F" | "testing.TB") {
+            if is_go_handle_type(&ty, source) {
                 let mut w = n.walk();
                 for name in n.children_by_field_name("name", &mut w) {
                     let name = node_text(name, source).trim().to_string();
@@ -1347,6 +1452,74 @@ pub fn go_testing_names(func: Node<'_>, source: &str) -> Vec<String> {
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
     }
+    out
+}
+
+/// Those of [`go_testing_names`] that are the handle wherever they stand in a
+/// helper, and after a `!` those that are a `*testing.B` and nothing else. A
+/// name that the function gives something else as well may be that: `st =
+/// new(testing.T)`, `for _, r := range rows`.
+pub(crate) fn go_helper_handles<'t>(func: Node<'t>, source: &str) -> Vec<String> {
+    let list = |n: Option<Node<'t>>| -> Vec<Node<'t>> {
+        let Some(n) = n else { return Vec::new() };
+        let mut w = n.walk();
+        match n.kind() {
+            "expression_list" => n.named_children(&mut w).collect(),
+            _ => vec![n],
+        }
+    };
+    let mut out = go_testing_names(func, source);
+    let is_handle = |n: Node<'_>, out: &[String]| {
+        n.kind() == "identifier" && out.iter().any(|h| h == node_text(n, source))
+    };
+    let mut other: Vec<&str> = Vec::new();
+    let mut benchmarks: Vec<&str> = Vec::new();
+    crate::walk::preorder(func, |n, _| {
+        let part = |field: &str| n.child_by_field_name(field);
+        let names = || {
+            let mut w = n.walk();
+            let names = n.children_by_field_name("name", &mut w);
+            names.map(|c| node_text(c, source)).collect::<Vec<_>>()
+        };
+        let ty = || {
+            let ty = part("type").map_or("", |t| node_text(t, source));
+            ty.chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+        };
+        match n.kind() {
+            "short_var_declaration"
+            | "assignment_statement"
+            | "range_clause"
+            | "receive_statement" => {
+                let given = match n.kind() {
+                    "range_clause" | "receive_statement" => Vec::new(),
+                    _ => list(part("right")),
+                };
+                for (i, to) in list(part("left")).into_iter().enumerate() {
+                    // `t := t`
+                    if !given.get(i).is_some_and(|g| is_handle(*g, &out)) {
+                        other.push(node_text(to, source));
+                    }
+                }
+            }
+            "type_switch_statement" => {
+                let names = list(part("alias")).into_iter();
+                other.extend(names.map(|a| node_text(a, source)));
+            }
+            "var_spec" | "const_spec" | "variadic_parameter_declaration" => other.extend(names()),
+            "parameter_declaration" => match ty() {
+                ty if is_go_handle_type(&ty, source) => {}
+                ty if ty.starts_with('*') && ty.ends_with(".B") => benchmarks.extend(names()),
+                _ => other.extend(names()),
+            },
+            _ => {}
+        }
+        crate::walk::Visit::Descend
+    });
+    benchmarks.retain(|b| !out.iter().any(|h| h == b));
+    out.retain(|h| !other.contains(&h.as_str()));
+    out.extend(benchmarks.iter().map(|b| format!("!{b}")));
     out
 }
 
@@ -2146,6 +2319,8 @@ fn note_go_suites(
                     let t = go_embedded_name(&t, package);
                     let t = match t.split_once('.') {
                         Some((of, name)) if aliases.contains(of) => name,
+                        Some((of, "T")) if go_testing_alias(of, source) => "testing.T",
+                        Some((of, "TB")) if go_testing_alias(of, source) => "testing.TB",
                         _ => t,
                     };
                     // Whatever the file calls testify's package.

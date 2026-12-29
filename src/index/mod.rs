@@ -1118,6 +1118,10 @@ pub struct FileBindings {
     /// Python: the names bound by an import to something of test code.
     #[serde(default)]
     pub of_tests: BTreeSet<String>,
+    /// Rust: what the file calls the crates its package depends on, and what
+    /// it imports from them. Those of the project are not among them.
+    #[serde(default)]
+    pub crates: BTreeSet<String>,
 }
 
 /// Why an import was not resolved.
@@ -1334,11 +1338,16 @@ impl SymbolIndex {
             }
             m.types.extend(input.symbols.types.iter().cloned());
             m.test |= support;
+            let for_tests = match fam {
+                "rust" if !support => input.helpers.defs.only_for_tests(),
+                _ => BTreeSet::new(),
+            };
             for d in &input.symbols.defined {
                 // Only test code asserts: a production method that
                 // validates its input (`expect(JsonToken.NULL)`) is not a
                 // test helper.
-                let asserts = support && input.helpers.asserting.contains(d);
+                let asserts = (support || for_tests.contains(d.as_str()))
+                    && input.helpers.asserting.contains(d);
                 let mut callees = input.helpers.call_sites.get(d).cloned().unwrap_or_default();
                 if let Some(more) = input.symbols.call_sites.get(d) {
                     callees.extend(more.iter().cloned());
@@ -1901,6 +1910,11 @@ impl SymbolIndex {
                         ImportKind::Dynamic => {}
                     }
                 }
+            }
+            if fam == "rust" {
+                let (crates, asserting) = rust_tree.libraries(input);
+                b.crates = crates;
+                b.asserting.extend(asserting);
             }
             // A function the file defines twice: a bare call to it is
             // credited to neither definition.

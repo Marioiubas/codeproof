@@ -56,6 +56,12 @@ pub(crate) struct Judged {
     pub counts: bool,
     /// Python: what it calls with arguments spread like that.
     pub spreads: BTreeSet<String>,
+    /// Go, Rust: what it does before it gives back a closure
+    /// ([`super::given_back`]), which is all that a call runs whose value is
+    /// dropped.
+    pub first: Option<Box<Judged>>,
+    /// Go, Rust: the calls whose value it gives back, as written.
+    pub returns: BTreeSet<String>,
 }
 
 /// Go: the type of testify's assertion objects.
@@ -183,6 +189,9 @@ pub(crate) struct Def {
     pub gives: String,
     /// Go: which of its parameters it calls, or has a subtest call.
     pub runs: BTreeSet<u8>,
+    /// Rust: only a test build has it, by a `#[cfg(test)]` on it or on what
+    /// holds it. Whatever its file is, it is no code under test.
+    pub for_tests: bool,
     /// Where the whole of it is written; `(0, 0)` for one without a body and
     /// for an alias.
     pub span: (u32, u32),
@@ -194,7 +203,8 @@ pub(crate) struct Call {
     pub callee: String,
     pub args: u8,
     pub scope: u32,
-    /// A statement of its own: what it returns is dropped.
+    /// A statement of its own: what it returns is dropped. Go, Rust: also for
+    /// `_ = check(6)`, and in a variable that nothing uses.
     pub alone: bool,
     /// Python: what a `with` enters.
     pub entered: bool,
@@ -291,6 +301,27 @@ pub struct Defs {
     pub(crate) unnamed: Vec<u32>,
     /// Ruby: it includes a module in every example group.
     pub(crate) everywhere: bool,
+}
+
+impl Defs {
+    /// Rust: the names of which each function the file has is one for tests
+    /// ([`Def::for_tests`]): a second one, that is not, may be meant.
+    pub(crate) fn only_for_tests(&self) -> BTreeSet<&str> {
+        // `use super::check;` in a module stands for another function.
+        let is = |ids: &Vec<u32>| {
+            let mut own = ids.iter().map(|d| &self.defs[*d as usize]);
+            own.all(|d| d.for_tests || !d.of.is_empty())
+        };
+        let all = || self.scopes.iter().flat_map(|s| s.names.iter());
+        let mut out: BTreeSet<&str> = all()
+            .filter(|(_, ids)| is(ids))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        for (n, _) in all().filter(|(_, ids)| !is(ids)) {
+            out.remove(n.as_str());
+        }
+        out
+    }
 }
 
 /// The key of a function in a table of [`Judged`]: where its body starts, or
@@ -414,6 +445,8 @@ struct At {
     body: bool,
     /// Kotlin: in a declaration that has been read.
     declared: bool,
+    /// Rust: in what only a test build has.
+    for_tests: bool,
 }
 
 /// A parameter of a Go function: that one, if it has a name, and the places it
@@ -698,6 +731,7 @@ impl Defs {
             entered: false,
             body: false,
             declared: false,
+            for_tests: false,
         };
         crate::walk::preorder_with(root, start, |n, at| r.node(n, at));
         let Reader {
@@ -706,6 +740,12 @@ impl Defs {
             blurred,
             ..
         } = r;
+        if matches!(family, Family::Go | Family::Rust) {
+            let dropped = super::given_back::dropped(root, source);
+            for c in &mut d.calls {
+                c.alone |= dropped.contains(&(c.span.0 as usize, c.span.1 as usize));
+            }
+        }
         for name in blurred {
             for i in 0..d.scopes.len() {
                 if let Some(v) = d.scopes[i].vars.get_mut(name) {
@@ -856,6 +896,26 @@ impl<'s> Reader<'s> {
             notes.iter().any(|t| opaque(t)),
             rust && notes.iter().any(|t| under(t)),
         )
+    }
+
+    /// Whether one of these attributes keeps a declaration of Rust's out of
+    /// every build but that of the tests.
+    fn is_for_tests(&self, notes: &[&str]) -> bool {
+        self.family == Family::Rust && notes.iter().any(|t| crate::language::rust_cfg_is_test(t))
+    }
+
+    /// The same for the attributes at the top of a file or a module:
+    /// `#![cfg(test)]`.
+    fn is_inside_for_tests(&self, holder: Node<'_>) -> bool {
+        let mut w = holder.walk();
+        let inner = holder
+            .named_children(&mut w)
+            .take_while(|c| c.kind() == "inner_attribute_item" || c.kind().ends_with("comment"))
+            .filter(|c| c.kind() == "inner_attribute_item");
+        inner.into_iter().any(|a| {
+            let outer = self.text(a).replacen("#!", "#", 1);
+            crate::language::rust_cfg_is_test(&outer)
+        })
     }
 
     /// Opens a type that is declared by `n`.
@@ -1553,6 +1613,7 @@ impl<'s> Reader<'s> {
             decorators: at.decorators.as_deref().unwrap_or_default().to_vec(),
             unsure: at.unsure || under,
             opaque,
+            for_tests: at.for_tests || self.is_for_tests(&notes),
             span: body.map_or((0, 0), |_| (n.start_byte() as u32, n.end_byte() as u32)),
             ..Def::default()
         };
@@ -3282,10 +3343,14 @@ impl<'s> Reader<'s> {
             ty.rsplit("::").next().unwrap_or(ty).trim().to_string()
         };
         match n.kind() {
+            "source_file" => down.for_tests |= self.is_inside_for_tests(n),
             // `mod common;` is a file of its own.
             "mod_item" if n.child_by_field_name("body").is_some() => {
                 let notes = self.notes(n);
                 let (_, under) = self.told(&notes);
+                down.for_tests |= self.is_for_tests(&notes)
+                    || n.child_by_field_name("body")
+                        .is_some_and(|b| self.is_inside_for_tests(b));
                 down.scope = self.open(Kind::Module, self.field(n, "name"), at.scope, Vec::new());
                 self.d.scopes[down.scope as usize].unclear = under;
             }
@@ -3331,10 +3396,13 @@ impl<'s> Reader<'s> {
                 }
                 let notes = self.notes(n);
                 down.unsure = self.told(&notes).1;
+                down.for_tests |= self.is_for_tests(&notes);
                 down.scope = t;
             }
             "trait_item" => {
                 down.scope = self.type_in(at.scope, self.field(n, "name"));
+                let notes = self.notes(n);
+                down.for_tests |= self.is_for_tests(&notes);
             }
             "function_item" => {
                 let inner = self.function(n, n.child_by_field_name("body"), at.scope, at);
@@ -3346,6 +3414,7 @@ impl<'s> Reader<'s> {
                 };
                 if let Some(d) = self.last(inner) {
                     d.returns = returns;
+                    down.for_tests = d.for_tests;
                 }
                 down.scope = inner;
             }
@@ -3356,6 +3425,7 @@ impl<'s> Reader<'s> {
                 let def = Def {
                     opaque,
                     unsure,
+                    for_tests: at.for_tests || self.is_for_tests(&notes),
                     scope: at.scope,
                     takes: (0, ANY),
                     judged,
