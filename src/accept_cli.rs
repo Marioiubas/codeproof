@@ -2541,7 +2541,9 @@ pub fn run_attest(cmd: AttestCommand) -> Result<ExitCode> {
                         "VALID: {} attested for {purpose} by key {}{}",
                         file.display(),
                         att.key_id,
-                        att.signer.map(|s| format!(" ({s})")).unwrap_or_default()
+                        att.signer
+                            .map(|s| format!(" (named {s} in the file, which is not signed)"))
+                            .unwrap_or_default()
                     );
                     Ok(ExitCode::SUCCESS)
                 }

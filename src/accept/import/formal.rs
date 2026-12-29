@@ -925,6 +925,10 @@ fn tlc_run(text: &str) -> TlcRun {
         inconclusive(&format!(
             "a warning not known to be harmless: TLC may have missed a violation: {w}"
         ))
+    } else if text.contains("depth-first search Model-Checking") {
+        inconclusive(
+            "TLC searched depth first (-dfid), only as deep as it was told: run it without -dfid",
+        )
     } else if left_on_queue.is_some_and(|n| n > 0.0) {
         inconclusive("states were left on the queue: the state space was not exhausted")
     } else if distinct_states.is_some_and(|n| n <= 1.0) {
