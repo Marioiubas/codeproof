@@ -38,7 +38,10 @@ mod tags;
 mod unwaited;
 pub(crate) mod unwritten;
 
-pub use tags::{LooseTag, Over, UnboundTag, is_req_id, unbound_tags, unbound_tags_notes};
+pub use tags::{
+    LooseTag, Over, TitledCall, UnboundTag, calls_titled, is_req_id, unbound_tags,
+    unbound_tags_notes,
+};
 
 use crate::config::CodeProofConfig;
 use crate::language::Language;

@@ -505,7 +505,7 @@ const LIMITS_SKIP: &str = "TAP version 13\nok 1 - gives the rest\nok 2 - limits 
 const LIMITS_TODO: &str = "TAP version 13\nok 1 - gives the rest\nok 2 - limits # TODO\n1..2\n# tests 1\n# suites 1\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 104.0\n";
 const IT_IF: (&str, &str) = (
     "it-if.js",
-    "const { it } = require('node:test');\nexports.itIf = (c) => (c ? it : it.skip);\n",
+    "const { it } = require('node:test');\nexports.itIf = (c) => (c ? it : it.skip);\nexports.later = it.skip;\n",
 );
 /// The same of a test that is no mapped test: it is not written yet, or the
 /// file declares it in a way of its own.
@@ -616,7 +616,7 @@ const NOT_SEEN: &[Project] = &[
 ];
 
 /// What a result shows, what is no test, and what a comment says of a file or
-/// a suite whose tests have the requirement.
+/// a suite whose tests have the requirement. A hook and a helper are told.
 const SEEN: &[Project] = &[
     Project {
         name: "a function of another file, and it ran",
@@ -660,7 +660,7 @@ const SEEN: &[Project] = &[
         ],
         output: REST_TAP,
         budget: 0,
-        skipped: "",
+        skipped: "bind to no test: pay.test.js:10.",
     },
     Project {
         name: "a stand-in and a hook",
@@ -675,7 +675,7 @@ const SEEN: &[Project] = &[
         ],
         output: REST_TAP,
         budget: 0,
-        skipped: "",
+        skipped: "bind to no test: pay.test.js:6, pay.test.js:8.",
     },
 ];
 
@@ -707,7 +707,13 @@ fn a_test_that_is_not_seen_is_not_made_up_for_by_another() {
             strict.reasons
         );
         assert_eq!(told.contains("`traced` at most"), left_out, "{told}");
-        assert!(!told.contains("bind to no test"), "{}: {told}", p.name);
+        let noted = p.skipped.starts_with("bind to no test");
+        assert_eq!(
+            told.contains("bind to no test"),
+            noted,
+            "{}: {told}",
+            p.name
+        );
     }
     // A result that says it was skipped is no pass of the requirement.
     let r = verify(
@@ -759,6 +765,244 @@ fn a_test_that_is_not_seen_is_not_made_up_for_by_another() {
     }
 }
 
+/// What `verify` says of R1 in a project of these files, and whether another
+/// test of it is made up for: a tag that is over a test nobody saw run
+/// (`Traced`), or that is only told, or that says nothing.
+fn told(files: &[(&str, &str)], output: &str) -> (EvidenceLevel, bool, String) {
+    let own = |s: &str| -> &'static str { String::leak(s.to_string()) };
+    let mut all = vec![PAY_JS, IT_IF];
+    all.extend(files.iter().map(|(path, text)| (own(path), own(text))));
+    let p = Project {
+        name: "told",
+        files: Vec::leak(all),
+        output: own(output),
+        budget: 0,
+        skipped: "",
+    };
+    let r = verify(&p, 0);
+    let of = &r.requirements[0];
+    let told = of.limitations.join("\n");
+    assert_eq!(of.status, EvidenceStatus::Verified, "{files:?}: {of:#?}");
+    let level = of.evidence_level;
+    assert_eq!(level == EvidenceLevel::Traced, told.contains("stand over"));
+    (level, told.contains("bind to no test"), told)
+}
+
+const WRAP: (&str, &str) = (
+    "wrap.js",
+    "const { it } = require('node:test');\nexports.itDb = (n, fn) => {\n  // codeproof:ignore[assertionless_test] the caller checks\n  it(n, fn);\n};\n",
+);
+
+// A wrapper that ran and passed was refused where the result names the suite
+// too, and where the wrapper calls `it(name, fn)`: that call, whose title can
+// be any, was given the result.
+// @req(CP-79)
+#[test]
+fn a_wrapper_that_ran_and_passed_counts() {
+    let suite = js!(
+        "const { itDb } = require('./wrap');\ndescribe('refund', () => {\n  // @req(R1)\n  itDb('two', () => { assert.equal(refund(3, 1), 2); });\n});\n"
+    );
+    let xml = |class: &str, name: &str, more: &str| {
+        format!(
+            "<testsuites><testsuite name=\"s\" tests=\"2\" failures=\"0\" errors=\"0\"><testcase classname=\"gives the rest\" name=\"gives the rest\"/><testcase classname=\"{class}\" name=\"{name}\">{more}</testcase></testsuite></testsuites>"
+        )
+    };
+    let nested = |more: &str| {
+        format!(
+            "TAP version 13\n# Subtest: gives the rest\nok 1 - gives the rest\n# Subtest: refund\n    # Subtest: two\n    ok 1 - two{more}\n      ---\n      location: '/w/wrap.js:4:3'\n      ...\n    1..1\nok 2 - refund\n1..2\n"
+        )
+    };
+    // Vitest, jest-junit, jest-junit with `{title}`, mocha-junit.
+    let of = [
+        ("pay.test.js", "refund &gt; two"),
+        ("refund two", "refund two"),
+        ("refund", "two"),
+        ("two", "refund two"),
+    ];
+    for (skip, tap, level) in [
+        ("", "", EvidenceLevel::Tested),
+        ("<skipped/>", " # SKIP", EvidenceLevel::Traced),
+    ] {
+        let mut outputs: Vec<String> = of.iter().map(|(c, n)| xml(c, n, skip)).collect();
+        outputs.push(nested(tap));
+        for output in outputs {
+            // Its source is there, or it is a package.
+            for wrap in [WRAP, ("other.js", "")] {
+                let (is, _, why) = told(&[wrap, ("pay.test.js", suite)], &output);
+                assert_eq!(is, level, "{}: {output}\n{why}", wrap.0);
+            }
+        }
+    }
+    // The result of a test in another suite is not that of this one.
+    for (class, name) in [("other", "two"), ("other two", "other two")] {
+        let (is, _, why) = told(&[WRAP, ("pay.test.js", suite)], &xml(class, name, ""));
+        assert_eq!(is, EvidenceLevel::Traced, "{name}: {why}");
+    }
+    // In no suite, and in the file of the wrapper.
+    let own = js!(
+        "const itDb = (n, fn) => {\n  // codeproof:ignore[assertionless_test] the caller checks\n  it(n, fn);\n};\n// @req(R1)\nitDb('limits', () => { assert.equal(refund(3, 1), 2); });\n"
+    );
+    let files = [("pay.test.js", own)];
+    assert_eq!(told(&files, LIMITS_OK).0, EvidenceLevel::Tested);
+    assert_eq!(told(&files, LIMITS_SKIP).0, EvidenceLevel::Traced);
+}
+
+// The pass of a second call with the same title was taken for that of the
+// first, which was skipped or did nothing.
+// @req(CP-79)
+#[test]
+fn a_pass_counts_for_no_other_call_of_its_title() {
+    let first = js!(
+        "const { itIf, later } = require('./it-if');\n// @req(R1)\nlater('limits', () => { assert.throws(() => refund(10, 11)); });\n"
+    );
+    let second = "itIf(true)('limits', () => { assert.equal(refund(3, 1), 2); });\n";
+    let both = format!("{first}{second}");
+    let alone = format!(
+        "const {{ itIf }} = require('./it-if');\nconst assert = require('node:assert');\nconst {{ refund }} = require('./pay');\n{second}"
+    );
+    let skip_too = LIMITS_OK.replace("1..2", "ok 3 - limits # SKIP\n1..3");
+    for (files, output, level) in [
+        (
+            vec![("pay.test.js", first)],
+            LIMITS_OK,
+            EvidenceLevel::Tested,
+        ),
+        (
+            vec![("pay.test.js", first)],
+            &*skip_too,
+            EvidenceLevel::Traced,
+        ),
+        (
+            vec![("pay.test.js", &*both)],
+            LIMITS_OK,
+            EvidenceLevel::Traced,
+        ),
+        (
+            vec![("pay.test.js", &*both)],
+            &*skip_too,
+            EvidenceLevel::Traced,
+        ),
+        (
+            vec![("pay.test.js", first), ("b.test.js", &*alone)],
+            LIMITS_OK,
+            EvidenceLevel::Traced,
+        ),
+    ] {
+        let (is, _, why) = told(&files, output);
+        assert_eq!(is, level, "{files:?}\n{output}\n{why}");
+    }
+}
+
+// A member call, a function given by its name and a call behind `void` were
+// silent, and so was all else that no test could be told from.
+// @req(CP-79)
+#[test]
+fn a_tag_over_no_test_is_told() {
+    const FN: &str = "() => { assert.throws(() => refund(10, 11)); }";
+    let (traced, tested) = (EvidenceLevel::Traced, EvidenceLevel::Tested);
+    // `$` is where the function stands. What it does to the level, and
+    // whether it is told that the tag binds to no test.
+    for (code, level, noted) in [
+        ("// @req(R1)\nu.itIf(false)('nev', $);\n", traced, false),
+        ("// @req(R1)\nh.later('nev', $);\n", traced, false),
+        (
+            "function chk() {}\n// @req(R1)\nlater('nev', chk);\n",
+            traced,
+            false,
+        ),
+        ("// @req(R1)\nvoid later('nev', $);\n", traced, false),
+        ("// @req(R1)\nconst p = later('nev', $);\n", traced, false),
+        (
+            "// @req(R1)\nprocess.env.CI && later('nev', $);\n",
+            traced,
+            false,
+        ),
+        ("// @req(R1)\nsetupTest('nev', $);\n", traced, false),
+        ("// @req(R1)\nbeforeRefund('nev', $);\n", traced, false),
+        // A hook, and what only looks like a test.
+        ("// @req(R1)\nbeforeEach('fills', $);\n", tested, true),
+        ("// @req(R1)\nvi.mock('./db', $);\n", tested, true),
+        ("// @req(R1)\nconst p = path.join('a', b);\n", tested, true),
+        (
+            "const T = 'nev';\n// @req(R1)\nlater(T, $);\n",
+            tested,
+            true,
+        ),
+        (
+            "// @req(R1)\ntestCase({ name: 'nev', fn: $ });\n",
+            tested,
+            true,
+        ),
+        ("// @req(R1)\n\n// it('nev', $);\n", tested, true),
+        // An old copy of the test, and another test that is commented out.
+        (
+            "// @req(R1)\n// it('limits', $);\n// @req(R1)\nit('limits', () => { assert.equal(refund(1, 1), 0); });\n",
+            tested,
+            false,
+        ),
+        (
+            "// @req(R1)\n// it('limits of it', $);\n// @req(R1)\nit('limits', () => { assert.equal(refund(1, 1), 0); });\n",
+            traced,
+            false,
+        ),
+        // The copy is of a test of something else.
+        (
+            "// @req(R1)\n// it('limits', $);\n\nit('limits', () => { assert.equal(refund(1, 1), 0); });\n",
+            traced,
+            false,
+        ),
+        // An example, and the same in a comment that documents nothing.
+        (
+            "/**\n * @example\n * // @req(R1)\n * it('nev', $);\n */\nconst own = (n) => n;\n",
+            tested,
+            true,
+        ),
+        ("/*\n// @req(R1)\nit('nev', $);\n*/\n", traced, false),
+        ("/*****\n// @req(R1)\nit('nev', $);\n*/\n", traced, false),
+        // A suite, whatever it is called.
+        (
+            "// @req(R1)\ndescribeIf(true)('refund', () => {\n  it('limits', () => { assert.equal(refund(1, 1), 0); });\n});\n",
+            tested,
+            true,
+        ),
+        (
+            "// @req(R1)\ndescribeIf(true)('refund', () => {\n  itIf(true)('nev', $);\n});\n",
+            traced,
+            false,
+        ),
+    ] {
+        let text = format!("{}{}", js!(""), code.replace('$', FN));
+        let (is, note, why) = told(&[("pay.test.js", &text)], LIMITS_OK);
+        assert_eq!((is, note), (level, noted), "{code}\n{why}");
+    }
+    // What the examples of RSpec share is no test, and another word is one.
+    for (code, level) in [
+        (
+            "shared_context 'with money' do\n  let(:a) { 1 }\nend\n",
+            tested,
+        ),
+        ("subject('rest') { refund(10, 4) }\n", tested),
+        (
+            "it_slow 'nev' do\n  expect(refund(3, 1)).to eq 2\nend\n",
+            traced,
+        ),
+    ] {
+        let spec = format!(
+            "require_relative '../pay'\nRSpec.describe 'refund' do\n  # @req(R1)\n  it 'gives the rest' do\n    expect(refund(10, 4)).to eq 6\n  end\n  # @req(R1)\n  {}end\n",
+            code.replace('\n', "\n  ")
+        );
+        let xml = "<testsuite name=\"rspec\" tests=\"1\"><testcase classname=\"spec.pay_spec\" name=\"refund gives the rest\" file=\"./spec/pay_spec.rb\"/></testsuite>";
+        let pay = ("pay.rb", "def refund(p, a) = p - a\n");
+        let files = [pay, ("spec/pay_spec.rb", &*spec)];
+        let (is, note, why) = told(&files, xml);
+        assert_eq!((is, note), (level, level == tested), "{code}\n{why}");
+        // RSpec puts the group before the title.
+        let ran = "name=\"refund nev\"/><testcase name=\"refund gives the rest\"";
+        let ran = xml.replace("name=\"refund gives the rest\"", ran);
+        assert_eq!(told(&files, &ran).0, tested, "{code}");
+    }
+}
+
 // The way out that the gate and `verify` gave was a reporter that names each
 // test, also when the results named them all and one was skipped.
 // @req(CP-79)
@@ -777,6 +1021,8 @@ fn the_way_out_fits_the_cause() {
     for (p, says, not) in [
         (&NOT_SEEN[0], let_run, reporter),
         (&NOT_SEEN[5], let_run, reporter),
+        // One that a wrapper of the project skipped is neither.
+        (&NOT_SEEN[3], let_run, reporter),
         (&nameless, reporter, let_run),
     ] {
         let r = verify(p, p.budget);
@@ -788,6 +1034,8 @@ fn the_way_out_fits_the_cause() {
             "{}: {why}",
             p.name
         );
+        let third = |why: &str| why.contains("declared in a way CodeProof does not read");
+        assert!(third(&d.reasons.join("\n")) || says == reporter, "{why}");
         // The same of `min_level` in the configuration.
         let asked = Project {
             name: p.name,
@@ -805,6 +1053,7 @@ fn the_way_out_fits_the_cause() {
         assert_eq!(of.status, EvidenceStatus::Inconclusive, "{of:#?}");
         let why = of.reasons.join("\n");
         assert_eq!(why.contains("let it run"), says == let_run, "{why}");
+        assert_eq!(third(&why), says == let_run, "{why}");
         assert_eq!(why.contains("a runner output"), says == reporter, "{why}");
     }
 }
@@ -1704,6 +1953,14 @@ fn an_approval_names_somebody() {
         "\u{645}\u{200c}",
         "\u{200d}\u{645}",
         "bo\u{fe0f}ss",
+        // A script that has no such forms, and a selector of another kind.
+        "Боб\u{fe0f}",
+        "Боб\u{fe00}",
+        "Zoë\u{e0100}",
+        "神\u{fe0f}",
+        "Bo ❤\u{fe00}",
+        "Bo 1\u{e0100}",
+        "Bo.\u{fe0f}",
         "bo \u{fe0f}",
         "神\u{fe00}\u{fe00}",
         "bo 🚀\u{200d}",
@@ -1738,6 +1995,8 @@ fn an_approval_names_somebody() {
         "ᠰᠠᠷᠠ\u{180e}ᠠ",
         "葛\u{e0100}城",
         "神\u{fe00}",
+        "\u{1000}\u{fe00}\u{102f}",
+        "\u{a840}\u{fe00}",
         "Bo ❤\u{fe0f}",
         "Bo 1\u{fe0f}\u{20e3}",
         "Bo 👩\u{200d}💻",

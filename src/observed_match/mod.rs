@@ -436,6 +436,63 @@ fn computed_like(test: &TestCase, other: &TestCase, itself: bool) -> String {
     )
 }
 
+/// For each of these calls, whether it is a test whose result shows that it
+/// passed: `passes` are what [`match_results_about`] found so. A result that
+/// is called like the call is of it whatever else can have such a title, as
+/// long as no other of the calls of the project, `all`, has it too, and no
+/// result of that name is a skip or a failure. `files` are those of the tests.
+pub(crate) fn calls_that_passed<'f>(
+    root: &Path,
+    command: Option<&str>,
+    obs: &ObservedTests,
+    calls: &[(&crate::analyzer::TitledCall, bool)],
+    all: &[crate::analyzer::TitledCall],
+    files: impl Iterator<Item = &'f str>,
+) -> Vec<bool> {
+    let outside = outside::Outside::new(Some(root), command, obs, files);
+    let plain = |s: &str| squeeze(s).replace(" > ", " ").replace(" \u{203a} ", " ");
+    let lengths = calls.iter().map(|(c, _)| plain(&c.title).len()).collect();
+    let mut against = HashSet::new();
+    // By their names, the suites that passes are in, if they are told.
+    let mut passed: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for r in &all_results(obs) {
+        let name = plain(r.name);
+        if r.outcome != Outcome::Passed || r.both {
+            let keys = keys(&name, &lengths);
+            against.extend(keys.iter().map(str::to_string));
+            continue;
+        }
+        let whose = outside.whose(r.file, (r.within, r.suites), false);
+        if !matches!(
+            whose,
+            Some(outside::Whose::Others | outside::Whose::Nameless)
+        ) {
+            let said = JsResult::new(r);
+            let of = match said.class.is_empty() {
+                true => said.said,
+                false => said.class,
+            };
+            let of = plain(&of.replace(BETWEEN, " "));
+            passed.entry(name).or_default().insert(of);
+        }
+    }
+    let mut same: HashMap<&str, Vec<&crate::analyzer::TitledCall>> = HashMap::new();
+    for c in all {
+        same.entry(&c.title).or_default().push(c);
+    }
+    let one = |(call, passes): &(&crate::analyzer::TitledCall, bool)| {
+        let (title, suites) = (plain(&call.title), plain(&call.suites.join(" ")));
+        let of = passed.get(&title);
+        let of = |suites: &str| of.is_some_and(|of| of.contains(suites));
+        let told = !suites.is_empty()
+            && (of(&suites) || passed.contains_key(&format!("{suites} {title}")));
+        let others = same.get(&*call.title).into_iter().flatten();
+        let others = others.filter(|c| !told || c.suites == call.suites).count();
+        !against.contains(&title) && others < 2 && (*passes || told || of(""))
+    };
+    calls.iter().map(one).collect()
+}
+
 /// What results are read for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadFor {

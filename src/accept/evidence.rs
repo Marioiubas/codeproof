@@ -545,8 +545,11 @@ static JOINING: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PICTURE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\p{Extended_Pictographic}$").expect("a valid pattern"));
-static MARK_OR_SPACE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\p{M}\p{Z}\p{C}]$").expect("a valid pattern"));
+/// Those that have forms which a selector tells apart: `葛城`.
+static WITH_FORMS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[[\p{L}\p{Nl}]&&[\p{Han}\p{Mongolian}\p{Myanmar}\p{Phags_Pa}\p{Manichaean}]]$")
+        .expect("a valid pattern")
+});
 
 /// Whether the character at `i`, which is not shown itself, belongs there: it
 /// is how the name is written, and changes how what is beside it looks.
@@ -564,10 +567,12 @@ fn belongs(name: &[char], i: usize) -> bool {
             is(&PICTURE, name[..i].iter().rev().take(3).find(colour)) && is(&PICTURE, after)
         }
         '\u{180B}'..='\u{180D}' | '\u{180F}' => is(&JOINING, before),
-        // No letter of ASCII has another form.
-        '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}' => before.is_some_and(|c| {
-            !c.is_ascii_alphabetic() && !is_invisible(*c) && !is(&MARK_OR_SPACE, before)
-        }),
+        '\u{FE00}'..='\u{FE0D}' | '\u{E0100}'..='\u{E01EF}' => is(&WITH_FORMS, before),
+        // As text or as a picture: `❤️`, `1️⃣`.
+        '\u{FE0E}' | '\u{FE0F}' => {
+            is(&PICTURE, before)
+                || before.is_some_and(|c| c.is_ascii_digit() || matches!(c, '#' | '*'))
+        }
         _ => false,
     }
 }
