@@ -765,6 +765,13 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
 }
 
 pub fn run_approve(mut a: ApproveArgs) -> Result<ExitCode> {
+    // Here only: an approval that was given goes on to count.
+    if let Some(why) = codeproof::accept::evidence::unreadable_name(&a.approved_by) {
+        anyhow::bail!(
+            "--approved-by {:?} {why}: name who approves the change",
+            a.approved_by
+        );
+    }
     let changed = changed_paths_since(&a.repo, &a.diff)?;
     let root = gate::repo_toplevel(&a.repo)?;
     let trust = TrustFiles::new(Some(&root), Some(&changed), Some(&a.diff))?;
@@ -1580,6 +1587,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
             a.scorer.check(&ds)?;
             let preds_out = || predictions_path(a.output.as_deref(), &a.id.model);
             let mut endpoint_run = None;
+            let by_runner = a.predictions.is_none() && a.runner.is_some();
             let (preds_path, runner_completed) = match (&a.predictions, &a.runner) {
                 (None, None) if a.endpoint.endpoint.is_some() => {
                     let e = &a.endpoint;
@@ -1657,6 +1665,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     &run,
                     a.endpoint.endpoint_model.as_deref().unwrap_or_default(),
                 ),
+                None if by_runner => serving::annotate_runner(report),
                 None => report,
             };
             finish(&report, a.output.as_deref())
@@ -2201,7 +2210,7 @@ pub fn run_monitor(a: MonitorArgs) -> Result<ExitCode> {
         );
     }
     for l in &out.report.limitations {
-        if l.starts_with("the baseline is about") {
+        if l.starts_with("the baseline ") {
             note!("warning: {l}");
         }
     }
@@ -2750,6 +2759,18 @@ pub fn run_pack(cmd: PackCommand) -> Result<ExitCode> {
                 i.dir.display(),
                 pack::LOCK_FILE
             );
+            // Who names a version means it.
+            if !spec.contains('@')
+                && let Some(newer) = pack::newer_installed(&root, &i.entry)?
+            {
+                note!(
+                    "warning: {} {newer} is installed already and is newer: the index lists nothing newer than {}, so it may be out of date or leave a release out. Both versions stay installed; to ask for the older one, name it: {}@{}",
+                    i.entry.name,
+                    i.entry.version,
+                    i.entry.name,
+                    i.entry.version
+                );
+            }
             Ok(ExitCode::SUCCESS)
         }
         PackCommand::Verify {
@@ -2807,7 +2828,8 @@ pub enum AuditCommand {
         /// signed by (or relying on) a revoked key fails
         #[arg(long)]
         revoked: Option<PathBuf>,
-        /// Public key of a trusted witness; repeatable
+        /// Public key of a trusted witness; repeatable. How many of them
+        /// signed is said; how many must is set with --witnesses
         #[arg(long = "witness-key", requires = "checkpoint")]
         witness_keys: Vec<PathBuf>,
         /// How many distinct trusted witnesses must have countersigned the
@@ -2980,15 +3002,28 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                 }
             }
             if v.valid {
-                say!(
-                    "VALID: {} entries{}",
-                    v.entries,
-                    v.checkpoint
-                        .map(|c| format!(", checkpoint {c} holds"))
-                        .unwrap_or_default()
-                );
-                // Of a release that logged what `append` refuses now.
                 let entries = translog::read(&log)?;
+                let mut held = v
+                    .checkpoint
+                    .map(|c| format!(", checkpoint {c} holds"))
+                    .unwrap_or_default();
+                if let Some(c) = cp.as_ref().filter(|_| !witness_keys.is_empty()) {
+                    let (signed, given) = translog::countersigned(&entries, c, &witness_keys)?;
+                    let required = match witnesses {
+                        0 => "none".to_string(),
+                        n => n.to_string(),
+                    };
+                    held.push_str(&format!(
+                        ", {signed} of {given} given witnesses signed; {required} required"
+                    ));
+                    if witnesses == 0 && signed < given {
+                        note!(
+                            "warning: a missing witness changes nothing here: give --witnesses N to require some"
+                        );
+                    }
+                }
+                say!("VALID: {} entries{held}", v.entries);
+                // Of a release that logged what `append` refuses now.
                 let revoked = translog::revocations(&entries).into_keys();
                 let revoked = revoked.filter(|id| keys::is_key_id(id)).collect();
                 for e in entries.iter().filter(|e| e.kind == "revocation") {

@@ -1191,10 +1191,68 @@ impl<'t, 's> Chains<'t, 's> {
         if matches!(call.name, "isDone" | "cancel") {
             return Err(Value::Dropped);
         }
+        if self.replaced(node, &call) {
+            return Err(Value::Dropped);
+        }
         if (!known && !ends) || (ends && self.hooked) || self.told(call.name, &call.args) {
             return Err(Value::Consumed);
         }
         if ends { Err(Value::Dropped) } else { Ok(node) }
+    }
+
+    /// Whether a future's `exceptionally(e -> null)` or `handle((v, e) ->
+    /// null)` puts a value in the place of the error, and nobody looks at the
+    /// value: `.join()` is a statement. A function that names the error, or
+    /// that throws or calls anything, may pass it on.
+    fn replaced(&self, node: Node<'t>, call: &Call<'t, 's>) -> bool {
+        let nth = match call.name {
+            "exceptionally" | "exceptionallyAsync" => 0,
+            "handle" | "handleAsync" => 1,
+            _ => return false,
+        };
+        let Some(f) = call.args.first().filter(|f| is_lambda(**f)) else {
+            return false;
+        };
+        let error = takes(*f, self.source).get(nth).copied();
+        // `it` is not written where it is declared.
+        let mut named_so = usize::from(error == Some("it"));
+        let mut silent = self.futures && error.is_some();
+        preorder(*f, |n, _| {
+            // Only prints it.
+            let prints = self.text(n).strip_suffix(".printStackTrace()");
+            if prints.is_some() && prints == error {
+                return Visit::Skip;
+            }
+            named_so += usize::from(n.child_count() == 0 && Some(self.text(n)) == error);
+            silent &= named_so < 2
+                && !matches!(
+                    n.kind(),
+                    "method_invocation"
+                        | "call_expression"
+                        | "throw_statement"
+                        | "throw_expression"
+                );
+            if silent { Visit::Descend } else { Visit::Stop }
+        });
+        let around = |n: Node<'t>| {
+            let p = self.links.parent(n)?;
+            match p.kind() {
+                "navigation_expression" => self.links.parent(p),
+                _ => Some(p),
+            }
+        };
+        let ends = |n: Node<'t>| {
+            around(n).filter(|p| {
+                self.call(*p)
+                    .is_some_and(|c| c.object == Some(n) && matches!(c.name, "join" | "get"))
+            })
+        };
+        silent
+            && ends(node)
+                .and_then(|j| self.links.parent(j))
+                .is_some_and(|p| {
+                    matches!(p.kind(), "expression_statement" | "block" | "statements")
+                })
     }
 
     /// Whether one of the functions given to an operator tells the test

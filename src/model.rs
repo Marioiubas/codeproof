@@ -228,10 +228,21 @@ pub struct FileAnalysis {
     /// nothing in them visibly waits for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unwaited: Vec<usize>,
+    /// The lines of the tests whose every assertion is in a promise that hands
+    /// a failure to a function that was not read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread_handlers: Vec<usize>,
+    /// The lines of Java's tests whose every assertion is the keyword
+    /// `assert`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_keyword: Vec<usize>,
     /// The lines of Go's examples that print something of which it is not
     /// certain that the code gave it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsure_output: Vec<usize>,
+    /// The requirement tags that bind to no test of the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loose_tags: Vec<crate::analyzer::LooseTag>,
     /// Why the file could not be analysed (e.g. too deeply nested), if so.
     /// An unanalysed file is never silently treated as clean.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -794,6 +805,12 @@ pub struct ResultHints {
     /// Some of them are of a `rootdir` that is above the project, not there or
     /// not said: from where they start is not known.
     pub unplaced_ids: bool,
+    /// The `rootdir` of each run of pytest that says so and is there.
+    pub rootdirs: std::collections::BTreeSet<std::path::PathBuf>,
+    /// How many tests passed under one name in one run, where these are
+    /// several: the most of all runs. pytest writes those of two directories
+    /// as if they were in one.
+    pub passes: std::collections::BTreeMap<String, u32>,
     /// The paths that one run of a runner reports, for each output that is
     /// certain to be of one run: it takes all of them from one directory.
     pub sessions: Vec<std::collections::BTreeSet<String>>,

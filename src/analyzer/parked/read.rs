@@ -3233,7 +3233,7 @@ impl Reader<'_> {
                         .child_by_field_name("receiver")
                         .and_then(|r| r.named_child(0));
                     let Some(receiver) = receiver else {
-                        if !handles.is_empty() && !name.starts_with("Test") {
+                        if !handles.is_empty() {
                             let way = self.way(body, &handles, &name);
                             let key = format!(":{name}");
                             match sure {

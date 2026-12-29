@@ -8,14 +8,22 @@
 //! - Any program can print `✓ done`. So a line counts only if the command
 //!   starts that runner, by its name, or if no other program writes it so
 //!   (`test_a (test_app.TestA.test_a) ... ok`).
-//! - A runner that is told to be quiet (`mvn -q`) or to report in a form that
-//!   has no sum (`mocha -R xunit`) says nothing by leaving it out.
-//! - pytest, Cargo and Playwright say how many tests they have when they
-//!   begin, and are read by that: see `run_outcome`.
+//! - A runner that is told to be quiet (`mvn -q`, `pytest -qq`) or to report in
+//!   a form that has no sum (`mocha -R xunit`) says nothing by leaving it out.
+//!   But of pytest an `F` among the points is a failure, and points that stop
+//!   at `[ 57%]` are of a run that did not end.
+//! - Where it is certain that a run had to print a sum (pytest, whose
+//!   configuration is read for that, and `python -m unittest`), it did not end
+//!   if there is none, also if it printed nothing at all. That holds as long as
+//!   the stream it prints the sum to is on the console, and where it cannot be
+//!   told how much it prints, it is read as one that prints none.
+//! - Cargo and Playwright, and pytest without `-q`, say how many tests they
+//!   have when they begin, and are read by that: see `run_outcome`.
 
 use crate::exit_path::{Fate, Run};
 use crate::listing::{name_of, unwrapped};
-use crate::run_outcome::{By, taken};
+use crate::run_outcome::{By, runner_of, taken};
+use crate::zero_tests::PYTEST;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -32,6 +40,11 @@ pub(crate) enum How {
     Indented,
     /// `..F`, which is little to tell a runner by.
     Points,
+    /// Points up to `[100%]`: all that a run prints that is to print no sum.
+    Full,
+    /// That a run began, by a line whose place in the output is not certain.
+    /// It counts only where fewer sums are there than runs.
+    Start,
 }
 
 /// Every such line. It names a failure if `red` is there.
@@ -42,12 +55,15 @@ pub(crate) static ROWS: LazyLock<Vec<(By, How, Regex)>> = LazyLock::new(|| {
         (Unittest, Sure, r"^(?:test|setUp|tearDown)\w* \(\w+(?:\.\w+)+\)(?: \[.*\]| \(.*\))* \.\.\.(?: (?P<red>FAIL|ERROR|unexpected success)$| |$)"),
         // Its docstring and the result are in the next line.
         (Unittest, Own, r"^test\w* \(\w+(?:\.\w+)+\)$"),
-        (Unittest, Points, r"^[.sxuFE]+$"),
+        (Unittest, Points, r"^[.sx]*(?P<red>[uFE])?[.sxuFE]*$"),
+        // At the end of a line, how much of the run is done.
+        (Pytest, Sure, r"^[.sxXR,-]*(?P<red>[FEu])?[.sxXFERu,-]* +\[(?P<at> *\d+)(?:%|/(?P<of>\d+))\]$"),
+        (Pytest, Points, r"^[.sxXR,-]*(?P<red>[FEu])?[.sxXFERu,-]*(?: {2,}\d[\d.]*[a-z]+)?$"),
         (Ruby, Sure, r"^\S.*#test_\S.* = \d+\.\d+ s = (?:[.S]|(?P<red>[FE]))$"),
         (Ruby, Sure, r"^Run options: (?:.* )?--seed \d+$"),
-        (Ruby, Points, r"^[.SFE]+$"),
+        (Ruby, Points, r"^[.S]*(?P<red>[FE])?[.SFE]*$"),
         (Rspec, Own, r"\((?P<red>FAILED) - \d+\)$"),
-        (Rspec, Points, r"^[.*F]+$"),
+        (Rspec, Points, r"^[.*]*(?P<red>F)?[.*F]*$"),
         (Phpunit, Own, r"^PHPUnit \d+\.\d+.* by Sebastian Bergmann"),
         (Jest, Own, r"^(?:PASS|(?P<red>FAIL)) +(?:\S+ +)?\S+\.[cm]?[jt]sx?(?: \(.*\))?$"),
         (Vitest, Own, r"^(?:RUN|DEV) +v\d+\.\d+"),
@@ -56,10 +72,13 @@ pub(crate) static ROWS: LazyLock<Vec<(By, How, Regex)>> = LazyLock::new(|| {
         (Vitest, Own, r"^❯ +(?:\|.*\| +)?\S+\.[cm]?[jt]sx? +\(.*(?P<red>\d+ failed)"),
         (Mocha, Indented, r"^[✓✔√] \S"),
         (Mocha, Indented, r"^(?P<red>\d+\)) \S"),
+        (Mocha, Points, r"^[․,]*(?P<red>!)?[․,!]*$"),
         (Tap, Own, r"^[✓✔√] .+ \(\d+(?:\.\d+)?ms\)$"),
         (Tap, Own, r"^TAP version \d+$"),
-        // Not its first line: that goes to the other stream, and can come late.
         (Bun, Own, r"^\((?:pass|(?P<red>fail))\) \S"),
+        // It goes to the other stream, and can come late.
+        (Bun, Start, r"^bun test v\d"),
+        (Deno, Points, r"^[.,]*(?P<red>!)?[.,!]*$"),
         (Deno, Own, r"^running \d+ tests? from \S"),
         (Nextest, Own, r"^(?:PASS|(?P<red>FAIL|SIG[A-Z]+)) \[ *\d+\.\d+s\]"),
         (Go, Own, r"^=== RUN +\S"),
@@ -76,11 +95,55 @@ pub(crate) static NO_TEST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:No test files found|No tests executed!|No tests found)").expect("a pattern")
 });
 
+/// The end of a run of pytest in other words than its sum has: that there was
+/// no test, a count of some that did not run, or one with words of a plugin,
+/// which stand behind its `own`; and `Results (0.05s):` of pytest-sugar and
+/// pytest-pretty. If it does not begin so, it can be of any program: `3 files
+/// checked, 2 warnings in 0.12s`.
+static PYTEST_ENDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?P<own>Results \(\d+(?:\.\d+)?m?s\):)$|^(?:=+ )?(?:(?P<words>no tests ran|[1-9]\d* (?:passed|deselected|skipped|xfailed|xpassed|warnings?|rerun|subtests \w+)\b.*)|\d+ \S.*)",
+        r" in \d+\.\d+(?:s| seconds)\b.*$",
+    ))
+    .expect("a pattern")
+});
+
+/// Whether a line is a command that starts pytest, as it is shown before it
+/// runs: by `make`, `sh -x`, npm, tox and nox.
+fn starts_pytest(line: &str) -> bool {
+    static MARK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:[+]+ |[>$] |\S+: commands\[\d+\]> |nox > )").expect("a pattern")
+    });
+    let line = &line[MARK.find(line).map_or(0, |m| m.end())..];
+    line.split(['|', '&', ';']).any(|command| {
+        let words = command
+            .split_whitespace()
+            .map(|w| w.trim_matches(['(', ')']));
+        let words: Vec<&str> = words.filter(|w| !matches!(*w, "" | "do")).collect();
+        runner_of(&words) == Some(By::Pytest)
+    })
+}
+
 /// A line, and whether it names a failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Line {
     pub text: String,
     pub is_red: bool,
+    /// There is no line: the text is the command that had to print one.
+    pub is_missing: bool,
+}
+
+impl Line {
+    /// Of several runs it is not known which one printed none.
+    fn none_of(runs: &[&Run]) -> Self {
+        let mut texts: Vec<&str> = runs.iter().map(|r| r.text.as_str()).collect();
+        texts.dedup();
+        Self {
+            text: texts.join("` or `"),
+            is_red: false,
+            is_missing: true,
+        }
+    }
 }
 
 type Open = BTreeMap<(By, How), Line>;
@@ -107,6 +170,22 @@ pub(crate) struct Lines {
     first: Option<String>,
     /// How many runs said that they had no test.
     empty: usize,
+    /// How many runs of pytest ended with other words than those of its sum.
+    pub ends: usize,
+    /// How many times its points went up to 100 % without a failure.
+    full: usize,
+    /// Whether it shows a command that starts pytest.
+    starts_pytest: bool,
+    /// Whether that starts it many times, in a loop: no sum is the last then.
+    repeats: bool,
+    /// Whether it shows the header of one that did not end.
+    has_header: bool,
+    /// Whether the last that is known of pytest is a sum, and not a start:
+    /// here, and before the part that was left out.
+    is_over: Option<bool>,
+    was_over: Option<bool>,
+    /// The last line is `OK`.
+    is_ok: bool,
     /// Not all of the output was read: sums can be in the rest.
     is_part: bool,
 }
@@ -122,16 +201,36 @@ impl Lines {
             return;
         };
         let is_red = c.name("red").is_some();
+        let count = |name: &str| c.name(name).map(|n| n.as_str());
+        let mut how = *how;
+        let all = count("of").unwrap_or("100");
+        // It has the same width in each line. So `[30%]` is of another program.
+        if count("at").is_some_and(|at| at.len() != all.len()) {
+            return;
+        }
+        if count("at") == Some(all) {
+            how = How::Full;
+            self.full += usize::from(!is_red);
+            self.open.remove(&(*by, How::Sure));
+            self.open
+                .retain(|(b, h), l| (*b, *h) != (*by, How::Points) || l.is_red);
+        }
         let new = || Line {
             text: line.chars().take(200).collect(),
             is_red,
+            is_missing: false,
         };
-        for lines in [&mut self.open, &mut self.seen] {
-            let known = lines.entry((*by, *how)).or_insert_with(new);
+        let open = (how != How::Start).then_some(&mut self.open);
+        for lines in open.into_iter().chain([&mut self.seen]) {
+            let known = lines.entry((*by, how)).or_insert_with(new);
             if is_red && !known.is_red {
                 *known = new();
             }
         }
+    }
+
+    pub(crate) fn names_a_failure(&self) -> bool {
+        self.seen.values().any(|line| line.is_red)
     }
 
     /// What is told of every line that is not empty.
@@ -144,15 +243,48 @@ impl Lines {
             self.end(By::Vitest);
             self.end(By::Phpunit);
         }
+        self.is_ok = line == "OK";
+        let starts = line.contains("pytest") && line.len() < 2000 && starts_pytest(line);
+        self.starts_pytest |= starts;
+        self.repeats |= starts && line.split([' ', ';']).any(|w| matches!(w, "for" | "while"));
+        // pytest-sugar has no frame around it.
+        self.has_header |= line.contains("est session starts");
+        if starts || self.has_header && self.is_over == Some(true) {
+            if self.is_over == Some(true) {
+                self.open.retain(|(by, _), _| *by != By::Pytest);
+            }
+            self.is_over = Some(false);
+        }
+        let may_end = line.starts_with(|c: char| c.is_ascii_digit() || "=nR".contains(c));
+        if may_end
+            && let Some(c) = PYTEST_ENDS.captures(line)
+            && !PYTEST.is_match(line)
+            && (c.name("own").or(c.name("words")).is_some() || self.has_all_points())
+            && !line.contains(" failed")
+        {
+            self.ends += 1;
+            self.end(By::Pytest);
+        }
+    }
+
+    /// Whether a run of pytest had points up to 100 %, and no sum yet.
+    fn has_all_points(&self) -> bool {
+        let full = self.open.get(&(By::Pytest, How::Full));
+        full.is_some_and(|line| !line.is_red)
     }
 
     /// A run of this runner ended with its sum.
     pub(crate) fn end(&mut self, by: By) {
+        if by == By::Pytest {
+            self.is_over = Some(!self.repeats);
+            self.has_header = false;
+        }
         self.open.retain(|(b, _), _| !ends(by, *b));
         self.before_cut.retain(|(b, _), _| !ends(by, *b));
     }
 
     pub(crate) fn cut_here(&mut self) {
+        self.was_over = self.is_over.take();
         self.before_cut.append(&mut self.open);
     }
 
@@ -166,15 +298,22 @@ impl Lines {
         ended: impl Iterator<Item = By>,
         is_after: impl Fn(By) -> bool,
     ) {
+        let is_over = self.is_over.or(part.is_over).or(self.was_over);
         self.empty += part.empty;
+        self.ends += part.ends;
+        self.full += part.full;
+        self.starts_pytest |= part.starts_pytest;
+        self.repeats |= part.repeats;
         self.is_part |= !all_read;
         if !all_read {
             self.before_cut.clear();
+            self.is_over = is_over;
             return;
         }
         let mut open = std::mem::take(&mut self.open);
         let empty = [By::Vitest, By::Phpunit].into_iter();
-        for by in ended.chain(empty.filter(|_| part.empty > 0)) {
+        let pytest = (part.ends > 0).then_some(By::Pytest);
+        for by in ended.chain(empty.filter(|_| part.empty > 0)).chain(pytest) {
             self.end(by);
         }
         let part_open = part.open.iter().filter(|((by, _), _)| !is_after(*by));
@@ -187,6 +326,7 @@ impl Lines {
             }
         }
         self.open = open;
+        self.is_over = is_over;
     }
 }
 
@@ -254,7 +394,10 @@ fn has_sum(run: &Run) -> bool {
     };
     // A file of tests may use any runner, or none.
     let is_runner = match run.by {
-        By::Unittest => matches!(name_of(name), "unittest" | "nose2" | "nosetests" | "trial"),
+        By::Unittest => matches!(
+            name_of(name),
+            "unittest" | "nose2" | "nosetests" | "trial" | "manage.py"
+        ),
         By::Ruby => matches!(name_of(name), "rails"),
         By::Tap => given.contains(&"--test"),
         _ => true,
@@ -266,6 +409,18 @@ fn has_sum(run: &Run) -> bool {
 fn is_told_none(run: &Run) -> bool {
     let words: Vec<&str> = run.text.split_whitespace().collect();
     let given = unwrapped(&words).get(1..).unwrap_or_default();
+    if run.by == By::Pytest {
+        // `--tap` and `--tap-stream` are of pytest-tap, whose sum is the plan.
+        const NONE: &[&str] = &[
+            "-V",
+            "--fixtures",
+            "--markers",
+            "--cache-show",
+            "--tap",
+            "--tap-stream",
+        ];
+        return run.is_mute || runs_no_test(run) || given.iter().any(|w| NONE.contains(w));
+    }
     let is_quiet =
         run.by.ignores_failures() && given.iter().any(|w| matches!(*w, "-q" | "--quiet"));
     const OTHER: &[&str] = &[
@@ -304,6 +459,7 @@ fn reporters(by: By, given: &[&str]) -> Option<bool> {
         "progress",
         "p",
         "dot",
+        "dots",
         "min",
         "nyan",
         "landing",
@@ -345,9 +501,11 @@ fn reporters(by: By, given: &[&str]) -> Option<bool> {
 ///
 /// Once there are as many as the command starts runs of it, each run ended, and
 /// what comes behind them is of another program (`rspec && rubocop`), of a test
-/// whose output comes late, or it is shown again (`grep PASS log`).
+/// whose output comes late, or it is shown again (`grep PASS log`). But if
+/// there `is_only` pytest, points behind its last sum are of a run in a loop.
 pub(crate) fn without_sum(
     runs: &[Run],
+    is_only: bool,
     streams: [&Lines; 2],
     ended: impl Fn(usize, By) -> usize,
 ) -> Option<(By, Line)> {
@@ -355,21 +513,25 @@ pub(crate) fn without_sum(
     let empty: usize = streams.iter().map(|s| s.empty).sum();
     let empty = |by: By| match by {
         By::Vitest | By::Phpunit | By::Jest => empty,
+        By::Pytest => streams.iter().map(|s| s.ends).sum(),
         _ => 0,
     };
     let sums = |by: By| ended(0, by) + ended(1, by) + empty(by);
     let is_done = |by: By| {
         let of = || runs.iter().filter(|r| r.by == by);
-        let started = taken(of().filter(|r| !r.again && !is_told_none(r)));
+        let started = taken(of().filter(|r| !r.again && !r.is_gone() && !is_told_none(r)));
         // Of each module Maven has one, and one of the build.
         let end = if by.ignores_failures() { By::Build } else { by };
         started > 0 && !of().any(Run::is_several) && sums(end) >= started
     };
     let of = |hows: &[How], by: By| -> Vec<(By, Line)> {
         let mut found = Vec::new();
-        if is_done(by) {
+        let is_done = is_done(by);
+        if is_done && !(is_only && by == By::Pytest) {
             return found;
         }
+        // `pytest && echo ...`: where each run is seen, dots are none of it.
+        let may_be_more = !is_done || runs.iter().any(|r| matches!(r.fate, Fate::Unread(_)));
         for (s, lines) in streams.iter().enumerate() {
             // The sum can be in the other stream. Nextest lists some once more
             // behind it.
@@ -377,7 +539,10 @@ pub(crate) fn without_sum(
                 continue;
             }
             let all = lines.open.iter().chain(&lines.before_cut);
-            let of = all.filter(|((b, how), _)| *b == by && hows.contains(how));
+            let of = all.filter(|((b, how), line)| {
+                let counts = may_be_more || *how != How::Points || line.is_red;
+                *b == by && hows.contains(how) && counts
+            });
             found.extend(of.map(|(_, line)| (by, line.clone())));
         }
         found
@@ -385,23 +550,58 @@ pub(crate) fn without_sum(
     let mut found = Vec::new();
     // Else it may be what a test of another runner started.
     let may_be_any = |r: &Run| matches!(r.by, By::Unittest | By::Ruby | By::Tap | By::Named);
-    for by in [By::Unittest, By::Ruby] {
-        let is_its = |r: &Run| r.by == by || r.by == By::Named;
+    // What looks like points of pytest is none if all the runners that the
+    // command names have ended, or pytest has, and no other run of it is seen.
+    let shows_start = streams.iter().any(|s| s.starts_pytest);
+    let has_ended = |r: &Run| match r.by {
+        By::Named => !r.is_several() && ended(0, By::Other) + ended(1, By::Other) > 0,
+        by => is_done(by),
+    };
+    let is_over = !runs.is_empty() && runs.iter().all(has_ended) && !shows_start
+        || streams.iter().any(|s| s.is_over == Some(true));
+    for by in [By::Unittest, By::Ruby, By::Pytest] {
+        if by == By::Pytest && is_over {
+            continue;
+        }
+        // A file of tests may start pytest: `pytest.main()`.
+        let is_its = |r: &Run| r.by == by || r.by == By::Named || by == By::Pytest;
         if runs.iter().all(may_be_any) && (runs.is_empty() || runs.iter().any(is_its)) {
             found.extend(of(&[How::Sure], by));
+            // The points are of pytest, if the output says that it was started.
+            if by == By::Pytest && shows_start {
+                let points = of(&[How::Points], by).into_iter();
+                found.extend(points.filter(|(_, l)| l.is_red));
+            }
         }
     }
     let mut counted = BTreeSet::new();
-    let named = |r: &&Run| !r.is_several() && !r.gone && has_sum(r);
-    for run in runs.iter().filter(named) {
+    for run in runs.iter().filter(|r| !r.is_several() && !r.is_gone()) {
         let by = run.by;
+        // Of `pytest $t` in a loop it is seen that it prints one.
+        let prints = is_only && runs.len() == 1 && sums(by) > 0;
+        if !has_sum(run) && !prints {
+            // It has none to print. The points of pytest tell all the same; of
+            // others, a test may have printed the line, and also of pytest if
+            // the points of each run went up to 100 %.
+            let full: usize = streams.iter().map(|s| s.full).sum();
+            if by == By::Pytest && full < taken(runs.iter().filter(|r| r.by == by)) {
+                let points = of(&[How::Points], by).into_iter();
+                found.extend(points.filter(|(_, l)| l.is_red));
+                found.extend(of(&[How::Sure], by));
+            }
+            continue;
+        }
         found.extend(of(&[How::Sure, How::Own, How::Indented], by));
-        if !run.away {
+        // A filter may leave out the sum, but it adds no points.
+        if run.is_shown() || by == By::Pytest {
             found.extend(of(&[How::Points], by));
+        }
+        if run.is_shown() {
+            found.extend(of(&[How::Full], by));
         }
         // Its titles are any text. That it was asked for them says enough.
         let words: Vec<&str> = run.text.split_whitespace().collect();
-        let tells = by == By::Rspec && !run.away && reporters(by, &words) == Some(true);
+        let tells = by == By::Rspec && !run.is_away() && reporters(by, &words) == Some(true);
         let first = streams.iter().find_map(|s| s.first.clone());
         if let Some(text) = first.filter(|_| tells && sums(by) == 0) {
             found.push((
@@ -409,31 +609,35 @@ pub(crate) fn without_sum(
                 Line {
                     text,
                     is_red: false,
+                    is_missing: false,
                 },
             ));
         }
         // Each that surely ran has a sum.
         let is_due = |r: &Run| {
-            r.fate == Fate::Own && r.asked.is_none() && r.way.is_none() && !r.again && !r.away
+            let is_sure = r.fate == Fate::Own && r.asked.is_none() && r.way.is_none();
+            is_sure && !r.again && r.is_shown()
         };
-        let all = runs.iter().filter(|r| r.by == by);
+        let due = runs
+            .iter()
+            .filter(|r| r.by == by && is_due(r) && has_sum(r));
         if counted.insert(by)
             && !by.has_many_sums()
-            && all.clone().all(|r| is_due(r) && has_sum(r))
             && !streams.iter().any(|s| s.is_part)
-            && all.count() > sums(by)
+            && due.clone().count() > sums(by)
+            // `| tail -1` shows no more of the sum than that.
+            && !(due.clone().all(|r| r.is_cut) && streams.iter().any(|s| s.is_ok))
         {
             let mut seen = streams.iter().flat_map(|s| &s.seen);
-            let seen = seen.find(|((b, how), _)| *b == by && *how != How::Points);
-            found.extend(seen.map(|(_, line)| {
-                let text = line.text.clone();
-                (
-                    by,
-                    Line {
-                        text,
-                        is_red: false,
-                    },
-                )
+            let seen = seen.find(|((b, _), _)| *b == by).map(|(_, l)| l.clone());
+            // Of others, a configuration that is not read may say that they
+            // print none.
+            let is_certain = |r: &&Run| by == By::Pytest || r.text.contains("unittest");
+            let certain: Vec<&Run> = due.clone().filter(is_certain).collect();
+            let mute = || (!certain.is_empty()).then(|| Line::none_of(&certain));
+            found.extend(seen.or_else(mute).map(|line| {
+                let is_red = false;
+                (by, Line { is_red, ..line })
             }));
         }
     }

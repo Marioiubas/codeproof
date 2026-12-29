@@ -31,6 +31,8 @@ pub struct CommandExecution {
     /// The two outputs as every reader gets them, where that is not as they
     /// were printed: see `crate::plain`.
     plain: [Option<String>; 2],
+    /// A signal of a crash ended it, such as SIGSEGV or SIGABRT.
+    pub(crate) by_signal: bool,
     /// What the output says of failures, whatever the exit code is.
     pub(crate) failures: crate::run_outcome::Failures,
 }
@@ -294,8 +296,9 @@ pub(crate) fn run_command_leaving_out(
     let spawned = crate::interrupt::spawn_group(&mut cmd);
     #[cfg(not(unix))]
     let spawned = cmd.spawn().map(|child| (child, ()));
+    let shown = crate::exec::redact_command(command);
     let (mut child, _group_registration) =
-        spawned.with_context(|| format!("Failed to spawn test command: {command}"))?;
+        spawned.with_context(|| format!("Failed to spawn test command: {shown}"))?;
     // The Windows counterpart of the process group: every process the
     // command starts joins this job, and the whole job is killed below.
     #[cfg(windows)]
@@ -318,12 +321,18 @@ pub(crate) fn run_command_leaving_out(
 
     let wait_res = child
         .wait_timeout(wait_for)
-        .with_context(|| format!("Failed waiting on test command: {command}"));
+        .with_context(|| format!("Failed waiting on test command: {shown}"));
     // Interrupted: the command was killed by the cleanup, which ends the
     // process; report nothing about the run meanwhile.
     crate::interrupt::park_if_interrupted();
     let wait_res = wait_res?;
 
+    #[cfg(unix)]
+    let signal = wait_res
+        .and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s))
+        .unwrap_or(0);
+    #[cfg(not(unix))]
+    let signal = 0;
     let (mut timed_out, exit_code) = match wait_res {
         Some(status) => (false, status.code().unwrap_or(1)),
         None => {
@@ -425,6 +434,12 @@ pub(crate) fn run_command_leaving_out(
         CommandExecution {
             exit_code,
             passed: !timed_out && exit_code == 0,
+            // A shell adds 128 to that of what it started. SIGKILL and SIGTERM
+            // come from outside. On Windows a crash has a negative code.
+            by_signal: exit_code < 0
+                || [signal, exit_code.wrapping_sub(128)]
+                    .iter()
+                    .any(|s| (4..=11).contains(s) && *s != 9),
             timed_out,
             zero_tests_detected,
             output_truncated,
@@ -601,11 +616,21 @@ mod win_job {
         SetInformationJobObject, TerminateJobObject,
     };
 
-    /// A job object that kills every process in it when killed or closed.
+    /// A job object that kills every process in it when killed, or (but for
+    /// [`Job::loose`]) closed.
     pub struct Job(HANDLE);
 
     impl Job {
         pub fn new() -> Option<Self> {
+            Self::with_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+        }
+
+        /// One whose processes go on when it is closed.
+        pub fn loose() -> Option<Self> {
+            Self::with_limits(0)
+        }
+
+        fn with_limits(limits: u32) -> Option<Self> {
             // SAFETY: plain Win32 calls on a handle this struct owns; the
             // limit struct is zero-initialised (valid for this C struct) and
             // passed with its exact size.
@@ -615,7 +640,7 @@ mod win_job {
                     return None;
                 }
                 let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                info.BasicLimitInformation.LimitFlags = limits;
                 let ok = SetInformationJobObject(
                     h,
                     JobObjectExtendedLimitInformation,
@@ -653,6 +678,44 @@ mod win_job {
                 CloseHandle(self.0);
             }
         }
+    }
+}
+
+/// A command and all that it starts, to be stopped together. Unlike a test
+/// run, dropping it stops nothing.
+pub(crate) struct Group {
+    #[cfg(unix)]
+    _registration: crate::interrupt::Registration,
+    #[cfg(windows)]
+    job: Option<win_job::Job>,
+}
+
+impl Group {
+    pub(crate) fn spawn(cmd: &mut Command) -> std::io::Result<(std::process::Child, Self)> {
+        #[cfg(unix)]
+        {
+            std::os::unix::process::CommandExt::process_group(cmd, 0);
+            let (child, _registration) = crate::interrupt::spawn_group(cmd)?;
+            Ok((child, Self { _registration }))
+        }
+        #[cfg(windows)]
+        {
+            let child = cmd.spawn()?;
+            let job = win_job::Job::loose().filter(|j| j.assign(&child));
+            Ok((child, Self { job }))
+        }
+    }
+
+    /// Stops all of it, and waits for `child`, its first process.
+    pub(crate) fn kill(&self, child: &mut std::process::Child) {
+        #[cfg(unix)]
+        kill_process_group(child.id() as libc::pid_t);
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.kill();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 

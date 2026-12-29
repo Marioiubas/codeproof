@@ -63,6 +63,45 @@ pub(super) fn member_parts(node: Node<'_>, source: &str) -> Option<Vec<String>> 
     }
 }
 
+/// What a call of `callee` is a call of: [`member_parts`], through
+/// parentheses and `it["skip"]`. `(ci ? it : it.skip)` is `it`: whether it
+/// runs is for the run to say, as with `it.skipIf(ci)`.
+pub(super) fn callee_parts(callee: Node<'_>, source: &str) -> Option<Vec<String>> {
+    fn inner(mut n: Node<'_>) -> Option<Node<'_>> {
+        while n.kind() == "parenthesized_expression" {
+            n = n.named_child(0)?;
+        }
+        Some(n)
+    }
+    let chain = |n: Node<'_>| {
+        let mut props = Vec::new();
+        let mut cur = inner(n)?;
+        while cur.kind() == "subscript_expression" {
+            let key = cur.child_by_field_name("index")?;
+            if key.kind() != "string" {
+                return None;
+            }
+            props.push(js_name_text(key, source));
+            cur = cur.child_by_field_name("object")?;
+        }
+        let mut parts = member_parts(cur, source)?;
+        parts.extend(props.into_iter().rev());
+        Some(parts)
+    };
+    let callee = inner(callee)?;
+    if callee.kind() != "ternary_expression" {
+        return chain(callee);
+    }
+    let one = chain(callee.child_by_field_name("consequence")?)?;
+    let other = chain(callee.child_by_field_name("alternative")?)?;
+    let stops = |parts: &[String]| {
+        let mut parts = parts.iter();
+        parts.any(|p| p == "todo" || crate::packs::is_skip("javascript", &format!(".{p}")))
+    };
+    let same = one.first() == other.first();
+    same.then(|| if stops(&one) { other } else { one })
+}
+
 /// Whether a test has the name of a step before or after the others:
 /// `teardown`, `setup fixtures`.
 fn prepares(name: &str) -> bool {
@@ -87,12 +126,22 @@ pub fn js_declaration<'a>(
         return None;
     }
     let callee = call.child_by_field_name("function")?;
+    let makes =
+        |n: Node<'_>| n.kind() == "identifier" && file.makers.contains(node_text(n, source).trim());
+    if makes(callee) {
+        return None;
+    }
     // `test.each(table)(name, fn)` and `test.each`table`(name, fn)`: the
     // callee is itself a call whose callee ends in `.each`.
     // `test.skipIf(cond)(name, fn)` and `test.runIf(cond)(...)` run
     // conditionally, so they declare a test that may run.
     let mut never = false;
-    let (parts, each) = if callee.kind() == "call_expression" {
+    let made = callee.child_by_field_name("function");
+    let made = made.filter(|f| callee.kind() == "call_expression" && makes(*f));
+    let (parts, each) = if let Some(maker) = made {
+        // `itIf(cond)(name, fn)`: see [`JsFile::makers`].
+        (member_parts(maker, source)?, false)
+    } else if callee.kind() == "call_expression" {
         let inner = callee.child_by_field_name("function")?;
         let mut parts = member_parts(inner, source)?;
         if parts.len() < 2 {
@@ -124,7 +173,7 @@ pub fn js_declaration<'a>(
         parts.pop();
         (parts, each)
     } else {
-        (member_parts(callee, source)?, false)
+        (callee_parts(callee, source)?, false)
     };
     let (written, _) = parts.split_first()?;
     if file.shadows(written) {
@@ -132,8 +181,14 @@ pub fn js_declaration<'a>(
     }
     let plain = file.of_runner(&parts);
     let (first, modifiers) = plain.as_deref().unwrap_or(&parts).split_first()?;
-    // `const it2 = test.extend({ … })`, `import { test as it2 }`.
-    let root = file.aliases.get(first).unwrap_or(first);
+    // `const it2 = test.extend({ … })`, `import { test as it2 }`,
+    // `const later = it.skip`.
+    let mut path = file.aliases.get(first).unwrap_or(first).split('.');
+    let root = &path.next()?.to_string();
+    let modifiers: Vec<String> = path
+        .map(str::to_string)
+        .chain(modifiers.iter().cloned())
+        .collect();
     // The project's own `test` (Playwright's and Vitest's extended ones are
     // imported from a fixtures file) declares a test when called like one.
     let own_import = file.imported.contains(written);
@@ -192,6 +247,17 @@ pub fn js_declaration<'a>(
             .skip(1)
             .filter(|n| n.kind() == "object")
             .any(|o| js_option_skips(*o, source));
+    // A name for something of the project (`context.todo("milk")`).
+    if suite && todo && file.owned.contains(written) {
+        let function = |n: &Node<'_>| n.kind().contains("function");
+        if !named.iter().any(function) {
+            return None;
+        }
+    }
+    focus |= base
+        && file.vitest
+        && (named.iter().skip(1).filter(|n| n.kind() == "object"))
+            .any(|o| js_option(*o, source, &["only"], |v| v.kind() == "true"));
     let kind = if todo {
         TestKind::Todo
     } else if skip {
@@ -283,8 +349,9 @@ pub fn js_declaration<'a>(
         return None;
     }
     // Prefixed roots, and suites (`context`, `suite` are common names
-    // too), declare something only with a function to run.
-    if (prefixed || suite || own_import) && function.is_none() {
+    // too), declare something only with a function to run. `describe.todo("x")`
+    // says itself that it has none.
+    if (prefixed || suite && !todo || own_import) && function.is_none() {
         return None;
     }
     // `it("x", checkAdd)` and `it("x", { timeout }, checkAdd)`: a function
@@ -343,16 +410,26 @@ fn is_js_condition(args: &[Node<'_>], source: &str) -> bool {
 
 /// `skip: true`, or `skip: "why"`, among a test's options.
 fn js_option_skips(options: Node<'_>, source: &str) -> bool {
+    // `ignore` is Deno's word for it.
+    js_option(options, source, &["skip", "ignore"], |v| {
+        v.kind() == "true" || (v.kind() == "string" && node_text(v, source).len() > 2)
+    })
+}
+
+/// Whether one of a test's options, called one of `names`, `is` so.
+fn js_option(
+    options: Node<'_>,
+    source: &str,
+    names: &[&str],
+    is: impl Fn(Node<'_>) -> bool,
+) -> bool {
     let mut w = options.walk();
     options.named_children(&mut w).any(|p| {
         p.kind() == "pair"
             && p.child_by_field_name("key")
                 .map(|k| node_text(k, source).trim_matches(['"', '\'']))
-                // Deno's word for it.
-                .is_some_and(|k| matches!(k, "skip" | "ignore"))
-            && p.child_by_field_name("value").is_some_and(|v| {
-                v.kind() == "true" || (v.kind() == "string" && node_text(v, source).len() > 2)
-            })
+                .is_some_and(|k| names.contains(&k))
+            && p.child_by_field_name("value").is_some_and(&is)
     })
 }
 
@@ -466,10 +543,20 @@ pub struct JsFile {
     imported: std::collections::BTreeSet<String>,
     /// Other names for a root: `const it2 = test.extend(…)`, and
     /// `import { test as it2 }` from any module.
+    /// `const later = it.skip` is one for `it.skip`.
     aliases: std::collections::BTreeMap<String, String>,
+    /// Those of them that are functions which give one: `const itIf = (c) =>
+    /// c ? it : it.skip`.
+    makers: std::collections::BTreeSet<String>,
+    /// Roots that the file binds, anywhere, to something that is not of a
+    /// test framework.
+    owned: std::collections::BTreeSet<String>,
     /// What it calls a whole module of [`RUNNERS`], and whether that is tape
     /// or tap.
     runners: std::collections::BTreeMap<String, bool>,
+    /// It imports Vitest, to which `{ only: true }` is `.only`. To node's
+    /// runner it is nothing without `--test-only`.
+    vitest: bool,
     /// Tables with nothing in them (see [`super::idle::empty_tables`]).
     empty_tables: std::collections::BTreeSet<String>,
     /// Root name → the byte ranges of the scopes binding it locally,
@@ -483,6 +570,8 @@ impl JsFile {
             std::collections::HashMap::new();
         let mut aliases = js_root_aliases(root, source);
         let runners = js_runners(root, source, &mut aliases);
+        let makers = js_named_roots(root, source, &runners, &mut aliases);
+        let mut owned = std::collections::BTreeSet::new();
         let mut bind = |name: &str, scope: Node<'_>| {
             let name = name.trim();
             if is_declaration_root(name) || aliases.contains_key(name) || runners.contains_key(name)
@@ -494,6 +583,7 @@ impl JsFile {
             }
         };
         crate::walk::preorder(root, |p, _| {
+            own_roots(p, source, &mut owned);
             match p.kind() {
                 "statement_block" => {
                     let mut w = p.walk();
@@ -553,7 +643,10 @@ impl JsFile {
             shadowed,
             imported,
             aliases,
+            makers,
+            owned,
             runners,
+            vitest: source.contains("from \"vitest\"") || source.contains("from 'vitest'"),
             empty_tables: super::idle::empty_tables(root, source),
             local,
         }
@@ -590,6 +683,7 @@ impl JsFile {
     /// Whether `name` is `test` or the like, under its own name or another.
     pub(super) fn is_test_root(&self, name: &str) -> bool {
         let root = self.aliases.get(name).map_or(name, String::as_str);
+        let root = root.split('.').next().unwrap_or(root);
         matches!(root, "test" | "it") && !self.shadows(name)
     }
 
@@ -688,6 +782,128 @@ fn js_root_aliases(root: Node<'_>, source: &str) -> std::collections::BTreeMap<S
         }
     }
     out
+}
+
+/// Adds to `aliases` the names that the top level gives to a root as it is,
+/// or to a part of one: `const later = it.skip`, `const mk = ci ? it :
+/// it.skip`. Gives back those that are functions which return one.
+fn js_named_roots(
+    root: Node<'_>,
+    source: &str,
+    runners: &std::collections::BTreeMap<String, bool>,
+    aliases: &mut std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeSet<String> {
+    let mut makers = std::collections::BTreeSet::new();
+    // What a function does that does nothing else.
+    fn given_back(f: Node<'_>) -> Option<Node<'_>> {
+        let body = f.child_by_field_name("body")?;
+        if body.kind() != "statement_block" {
+            return Some(body);
+        }
+        let mut w = body.walk();
+        let mut of = body.named_children(&mut w).filter(|n| !n.is_extra());
+        let only = of.next().filter(|n| n.kind() == "return_statement")?;
+        of.next().is_none().then(|| only.named_child(0)).flatten()
+    }
+    let mut w = root.walk();
+    for item in root.named_children(&mut w) {
+        let mut found: Vec<(Node<'_>, Node<'_>, bool)> = Vec::new();
+        match item.kind() {
+            "function_declaration" => {
+                if let (Some(name), Some(gives)) =
+                    (item.child_by_field_name("name"), given_back(item))
+                {
+                    found.push((name, gives, true));
+                }
+            }
+            "lexical_declaration" | "variable_declaration" => {
+                let mut w2 = item.walk();
+                for d in item.named_children(&mut w2) {
+                    let (Some(name), Some(value)) = (
+                        d.child_by_field_name("name"),
+                        d.child_by_field_name("value"),
+                    ) else {
+                        continue;
+                    };
+                    if name.kind() != "identifier" {
+                        continue;
+                    }
+                    if value.kind() == "arrow_function" || value.kind() == "function_expression" {
+                        found.extend(given_back(value).map(|v| (name, v, true)));
+                    } else {
+                        found.push((name, value, false));
+                    }
+                }
+            }
+            _ => {}
+        }
+        for (name, value, maker) in found {
+            let Some(mut parts) = callee_parts(value, source) else {
+                continue;
+            };
+            if runners.contains_key(&parts[0]) {
+                parts.remove(0);
+            }
+            let Some(first) = parts.first_mut() else {
+                continue;
+            };
+            if let Some(of) = aliases.get(first) {
+                *first = of.clone();
+            }
+            let name = node_text(name, source).trim().to_string();
+            let known = first.split('.').next().is_some_and(is_declaration_root);
+            if known && *first != name {
+                aliases.insert(name.clone(), parts.join("."));
+                if maker {
+                    makers.insert(name);
+                }
+            }
+        }
+    }
+    makers
+}
+
+/// The roots that `node` binds, but for what it takes from a test framework.
+fn own_roots(node: Node<'_>, source: &str, owned: &mut std::collections::BTreeSet<String>) {
+    use crate::dataflow::js_names::{from_modules, of_modules};
+    let (bound, of) = match node.kind() {
+        "variable_declarator" => (
+            node.child_by_field_name("name"),
+            of_modules(node, source).unwrap_or_default(),
+        ),
+        "formal_parameters" => (Some(node), Vec::new()),
+        "arrow_function" => (node.child_by_field_name("parameter"), Vec::new()),
+        "import_statement" => (Some(node), from_modules(node, source)),
+        _ => return,
+    };
+    let framework = |name: &str| {
+        of.iter().any(|o| {
+            let known = RUNNERS.split_whitespace().any(|r| r == o.spec);
+            o.local == name && (known || o.spec.starts_with("@playwright/"))
+        })
+    };
+    let mut open: Vec<Node<'_>> = bound.into_iter().collect();
+    while let Some(n) = open.pop() {
+        match n.kind() {
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                let name = node_text(n, source).trim();
+                if is_declaration_root(name) && !framework(name) {
+                    owned.insert(name.to_string());
+                }
+            }
+            // The name, and not what it is by default.
+            "assignment_pattern" | "object_assignment_pattern" => {
+                open.extend(n.child_by_field_name("left"));
+            }
+            "required_parameter" | "optional_parameter" => {
+                open.extend(n.child_by_field_name("pattern"));
+            }
+            _ => {
+                let mut w = n.walk();
+                open.extend(n.named_children(&mut w));
+            }
+        }
+    }
 }
 
 /// What a file calls a whole module of [`RUNNERS`]. A function that it takes
@@ -1122,10 +1338,150 @@ pub fn java_test_annotation(annotation: &str) -> Option<TestKind> {
     }
 }
 
-/// Names bound to `*testing.T`, `*testing.F` or `testing.TB` anywhere in a Go function,
+/// Whether a type, written without spaces, is that of a test's handle:
+/// `*testing.T`, `testing.TB`, by whatever name the file imports the package.
+/// Not `*testing.B`: what fails in a benchmark, also in one that a test runs
+/// with `testing.Benchmark`, fails no test.
+pub(crate) fn is_go_handle_type(ty: &str, source: &str) -> bool {
+    let (pointer, ty) = match ty.strip_prefix('*') {
+        Some(ty) => (true, ty),
+        None => (false, ty),
+    };
+    // `import . "testing"`
+    let (package, name) = ty.split_once('.').unwrap_or((".", ty));
+    let is = match name {
+        "T" | "F" => pointer,
+        "TB" => !pointer,
+        _ => false,
+    };
+    is && (package == "testing" || go_testing_alias(package, source))
+}
+
+/// Whether a Go file imports `testing` by this name.
+fn go_testing_alias(name: &str, source: &str) -> bool {
+    let known = GO_ALIASES.with_borrow(|k| {
+        let k = k.as_ref()?;
+        (k.0 == source_id(source)).then(|| k.1.iter().any(|a| a == name))
+    });
+    known.unwrap_or_else(|| go_testing_aliases(source).contains(&name))
+}
+
+/// The names by which a Go file imports `testing`. Nothing but imports and
+/// comments stands before the first declaration, so no more is read.
+fn go_testing_aliases(source: &str) -> Vec<&str> {
+    let ends = |l: &str| {
+        ["func ", "type ", "var ", "const "]
+            .iter()
+            .any(|w| l.starts_with(w))
+    };
+    source
+        .lines()
+        .take_while(|l| !ends(l))
+        .inspect(|_| _ = crate::walk::count(1))
+        .filter_map(|l| {
+            let name = l.split_once("\"testing\"")?.0.trim();
+            let name = name.strip_prefix("import").unwrap_or(name).trim_start();
+            Some(name.strip_prefix('(').unwrap_or(name).trim())
+        })
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+fn source_id(source: &str) -> (usize, usize) {
+    (source.as_ptr() as usize, source.len())
+}
+
+type KnownAliases = Option<((usize, usize), Vec<String>)>;
+
+thread_local! {
+    static GO_ALIASES: std::cell::RefCell<KnownAliases> = const { std::cell::RefCell::new(None) };
+    /// The handles of its functions, by where these are, while the aliases of
+    /// their file are known.
+    static GO_HANDLES: std::cell::RefCell<KnownHandles> = std::cell::RefCell::default();
+}
+
+type KnownHandles = std::collections::HashMap<(usize, usize, u16), Vec<String>>;
+
+/// While this lives, the names that a Go file has for `testing` are read once,
+/// not for each parameter in it, and the handles of a function once and not
+/// for each that asks. It borrows the text, so no other can take its place.
+pub(crate) struct GoAliases<'s>(
+    KnownAliases,
+    KnownHandles,
+    std::marker::PhantomData<&'s str>,
+);
+
+impl<'s> GoAliases<'s> {
+    pub(crate) fn of(source: &'s str) -> Self {
+        let names = go_testing_aliases(source);
+        let own = (
+            source_id(source),
+            names.into_iter().map(str::to_string).collect(),
+        );
+        Self(
+            GO_ALIASES.replace(Some(own)),
+            GO_HANDLES.take(),
+            std::marker::PhantomData,
+        )
+    }
+}
+
+impl Drop for GoAliases<'_> {
+    fn drop(&mut self) {
+        GO_ALIASES.set(self.0.take());
+        GO_HANDLES.set(std::mem::take(&mut self.1));
+    }
+}
+
+/// Whether `go test` takes a function for a test, by its name and by what it
+/// is given: the handle and nothing else. `TestStore(t, NewMem())` of a suite
+/// that several packages run is a helper of the tests that call it. A method
+/// is run by a library, as a suite's are.
+pub(crate) fn is_go_test(func: Node<'_>, name: &str, source: &str) -> bool {
+    let only = func.child_by_field_name("parameters").and_then(|list| {
+        let mut w = list.walk();
+        let mut all = list
+            .named_children(&mut w)
+            .filter(|p| p.kind() != "comment");
+        let one = all.next().filter(|_| all.next().is_none())?;
+        let mut w = one.walk();
+        let names = one.children_by_field_name("name", &mut w).count();
+        one.child_by_field_name("type").filter(|_| names < 2)
+    });
+    // `Testthing`, which `go test` passes over, is one that was meant to run.
+    name.starts_with("Test")
+        && only.is_some_and(|ty| {
+            let ty = node_text(ty, source);
+            let ty: String = ty.chars().filter(|c| !c.is_whitespace()).collect();
+            ty.ends_with('T') && is_go_handle_type(&ty, source)
+        })
+}
+
+/// Names bound to a type of [`is_go_handle_type`] anywhere in a Go function,
 /// its own parameter and those of subtest closures (`t.Run(..., func(st
 /// *testing.T) {...})`).
 pub fn go_testing_names(func: Node<'_>, source: &str) -> Vec<String> {
+    let (known, aliased) = GO_ALIASES.with_borrow(|k| match k {
+        Some((of, names)) if *of == source_id(source) => (true, !names.is_empty()),
+        _ => (false, true),
+    });
+    // Without another name for it, a type of `testing` says so.
+    if !aliased && !node_text(func, source).contains("testing") {
+        return Vec::new();
+    }
+    if !known {
+        return go_testing_names_in(func, source);
+    }
+    let at = (func.start_byte(), func.end_byte(), func.kind_id());
+    if let Some(names) = GO_HANDLES.with_borrow(|k| k.get(&at).cloned()) {
+        return names;
+    }
+    let names = go_testing_names_in(func, source);
+    GO_HANDLES.with_borrow_mut(|k| k.insert(at, names.clone()));
+    names
+}
+
+fn go_testing_names_in(func: Node<'_>, source: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![func];
     while let Some(n) = stack.pop() {
@@ -1136,7 +1492,7 @@ pub fn go_testing_names(func: Node<'_>, source: &str) -> Vec<String> {
                 .chars()
                 .filter(|c| !c.is_whitespace())
                 .collect();
-            if matches!(ty.as_str(), "*testing.T" | "*testing.F" | "testing.TB") {
+            if is_go_handle_type(&ty, source) {
                 let mut w = n.walk();
                 for name in n.children_by_field_name("name", &mut w) {
                     let name = node_text(name, source).trim().to_string();
@@ -1149,6 +1505,78 @@ pub fn go_testing_names(func: Node<'_>, source: &str) -> Vec<String> {
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
     }
+    out
+}
+
+/// Those of [`go_testing_names`] that are the handle wherever they stand in a
+/// helper, and after a `!` those that are a `*testing.B` and nothing else. A
+/// name that the function gives something else as well may be that: `st =
+/// new(testing.T)`, `for _, r := range rows`.
+pub(crate) fn go_helper_handles<'t>(func: Node<'t>, source: &str) -> Vec<String> {
+    let list = |n: Option<Node<'t>>| -> Vec<Node<'t>> {
+        let Some(n) = n else { return Vec::new() };
+        let mut w = n.walk();
+        match n.kind() {
+            "expression_list" => n.named_children(&mut w).collect(),
+            _ => vec![n],
+        }
+    };
+    let mut out = go_testing_names(func, source);
+    let mut after_a_point = node_text(func, source).split('.').skip(1);
+    if out.is_empty() && !after_a_point.any(|s| s.trim_start().starts_with('B')) {
+        return out;
+    }
+    let is_handle = |n: Node<'_>, out: &[String]| {
+        n.kind() == "identifier" && out.iter().any(|h| h == node_text(n, source))
+    };
+    let mut other: Vec<&str> = Vec::new();
+    let mut benchmarks: Vec<&str> = Vec::new();
+    crate::walk::preorder(func, |n, _| {
+        let part = |field: &str| n.child_by_field_name(field);
+        let names = || {
+            let mut w = n.walk();
+            let names = n.children_by_field_name("name", &mut w);
+            names.map(|c| node_text(c, source)).collect::<Vec<_>>()
+        };
+        let ty = || {
+            let ty = part("type").map_or("", |t| node_text(t, source));
+            ty.chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+        };
+        match n.kind() {
+            "short_var_declaration"
+            | "assignment_statement"
+            | "range_clause"
+            | "receive_statement" => {
+                let given = match n.kind() {
+                    "range_clause" | "receive_statement" => Vec::new(),
+                    _ => list(part("right")),
+                };
+                for (i, to) in list(part("left")).into_iter().enumerate() {
+                    // `t := t`
+                    if !given.get(i).is_some_and(|g| is_handle(*g, &out)) {
+                        other.push(node_text(to, source));
+                    }
+                }
+            }
+            "type_switch_statement" => {
+                let names = list(part("alias")).into_iter();
+                other.extend(names.map(|a| node_text(a, source)));
+            }
+            "var_spec" | "const_spec" | "variadic_parameter_declaration" => other.extend(names()),
+            "parameter_declaration" => match ty() {
+                ty if is_go_handle_type(&ty, source) => {}
+                ty if ty.starts_with('*') && ty.ends_with(".B") => benchmarks.extend(names()),
+                _ => other.extend(names()),
+            },
+            _ => {}
+        }
+        crate::walk::Visit::Descend
+    });
+    benchmarks.retain(|b| !out.iter().any(|h| h == b));
+    out.retain(|h| !other.contains(&h.as_str()));
+    out.extend(benchmarks.iter().map(|b| format!("!{b}")));
     out
 }
 
@@ -1948,6 +2376,8 @@ fn note_go_suites(
                     let t = go_embedded_name(&t, package);
                     let t = match t.split_once('.') {
                         Some((of, name)) if aliases.contains(of) => name,
+                        Some((of, "T")) if go_testing_alias(of, source) => "testing.T",
+                        Some((of, "TB")) if go_testing_alias(of, source) => "testing.TB",
                         _ => t,
                     };
                     // Whatever the file calls testify's package.

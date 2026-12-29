@@ -3,8 +3,11 @@
 //! audit). Every refusal is checked beside a control.
 
 use serde_json::{Map, Value, json};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Dir(tempfile::TempDir);
 
@@ -61,6 +64,7 @@ impl Dir {
         let o = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+            .args(["-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(self.path(dir))
             .output()
@@ -77,11 +81,36 @@ impl Dir {
     fn commit_in(&self, dir: &str) -> String {
         self.git_in(dir, &["add", "-A"]);
         self.git_in(dir, &["commit", "-qm", "c"]);
-        self.git_in(dir, &["rev-parse", "HEAD"])
+        // Read where git has just written it, which takes no process.
+        let git = self.path(dir).join(".git");
+        let read = |name: &str| std::fs::read_to_string(git.join(name)).ok();
+        let id = read("HEAD").and_then(|head| match head.trim().strip_prefix("ref: ") {
+            Some(branch) => read(branch),
+            None => Some(head),
+        });
+        id.map_or_else(
+            || self.git_in(dir, &["rev-parse", "HEAD"]),
+            |id| id.trim().to_string(),
+        )
     }
 
-    /// A fresh key pair: the public key's text and its id.
+    /// A key pair of that name: the public key's text and its id. It is made
+    /// once, since each takes six processes and is as good for another test.
     fn key(&self, name: &str) -> (String, String) {
+        static MADE: Mutex<BTreeMap<String, [String; 3]>> = Mutex::new(BTreeMap::new());
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some([secret, text, id]) = made.get(name) {
+            self.write(&private(name), secret)
+                .write(&public(name), text);
+            return (text.clone(), id.clone());
+        }
+        let (text, id) = self.new_key(name);
+        let secret = std::fs::read_to_string(self.path(&private(name))).unwrap();
+        made.insert(name.into(), [secret, text.clone(), id.clone()]);
+        (text, id)
+    }
+
+    fn new_key(&self, name: &str) -> (String, String) {
         self.ok(&["keygen", "--out-dir", name]);
         let text = std::fs::read_to_string(self.path(&public(name))).unwrap();
         self.write("empty.txt", "x").ok(&[
@@ -98,13 +127,22 @@ impl Dir {
         (text, signed["key_id"].as_str().unwrap().to_string())
     }
 
-    /// Writes and seals a passing report with the key of `signer`.
+    /// Writes a passing report that is sealed with the key of `signer`: once,
+    /// as the key is the same for all tests.
     fn sealed(&self, to: &str, signer: &str) {
+        static MADE: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(report) = made.get(signer) {
+            self.write(to, report);
+            return;
+        }
         let c = json!({"id": "m.a", "title": "t", "kind": "observed", "verdict": "pass"});
         let r = json!({"schema_version": "1.0", "tool_version": "x", "generated_at": "2026-12-22T00:00:00Z",
             "subject": {"kind": "model", "name": "m"}, "verdict": "pass", "checks": [c]});
         self.write(to, r.to_string());
         self.ok(&["seal", to, "--sign-key", &private(signer)]);
+        let report = std::fs::read_to_string(self.path(to)).unwrap();
+        made.insert(signer.into(), report);
     }
 
     /// Imports `log` as the output of a verifier.
@@ -2372,11 +2410,11 @@ fn a_change_does_not_choose_the_keys_it_is_judged_with() {
         change(&d);
         d.commit();
         d.sealed("e.json", signer);
-        let changed = d.git(&["diff", "--name-only", "--no-renames", "base"]);
-        d.write("changed.txt", changed);
         let how = if base {
             ["--diff", "base"]
         } else {
+            let changed = d.git(&["diff", "--name-only", "--no-renames", "base"]);
+            d.write("changed.txt", changed);
             ["--changed-files", "changed.txt"]
         };
         let mut all = vec![
@@ -2879,10 +2917,12 @@ fn strict(d: &Dir, repo: &str, checks: &str, report: &str, more: &[&str]) -> (i3
 fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
     const GOOD: &str = "def add(a, b):\n    return a + b\n";
     const BAD: &str = "def add(a, b):\n    return a - b\n";
-    type Step<'a> = &'a dyn Fn(&Dir);
+    type Step<'a> = &'a (dyn Fn(&Dir) + Sync);
     let nothing: Step = &|_| {};
-    let run = |committed: (&str, &str), before: Step, after: Step, elsewhere: bool| {
-        let d = Dir::new();
+    // What all cases begin with, made once.
+    let base = Dir::new();
+    {
+        let d = &base;
         d.key("ci");
         d.write("repo/lib.py", GOOD)
             .write("repo/data.txt", "good\n")
@@ -2897,6 +2937,10 @@ fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
         d.git(&["init", "-q"]);
         d.commit();
         d.git(&["tag", "base"]);
+    }
+    let run = |committed: (&str, &str), before: Step, after: Step, elsewhere: bool| {
+        let d = Dir::new();
+        copy(base.0.path(), d.0.path());
         d.write(committed.0, committed.1);
         d.write("repo/version.txt", "2\n");
         d.commit();
@@ -2964,7 +3008,7 @@ fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
         d.git(&["clone", "-q", "sub", "nested"]);
     };
     let no_source: Step = &|d| std::fs::remove_file(d.path("repo/helper.py")).unwrap();
-    for (case, committed, before, after, elsewhere, want) in [
+    let cases = [
         ("a clean tree", same, nothing, nothing, false, 0),
         (
             "with reports written into it afterwards",
@@ -3122,12 +3166,34 @@ fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
             0,
         ),
         ("the same without it", same, nested, nothing, true, 1),
-    ] {
-        for (form, (code, out)) in ["direct", "converted"]
-            .iter()
-            .zip(run(committed, before, after, elsewhere))
-        {
-            assert_eq!(code, want, "{case}, {form}: {out}");
+    ];
+    // Each in a directory of its own, so some at a time.
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while let Some((case, committed, before, after, elsewhere, want)) =
+                    cases.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    let judged = run(*committed, *before, *after, *elsewhere);
+                    for (form, (code, out)) in ["direct", "converted"].iter().zip(judged) {
+                        assert_eq!(code, *want, "{case}, {form}: {out}");
+                    }
+                }
+            });
+        }
+    });
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let to = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), &to).unwrap();
         }
     }
 }
@@ -3676,14 +3742,14 @@ fn a_kyverno_summary_that_counts_more_than_is_listed_is_not_ignored() {
 // @req(CP-74)
 #[test]
 fn a_file_does_not_take_the_check_id_of_another() {
-    let d = Dir::new();
-    d.key("ci");
-    d.write("repo/a.txt", "1\n");
-    d.git(&["init", "-q"]);
-    d.commit();
-    d.git(&["tag", "base"]);
-    d.write("repo/a.txt", "2\n");
-    let head = d.commit();
+    let base = Dir::new();
+    base.key("ci");
+    base.write("repo/a.txt", "1\n");
+    base.git(&["init", "-q"]);
+    base.commit();
+    base.git(&["tag", "base"]);
+    base.write("repo/a.txt", "2\n");
+    let head = base.commit();
     let conftest = |files: &[(&str, bool)]| -> Value {
         let of = |(f, good): &(&str, bool)| {
             let failures = if *good {
@@ -3709,8 +3775,8 @@ fn a_file_does_not_take_the_check_id_of_another() {
         };
         json!({"kind": "PolicyReport", "metadata": {"name": "x"}, "results": rules.iter().map(of).collect::<Vec<_>>()})
     };
-    type Make<'a> = &'a dyn Fn(&[(&str, bool)]) -> Value;
-    for (engine, make, id, name, same, other) in [
+    type Make<'a> = &'a (dyn Fn(&[(&str, bool)]) -> Value + Sync);
+    let engines = [
         (
             "opa",
             &conftest as Make,
@@ -3735,7 +3801,10 @@ fn a_file_does_not_take_the_check_id_of_another() {
             "a_b",
             "c",
         ),
-    ] {
+    ];
+    let each = |(engine, make, id, name, same, other): (&str, Make, &str, &str, &str, &str)| {
+        let d = Dir::new();
+        copy(base.0.path(), d.0.path());
         for (case, results, want) in [
             ("alone, good", vec![(name, true)], 0),
             ("alone, bad", vec![(name, false)], 1),
@@ -3761,7 +3830,14 @@ fn a_file_does_not_take_the_check_id_of_another() {
             let (code, out) = strict(&d, "repo", id, "e.json", &[]);
             assert_eq!(code, want, "{name}, {case}: {out}");
         }
-    }
+    };
+    // Each engine in a copy of its own, and so at the same time.
+    std::thread::scope(|s| {
+        for engine in engines {
+            let each = &each;
+            s.spawn(move || each(engine));
+        }
+    });
 }
 
 /// Two files whose names read the same as a check id share it, and `monitor`
@@ -3904,6 +3980,7 @@ fn a_report_made_twice_does_not_stand_for_another() {
     };
     let usual = ["run1/staging.json", "run1/prod.json"];
     let shards = ["run1/shard1.json", "run1/shard12.json"];
+    let mut blocked = None;
     for (case, subjects, before, fresh, want) in [
         (
             "both made again",
@@ -4003,9 +4080,13 @@ fn a_report_made_twice_does_not_stand_for_another() {
             1,
         ),
     ] {
-        made(before[0], subjects[0], false, 1);
-        made(before[1], subjects[1], false, 2);
-        assert_eq!(gate(before, "original.json"), 1);
+        // The case before may have had the same.
+        if blocked != Some((subjects, before)) {
+            made(before[0], subjects[0], false, 1);
+            made(before[1], subjects[1], false, 2);
+            assert_eq!(gate(before, "original.json"), 1, "{case}");
+            blocked = Some((subjects, before));
+        }
         for (n, (to, of)) in fresh.iter().enumerate() {
             made(to, subjects[*of], true, 10 + n as u32);
         }

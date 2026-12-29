@@ -3,8 +3,10 @@ use super::{
 };
 use crate::dataflow::assertion::{self, Family};
 use crate::dataflow::helpers::FileHelpers;
+use crate::dataflow::py_base_tests;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use crate::walk::{Visit, preorder};
+use std::collections::BTreeSet;
 use tree_sitter::Node;
 
 /// The syntax rules over `root`, with `h`, the helpers the file sees.
@@ -23,7 +25,15 @@ pub(crate) fn analyze(
     let classes = hp::python_classes(root, source);
     h.overridden.extend(hp::python_overridden(&classes));
     h.plain_cases.extend(hp::python_plain_cases(&classes));
-    h.test_mixins.extend(hp::python_test_mixins(&classes));
+    h.test_cases.extend(hp::python_test_cases(&classes, None));
+    hp::python_steady_here(&classes, &mut h.steady);
+    let own = py_base_tests::Module::new(root, source).fixtures;
+    py_base_tests::nearer(&mut h.fixtures, own);
+    if super::setup::current().prepared {
+        h.steady.clear();
+    }
+    h.test_mixins
+        .extend(hp::python_test_mixins(&classes, &h.test_cases));
     analyze_with(root, source, file, is_test_file, &h, out);
 }
 
@@ -44,7 +54,8 @@ pub(crate) fn analyze_with<'t>(
     let findings = out.findings.len();
     let body_of = |f: Node<'t>| f.child_by_field_name("body");
     for (_, body) in super::reading::others(root, source, body_of) {
-        count_python_assertions(body, source, file, "", h, out);
+        let plain = BTreeSet::new();
+        count_python_assertions(body, source, file, "", h, &plain, out);
     }
     out.findings.truncate(findings);
 }
@@ -73,6 +84,7 @@ fn walk<'t>(
                 source,
                 file,
                 &h.test_mixins,
+                &h.test_cases,
             );
             let skip_reason = if is_test_fn {
                 crate::dataflow::helpers::python_unconditional_skip(node, fam, source).or_else(
@@ -117,7 +129,9 @@ fn walk<'t>(
                 let assertions = if unawaited {
                     0
                 } else if let Some(body) = node.child_by_field_name("body") {
-                    let count = count_python_assertions(body, source, file, &fn_name, h, out);
+                    let plain = py_base_tests::relays(node, fam, source, h);
+                    let count =
+                        count_python_assertions(body, source, file, &fn_name, h, &plain, out);
                     let decorator_mocks = decorators.iter().filter(|d| d.contains("patch")).count();
                     let body_mocks = count_python_mocks(body, source);
                     let total_mocks = decorator_mocks + body_mocks;
@@ -353,12 +367,20 @@ fn count_python_assertions(
     file: &str,
     fn_name: &str,
     h: &FileHelpers,
+    plain: &BTreeSet<usize>,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
     let inert = super::inert::Inert::of(body, source, Family::Python, h);
     preorder(body, |node, _| {
-        let (here, inside) = python_assertions_at(node, source, file, fn_name, h, out);
+        let (mut here, inside) = python_assertions_at(node, source, file, fn_name, h, out);
+        // `super().test_total()`: see `py_base_tests`.
+        if here > 0
+            && !plain.contains(&node.id())
+            && h.verdict(node).is_some_and(|v| v.test.is_some())
+        {
+            here = 0;
+        }
         count += inert.credit(node, here);
         if inside { Visit::Descend } else { Visit::Skip }
     });
@@ -403,10 +425,19 @@ fn python_assertions_at(
     match node.kind() {
         "assert_statement" => {
             let text = node_text(node, source).trim();
-            // `assert lambda: …`: a function is true.
-            let function =
-                crate::dataflow::asserted(node, source).is_some_and(|e| e.kind() == "lambda");
-            if function || assertion::is_tautological(Family::Python, text) {
+            // `assert lambda: …`: a function is true, and so are a generator
+            // and a list with something in it.
+            let object = crate::dataflow::asserted(node, source).is_some_and(|e| match e.kind() {
+                "lambda" | "generator_expression" => true,
+                "list" | "tuple" | "dictionary" | "set" => {
+                    let mut w = e.walk();
+                    e.named_children(&mut w).any(|c| {
+                        !c.is_extra() && !matches!(c.kind(), "list_splat" | "dictionary_splat")
+                    })
+                }
+                _ => false,
+            });
+            if object || assertion::is_tautological(Family::Python, text) {
                 out.findings.push(make_finding(
                     FindingKind::TautologicalAssertion,
                     Severity::High,

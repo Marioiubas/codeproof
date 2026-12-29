@@ -16,8 +16,8 @@
 //! `PodTemplate`, a Knative `Service`) is inconclusive, by
 //! `k8s.<Kind>.<namespace>.<name>.unknown_kind`: what runs is not judged.
 //!
-//! Terraform: `terraform.changes` counts creates, updates, deletes and
-//! replacements as an `info` check that policy rules can bound (`metric =
+//! Terraform: `terraform.changes` counts creates, updates, deletes,
+//! replacements and forgets (a resource left behind unmanaged) as an `info` check that policy rules can bound (`metric =
 //! "deletes"`, `max = 0`). Firewall resources whose planned state admits
 //! ingress from anywhere (`0.0.0.0/0`, `::/0`, `*`, `Internet`) fail
 //! `terraform.ingress.<address>` unless every opened port is in the allowed
@@ -106,9 +106,9 @@ pub enum Manifest {
 /// Reads a JSON manifest and decides what it is.
 pub fn load(path: &Path) -> Result<(Manifest, String)> {
     let raw = std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
-    let v: Value = serde_json::from_slice(&raw).with_context(|| {
+    let v = crate::schemas::foreign_json(&raw).with_context(|| {
         format!(
-            "{} is not JSON (convert YAML with `kubectl … -o json` or `terraform show -json`)",
+            "{} is not JSON that can be read (convert YAML with `kubectl … -o json` or `terraform show -json`)",
             path.display()
         )
     })?;
@@ -1477,7 +1477,7 @@ fn unfinished_plan(plan: &Value) -> Option<Check> {
 pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
     let mut checks = Vec::new();
     let (mut creates, mut updates, mut deletes, mut replaces) = (0usize, 0, 0, 0);
-    let mut destroyed = Vec::new();
+    let (mut destroyed, mut forgets) = (Vec::new(), 0usize);
     let mut not_judged = 0usize;
     let mut unread: std::collections::BTreeMap<&str, usize> = Default::default();
     // Narrow rules in resources of their own, by what they belong to, and
@@ -1501,6 +1501,14 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
         }
         let actions = strings(rc.pointer("/change/actions"));
         let has = |a: &str| actions.iter().any(|x| x == a);
+        // `removed { lifecycle { destroy = false } }`, by itself or with a
+        // new one in its place.
+        if has("forget") {
+            forgets += 1;
+            destroyed.push(format!(
+                "{address} is forgotten: it stays as it is, and Terraform no longer manages it"
+            ));
+        }
         if has("create") && has("delete") {
             replaces += 1;
             destroyed.push(format!("{address} is replaced"));
@@ -1684,7 +1692,8 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
     .measure("creates", creates as f64)
     .measure("updates", updates as f64)
     .measure("deletes", deletes as f64)
-    .measure("replacements", replaces as f64);
+    .measure("replacements", replaces as f64)
+    .measure("forgets", forgets as f64);
     for d in destroyed.iter().take(10) {
         summary = summary.reason(d.clone());
     }
@@ -1941,8 +1950,12 @@ pub fn check_with_live(
         );
     };
     let raw = std::fs::read(live).with_context(|| format!("Failed to read {}", live.display()))?;
-    let live_v: Value = serde_json::from_slice(&raw)
-        .with_context(|| format!("{} is not JSON (`kubectl get … -o json`)", live.display()))?;
+    let live_v = crate::schemas::foreign_json(&raw).with_context(|| {
+        format!(
+            "{} is not JSON that can be read (`kubectl get … -o json`)",
+            live.display()
+        )
+    })?;
     report.checks.extend(kubernetes_drift(&planned, &live_v));
     report.sources.push(SourceRef {
         kind: LIVE.into(),

@@ -433,6 +433,7 @@ fn joined(command: &str) -> Vec<(String, String)> {
 /// The name of a tool that a word starts, unless it can be a file of the
 /// project: `pytest`, `.venv/bin/pytest`, `node_modules/jest/bin/jest.js`.
 fn tool(word: &str) -> Option<&str> {
+    let word = word.strip_prefix("-m").unwrap_or(word);
     let (dir, name) = word.rsplit_once('/').unwrap_or(("", word));
     if word.contains(COMPUTED) || word.contains(PATTERN) {
         return None;
@@ -542,8 +543,11 @@ fn given_to_runner<'w, 's>(words: &'w [&'s str]) -> Option<&'w [&'s str]> {
             let mut rest = words.clone();
             let word = *rest.next()?;
             let runs_module = is_python || name == "coverage" && needs.is_empty();
-            if word == "-m" && runs_module {
-                words = rest;
+            // `-m pytest` and `-mpytest`, which `tool` knows.
+            if word.starts_with("-m") && runs_module {
+                if word == "-m" {
+                    words = rest;
+                }
                 module = true;
                 break;
             }

@@ -375,40 +375,26 @@ fn the_committed_corpus_loads_meets_every_minimum_and_matches_accuracy_md() {
             assert!(s.starts_with("https://github.com/"), "{}: {s}", c.id);
         }
     }
-    let (code, _, err) = run(
-        &repo(),
-        &[
-            "bench",
-            "--suite",
-            "accuracy",
-            "--format",
-            "markdown",
-            "--output",
-            "docs/ACCURACY.md",
-            "--check",
-        ],
-    );
-    assert_eq!(code, Some(0), "{err}");
-
+    let check = |doc: &str| {
+        let format = ["bench", "--suite", "accuracy", "--format", "markdown"];
+        run(
+            &repo(),
+            &[&format[..], &["--output", doc, "--check"]].concat(),
+        )
+    };
     // A hand edit to the generated document fails the check.
     let t = tempfile::tempdir().unwrap();
     let doc = t.path().join("ACCURACY.md");
     let text = fs::read_to_string(repo().join("docs/ACCURACY.md")).unwrap();
     fs::write(&doc, text.replacen("| `CP001` |", "| `CP001` | edited", 1)).unwrap();
-    let (code, _, err) = run(
-        &repo(),
-        &[
-            "bench",
-            "--suite",
-            "accuracy",
-            "--format",
-            "markdown",
-            "--output",
-            doc.to_str().unwrap(),
-            "--check",
-        ],
-    );
-    assert_eq!(code, Some(1));
+    // Each measures the whole corpus, so the two at once.
+    let (committed, edited) = std::thread::scope(|s| {
+        let edited = s.spawn(|| check(doc.to_str().unwrap()));
+        (check("docs/ACCURACY.md"), edited.join().unwrap())
+    });
+    assert_eq!(committed.0, Some(0), "{}", committed.2);
+    let (code, _, err) = edited;
+    assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("out of date"), "{err}");
     // --check never writes.
     assert!(fs::read_to_string(&doc).unwrap().contains("edited"));
@@ -430,13 +416,63 @@ fn accuracy_md_reports_intervals_as_estimates_and_lists_every_error() {
     }
     // No timing: the document is reproducible.
     assert!(!text.contains(" ms"), "timings make the document drift");
-    let r = bench::run_accuracy_suite(&repo().join("fixtures/bench")).unwrap();
+    // The cases that are a file. Those that are a project take thirty processes
+    // each, and the test above measures them twice.
+    let t = tempfile::tempdir().unwrap();
+    let mut files_only = 0;
+    for rule in fs::read_dir(repo().join("fixtures/bench")).unwrap() {
+        let rule = rule.unwrap().path();
+        let manifest = fs::read_to_string(rule.join("cases.toml")).unwrap();
+        if !manifest.lines().any(|l| l.starts_with("project = ")) {
+            copy(&rule, &t.path().join(rule.file_name().unwrap()));
+            files_only += 1;
+        }
+    }
+    assert_eq!(files_only, 14, "all rules but CP010, CP011 and CP014");
+    let r = bench::run_accuracy_suite(t.path()).unwrap();
+    assert!(!r.misclassified.is_empty());
     for m in &r.misclassified {
         assert!(
             text.contains(&format!("`{}`", m.case_id)),
             "{} not listed",
             m.case_id
         );
+    }
+    // And of all cases: as many errors are listed as are counted at the top,
+    // which `--check` compares with a new run.
+    let line = text.lines().find(|l| l.starts_with("Suite: ")).unwrap();
+    let count = |after: &str| -> usize {
+        let rest = &line[line.find(after).unwrap() + after.len()..];
+        let digits = rest.split(|c: char| !c.is_ascii_digit()).next();
+        digits.unwrap().parse().unwrap()
+    };
+    let (_, errors) = text.split_once("## Every error").unwrap();
+    let rows: Vec<Vec<&str>> = errors
+        .lines()
+        .filter(|l| l.starts_with("| `"))
+        .map(|l| l.split('|').map(str::trim).collect())
+        .collect();
+    let of = |kind: &str| rows.iter().filter(|r| r[2] == kind).count();
+    assert_eq!(of("false negative"), count("FN "));
+    // Each rule that fired and was not expected is one false positive.
+    let extra = |r: &Vec<&str>| {
+        let fired = r[5].split(", ").filter(|f| *f != "nothing");
+        fired.filter(|f| *f != r[3]).count()
+    };
+    let extras = rows.iter().filter(|r| r[2] != "false negative").map(extra);
+    assert_eq!(extras.sum::<usize>(), count("FP "));
+}
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let to = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &to);
+        } else {
+            fs::copy(e.path(), &to).unwrap();
+        }
     }
 }
 

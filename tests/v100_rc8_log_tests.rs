@@ -319,8 +319,10 @@ mod unix {
         first.lock().unwrap();
         let writer = log.audit(2).stderr(std::process::Stdio::piped()).spawn();
         std::thread::sleep(Duration::from_millis(300));
-        std::fs::remove_file(log.lock()).unwrap();
-        std::fs::write(log.lock(), old_lock(std::process::id())).unwrap();
+        // In one step: between two, there is no lock and the writer may go on.
+        let new = log.dir.path().join("new.lock");
+        std::fs::write(&new, old_lock(std::process::id())).unwrap();
+        std::fs::rename(&new, log.lock()).unwrap();
         drop(first);
         let o = writer.unwrap().wait_with_output().unwrap();
         assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));

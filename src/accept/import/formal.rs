@@ -380,6 +380,9 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
         .filter(|l| l.contains("successfully verified harnesses"))
         .filter_map(|l| count_before(l, "total"))
         .sum();
+    // Each crate of a workspace has such a line of its own.
+    let last = |what: &str| text.rfind(what);
+    let complete = last("successfully verified harnesses") > last("Checking harness ");
     // Kani also lists, once for the crate, the constructs it cannot model.
     // That takes nothing back: a harness that reaches one fails.
     if let Some(l) = broken_run(text, &[]) {
@@ -401,6 +404,11 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
             &mut checks,
             &format!("the summary counts {announced} harness(es), the log shows {shown}"),
         );
+    } else if !complete && let Some(first) = checks.first_mut() {
+        first.reasons.push(format!(
+            "{}the log has no `Complete - …` line after its last harness, so a harness that was still to run when it ends is not known: give all that Kani printed",
+            crate::limitations::MARK
+        ));
     }
     Ok(checks)
 }
@@ -477,19 +485,30 @@ fn prusti(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
         }
     };
     let mut checks = vec![c];
-    let started = text
-        .lines()
-        .filter(|l| l.trim().starts_with("Verification of "));
-    let finished = text
-        .lines()
-        .filter(|l| l.trim().starts_with("Successful verification of "));
+    // Of all runs in the log: how many, and how many items they had.
+    let runs = |start: &str| {
+        let lines = text.lines().filter_map(|l| l.trim().strip_prefix(start));
+        lines.fold((0, 0.0), |(n, items), l| {
+            (n + 1, items + first_number(l).unwrap_or(0.0))
+        })
+    };
+    let started = runs("Verification of ");
+    let finished = runs("Successful verification of ");
     if let Some(l) = broken_run(text, &[]) {
         withdraw(
             &mut checks,
             &format!("the log shows a run that did not finish: {l}"),
         );
-    } else if started.count() > finished.count() {
+    } else if started.0 > finished.0 {
         withdraw(&mut checks, "the log shows a run that did not finish");
+    } else if started.1 > finished.1 {
+        withdraw(
+            &mut checks,
+            &format!(
+                "Prusti set out to verify {} item(s) and reports {} as verified",
+                started.1, finished.1
+            ),
+        );
     }
     Ok(checks)
 }

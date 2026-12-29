@@ -30,6 +30,19 @@ const OF_ALL_REPORTS: &[&str] = &[
 /// How a reason of a check begins that is one of these.
 pub(crate) const MARK: &str = "Limitation: ";
 
+/// How the two limitations begin that say of a requirement that a test of it
+/// is left out in the source.
+pub(crate) const SKIPPED_IN_SOURCE: &str = "Mapped test(s) that are skipped in the source";
+pub(crate) const NOT_DECLARED: &str = "Tag(s) of this requirement stand over a test";
+
+/// Whether the reasons of a check have one of the two: then a runner that
+/// names each test changes nothing.
+pub(crate) fn left_out_in_source(reasons: &[String]) -> bool {
+    let told = reasons.iter().filter_map(|r| r.strip_prefix(MARK));
+    let mut told = told.filter(|r| r.starts_with(SKIPPED_IN_SOURCE) || r.starts_with(NOT_DECLARED));
+    told.next().is_some()
+}
+
 fn told<'a>(all: &'a [String], generic: &'static [&str]) -> impl Iterator<Item = &'a String> {
     all.iter()
         .filter(move |l| !generic.iter().any(|g| l.starts_with(g)))

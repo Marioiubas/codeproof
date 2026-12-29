@@ -1101,6 +1101,38 @@ impl Titles {
                 .any(|c| self.can_be(&c.title, &c.open, &c.file, name).is_some())
     }
 
+    /// Whether a call whose title is put together when it runs, as in a loop,
+    /// can have a result of this title in these suites, or in any (`None`).
+    /// One in a function with a name is left out: that is mostly the wrapper
+    /// which was given the title (`const itDb = (n, f) => it(n, f)`). So is
+    /// what `is_out` names.
+    pub fn can_loop(
+        &self,
+        title: &str,
+        suites: Option<&[String]>,
+        is_out: impl Fn(&Made) -> bool,
+    ) -> bool {
+        let title = squeeze(title);
+        let (mut text, mut cuts) = (String::new(), Vec::new());
+        for suite in suites.into_iter().flatten() {
+            text += &squeeze(suite);
+            text.push(' ');
+            cuts.push(text.len());
+        }
+        let reading = Reading {
+            title: suites.map(|_| text.len()),
+            text: text + &title,
+            cuts,
+            free: suites.is_none(),
+        };
+        near(&self.computed, &title)
+            .flat_map(|alike| alike.at(&[&title]).flat_map(|i| &alike.of[i]))
+            .map(|&i| &self.made[i])
+            .filter(|m| !m.loose && !is_out(m))
+            .take(MOST_MADE)
+            .any(|m| self.can_make(m, &reading).is_some())
+    }
+
     /// The calls that can have made a result which reads as one of these,
     /// and the data file that the title of each can be from. `is_there` says
     /// whether a call can have made something in the file of the result.

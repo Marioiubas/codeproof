@@ -51,7 +51,9 @@ fn timed(run: impl FnOnce()) -> Duration {
 /// has measured 8.7; a quadratic walk takes 16 times as long or more (the
 /// walks this file guards against measured 21-24 times, or hit the limit). Each
 /// size is timed twice and the faster run kept, so a pause of the machine
-/// (other tests run alongside) is not taken for growth.
+/// (other tests run alongside) is not taken for growth. The second run of the
+/// large size can only lower its time, so it is made only when the first took
+/// too long: where that passes, it would pass, too.
 fn scales(what: &str, n: usize, run: impl Fn(usize)) {
     // One measurement at a time: the tests of this file run in parallel,
     // and a small run timed alone against a large run timed beside three
@@ -60,10 +62,13 @@ fn scales(what: &str, n: usize, run: impl Fn(usize)) {
     let _alone = TIMING.lock().unwrap_or_else(|e| e.into_inner());
     // Warm up allocators and the grammar.
     run(n / 16 + 1);
-    let best = |size: usize| timed(|| run(size)).min(timed(|| run(size)));
-    let small = best(n);
-    let large = best(4 * n);
+    let time = |size: usize| timed(|| run(size));
+    let small = time(n).min(time(n));
     let floor = small.max(Duration::from_millis(20));
+    let mut large = time(4 * n);
+    if large >= limit() || large >= floor * 12 {
+        large = large.min(time(4 * n));
+    }
     eprintln!("{what}: n={n} {small:?}, 4n={} {large:?}", 4 * n);
     assert!(
         large < limit(),

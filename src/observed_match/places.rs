@@ -8,7 +8,7 @@ use crate::language::Language;
 use crate::model::TestCase;
 use regex::Regex;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -21,7 +21,27 @@ fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a valid pattern")
 }
 
+thread_local! {
+    /// Files that are read otherwise than they are, by their paths.
+    static INSTEAD: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// What `ask` says if these files had these texts.
+pub(crate) fn reading<T>(texts: BTreeMap<String, String>, ask: impl FnOnce() -> T) -> T {
+    struct Back(BTreeMap<String, String>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            INSTEAD.with_borrow_mut(|of| std::mem::swap(of, &mut self.0));
+        }
+    }
+    let _back = Back(INSTEAD.replace(texts));
+    ask()
+}
+
 pub(super) fn read(root: &Path, rel: &str) -> Option<String> {
+    if let Some(text) = INSTEAD.with_borrow(|of| of.get(rel).cloned()) {
+        return Some(text);
+    }
     crate::confined::read_confined(root, &root.join(rel), MOST_BYTES)
         .ok()
         .map(|b| String::from_utf8_lossy(&b).into_owned())

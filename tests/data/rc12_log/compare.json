@@ -1,0 +1,35 @@
+{
+ "id": "model.regression.exact_match",
+ "title": "m vs prod: change in exact_match on t",
+ "kind": "statistical",
+ "verdict": "pass",
+ "measurements": {
+  "baseline_errors": 0.0,
+  "baseline_missing": 0.0,
+  "baseline_only_correct": 12.0,
+  "baseline_score": 0.975,
+  "candidate_errors": 0.0,
+  "candidate_missing": 0.0,
+  "candidate_only_correct": 7.0,
+  "candidate_score": 0.9625,
+  "max_regression": 0.05,
+  "mcnemar_p": 0.3592834472656248,
+  "min_samples": 30.0,
+  "n": 400.0,
+  "scored_pairs": 400.0
+ },
+ "estimate": {
+  "metric": "delta_exact_match",
+  "value": -0.0125,
+  "lower": -0.037196615326683974,
+  "upper": 0.010874845867510887,
+  "confidence": 0.95,
+  "n": 400,
+  "trials": 1,
+  "method": "exact-paired-restricted-estimate",
+  "dataset_digest": "sha256:55ebe46f29288b2ce57419eb62fd6315e484aa25fff49c738556d72ecebb31ec"
+ },
+ "reasons": [
+  "Δexact_match -0.013 [-0.037, +0.011] at 95%, tolerated drop 0.05; McNemar p=0.359 (12 vs 7 discordant pairs)"
+ ]
+}

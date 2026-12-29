@@ -8130,7 +8130,7 @@
     "test_mem.py": "from test_pay import T\nfrom lib import with_store\n@with_store(5)\nclass Q(T):\n    def test_b(self):\n        self.assertEqual(charge(5), 5)\n"
    },
    "exit": 0,
-   "tests": 1,
+   "tests": 2,
    "findings": []
   },
   "py_base_param": {

@@ -120,7 +120,12 @@ pub(crate) fn record_test(
             file,
             t.node,
             &name,
-            format!("Test `{name}` has no non-tautological assertions"),
+            format!(
+                "Test `{name}` has no non-tautological assertions{}",
+                (t.body.filter(|_| family == Family::CSharp))
+                    .and_then(|b| super::cs_tasks::advice(b, source, &h.coroutines))
+                    .unwrap_or_default()
+            ),
             source,
         ));
     }

@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/served.rs"]
+mod served;
+
 #[derive(Default)]
 struct Case<'a> {
     name: &'a str,
@@ -113,25 +116,22 @@ fn write(dir: &Path, rel: &str, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
-/// The report of `verify` on a case, whose command gives what was recorded.
-fn report(case: &Case) -> Value {
-    let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path();
+/// The project of a case, whose command gives what was recorded with `print`.
+fn project(case: &Case, print: &str) -> tempfile::TempDir {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
     for (path, text) in &case.files {
         write(dir, path, text);
     }
-    // Git prints the recorded text: no other tool is needed.
     let mut run = Vec::new();
     for (i, (path, text)) in case.reports.iter().enumerate() {
         write(dir, &format!("recorded/{i}"), &of_today(text));
-        if let Some((above, _)) = path.rsplit_once('/') {
-            run.push(format!("mkdir -p {above}"));
-        }
-        run.push(format!("git show :recorded/{i} > {path}"));
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        run.push(format!("{print}recorded/{i} > {path}"));
     }
     if !case.console.is_empty() {
         write(dir, "recorded/console", &case.console);
-        run.push("git show :recorded/console".to_string());
+        run.push(format!("{print}recorded/console"));
     }
     let mut command = run.join(" && ");
     if !case.command.is_empty() {
@@ -154,14 +154,27 @@ fn report(case: &Case) -> Value {
         );
     }
     write(dir, "codeproof.toml", &toml);
+    project
+}
+
+/// The report of `verify` on a case. What it is about has nothing to do with
+/// git, so the project is in no repository: see `support/served.rs`.
+fn report(case: &Case) -> Value {
+    served::verify(project(case, "cat ").path())
+}
+
+/// The same with the whole command, in a repository whose files git prints.
+fn report_of_command(case: &Case) -> Value {
+    let project = project(case, "git show :");
+    let dir = project.path();
     git(dir, &["init", "-q", "-b", "main"]);
     git(dir, &["add", "-A", "-f"]);
-    let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+    let mut verify = Command::new(env!("CARGO_BIN_EXE_codeproof"));
+    verify
         .args(["--color", "never", "verify", ".", "--format", "json"])
         .current_dir(dir)
-        .env_remove("GOFLAGS")
-        .output()
-        .unwrap();
+        .env_remove("GOFLAGS");
+    let o = verify.output().unwrap();
     serde_json::from_slice(&o.stdout)
         .unwrap_or_else(|e| panic!("{}: {e}: {}", case.name, String::from_utf8_lossy(&o.stderr)))
 }
@@ -185,6 +198,7 @@ fn check(text: &str, least: usize) {
     let cases = cases(text);
     assert!(cases.len() >= least, "{} cases", cases.len());
     let wrong = std::sync::Mutex::new(Vec::new());
+    served::hold();
     std::thread::scope(|s| {
         for part in cases.chunks(cases.len().div_ceil(4)) {
             let wrong = &wrong;
@@ -211,6 +225,24 @@ fn check(text: &str, least: usize) {
     });
     let wrong = wrong.into_inner().unwrap();
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+// Every case of these files is judged in no repository, by a process that
+// judges many. The whole command says the same of it in a repository.
+#[test]
+fn a_case_is_judged_the_same_by_the_command_in_a_repository() {
+    for text in [
+        include_str!("data/rc9_match/node.txt"),
+        include_str!("data/rc9_match/python.txt"),
+        include_str!("data/rc9_match/skips.txt"),
+    ] {
+        for case in cases(text).iter().step_by(8) {
+            let (one, other) = (report(case), report_of_command(case));
+            for part in ["requirements", "findings", "verdict"] {
+                assert_eq!(one[part], other[part], "{}: {part}", case.name);
+            }
+        }
+    }
 }
 
 // O1: a title that another file has written out was taken for one of that
@@ -420,6 +452,10 @@ fn credits(
 // @req(CP-76)
 #[test]
 fn the_paths_of_one_run_tell_where_it_started() {
+    // Each run is a project of its own, in no repository.
+    if !served::is_without_git() {
+        return served::again_without_git("the_paths_of_one_run_tell_where_it_started");
+    }
     let data: Value = serde_json::from_str(include_str!("data/rc9_match/sessions.json")).unwrap();
     let (mut wrong, mut ran, mut open) = (Vec::new(), 0, 0);
     let runs = data["runs"].as_array().unwrap();
@@ -873,8 +909,13 @@ fn judge_in(made: &Made) -> (Vec<String>, f64) {
     (wrong, took)
 }
 
-fn judge_all(all: &[Made], least: usize) {
+/// Judges all that the test `name` makes, in a process without git: these
+/// projects are in no repository, and that is asked twice of each.
+fn judge_all(name: &str, all: &[Made], least: usize) {
     assert!(all.len() >= least, "{} layouts", all.len());
+    if !served::is_without_git() {
+        return served::again_without_git(name);
+    }
     let wrong = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|s| {
         for part in all.chunks(all.len().div_ceil(4)) {
@@ -1148,7 +1189,7 @@ fn no_layout_of_two_titles_credits_the_wrong_one() {
             }
         }
     }
-    judge_all(&all, 1000);
+    judge_all("no_layout_of_two_titles_credits_the_wrong_one", &all, 1000);
 }
 
 // Two Python classes that have a test of one name, their own or from a base.
@@ -1314,7 +1355,7 @@ fn no_layout_of_two_classes_credits_the_wrong_one() {
             }
         }
     }
-    judge_all(&all, 500);
+    judge_all("no_layout_of_two_classes_credits_the_wrong_one", &all, 500);
 }
 
 // The file that a crate declares as a module, and one that looks like it.
@@ -1428,7 +1469,7 @@ fn no_layout_of_a_module_credits_the_wrong_file() {
             }
         }
     }
-    judge_all(&all, 100);
+    judge_all("no_layout_of_a_module_credits_the_wrong_file", &all, 100);
 }
 
 // Go packages with a test of one name, one of which is not in the list, and
@@ -1603,7 +1644,7 @@ fn no_layout_of_two_packages_credits_the_wrong_one() {
             });
         }
     }
-    judge_all(&all, 100);
+    judge_all("no_layout_of_two_packages_credits_the_wrong_one", &all, 100);
 }
 
 // A Go result that has only the last part of its package was credited although

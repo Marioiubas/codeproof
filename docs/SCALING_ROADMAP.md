@@ -1092,13 +1092,32 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **The fixes are large again:** about 10,000 lines of source. New code is where a part of each audit's findings came from.
 - **Two lows are open and documented** (A4, A5), and eleven findings are closed with a limit that the audit document names.
 - **Behaviour that is stricter than in rc.10** is listed under "Changed" in the changelog. The ones most likely to need action: the level that the strict gate asks for, two requirements with the same id, and quiet runners in commands that can lose an exit code.
-- **Follow-up audit of rc.11, soak and external review:** not started.
+- **Follow-up audit of rc.11:** done; it did not meet criterion 1 either (rc.12). Soak and external review: not started.
+
+### v1.0.0-rc.12: Tenth audit closure
+
+**Theme.** Close the follow-up audit of rc.11 that 1.0 criterion 1 asks for.
+
+**Deliverables**
+- An audit over the same four areas, run against rc.11, with the severities of the audits before and an independent verifier per area.
+- Every confirmed high fixed with a regression test; every medium fixed or documented.
+- An independent review of each set of fixes, and of all of them together.
+
+**Acceptance criteria.** Requirement CP-79 and [AUDIT_1.0_RC11.md](AUDIT_1.0_RC11.md): no confirmed high is left open.
+
+**Status: shipped.** Deviations:
+- **rc.11 did not meet criterion 1.** Four highs were confirmed; all are older than rc.11.
+- **The number of highs is 7, 11, 19, 17, 17, 11, 9, 7, 8, 4.** It is the lowest so far, and no proof that the next audit finds none.
+- **The reviews found seven highs that fixes had brought in,** all of them credit for tests that check nothing. They were fixed before the sets were joined.
+- **The fixes are large again:** about 10,000 lines of source.
+- **Behaviour that is stricter than in rc.11** is listed under "Changed" in the changelog. The ones most likely to need action: skipped tests that a requirement names, checkers in the command that mutation runs, one run for two members, and a new baseline for `codeproof compare`.
+- **Follow-up audit of rc.12, soak and external review:** not started.
 
 ### 1.0 criterion → version
 
 | 1.0 criterion | Work in |
 |---|---|
-| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19), rc.5 (17), rc.6 (17), rc.7 (11), rc.9 (9), rc.10 (7) and rc.11 (8); open until a follow-up audit finds no high |
+| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19), rc.5 (17), rc.6 (17), rc.7 (11), rc.9 (9), rc.10 (7), rc.11 (8) and rc.12 (4); open until a follow-up audit finds no high |
 | 2. Stable contracts | 0.35 (schemas, deprecation, API surface); frozen in rc.1 |
 | 3. Accuracy, honestly reported | 0.36 (every rule measured), 0.37 (parity, external held-out corpus) |
 | 4. Scale | 0.28/0.29 (met for cold and warm scans); 0.37 (warm index reuse); 0.38 (deterministic output on three platforms) |

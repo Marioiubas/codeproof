@@ -23,6 +23,9 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/served.rs"]
+mod served;
+
 #[derive(Default)]
 struct Case<'a> {
     name: &'a str,
@@ -127,25 +130,22 @@ fn write(dir: &Path, rel: &str, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
-/// The report of `verify` on a case, whose command gives what was recorded.
-fn report(case: &Case) -> Value {
-    let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path();
+/// The project of a case, whose command gives what was recorded with `print`.
+fn project(case: &Case, print: &str) -> tempfile::TempDir {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
     for (path, text) in &case.files {
         write(dir, path, text);
     }
-    // Git prints the recorded text: no other tool is needed.
     let mut run = Vec::new();
     for (i, (path, text)) in case.reports.iter().enumerate() {
         write(dir, &format!("recorded/{i}"), &of_today(text));
-        if let Some((above, _)) = path.rsplit_once('/') {
-            run.push(format!("mkdir -p {above}"));
-        }
-        run.push(format!("git show :recorded/{i} > {path}"));
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        run.push(format!("{print}recorded/{i} > {path}"));
     }
     if !case.console.is_empty() {
         write(dir, "recorded/console", &case.console);
-        run.push("git show :recorded/console".to_string());
+        run.push(format!("{print}recorded/console"));
     }
     let mut command = run.join(" && ");
     if !case.command.is_empty() {
@@ -169,14 +169,27 @@ fn report(case: &Case) -> Value {
         );
     }
     write(dir, "codeproof.toml", &toml);
+    project
+}
+
+/// The report of `verify` on a case. What it is about has nothing to do with
+/// git, so the project is in no repository: see `support/served.rs`.
+fn report(case: &Case) -> Value {
+    served::verify(project(case, "cat ").path())
+}
+
+/// The same with the whole command, in a repository whose files git prints.
+fn report_of_command(case: &Case) -> Value {
+    let project = project(case, "git show :");
+    let dir = project.path();
     git(dir, &["init", "-q", "-b", "main"]);
     git(dir, &["add", "-A", "-f"]);
-    let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+    let mut verify = Command::new(env!("CARGO_BIN_EXE_codeproof"));
+    verify
         .args(["--color", "never", "verify", ".", "--format", "json"])
         .current_dir(dir)
-        .env_remove("GOFLAGS")
-        .output()
-        .unwrap();
+        .env_remove("GOFLAGS");
+    let o = verify.output().unwrap();
     serde_json::from_slice(&o.stdout)
         .unwrap_or_else(|e| panic!("{}: {e}: {}", case.name, String::from_utf8_lossy(&o.stderr)))
 }
@@ -210,6 +223,7 @@ fn check(text: &str, least: usize) {
     let cases = cases(text);
     assert!(cases.len() >= least, "{} cases", cases.len());
     let wrong = std::sync::Mutex::new(Vec::new());
+    served::hold();
     std::thread::scope(|s| {
         for part in cases.chunks(cases.len().div_ceil(4)) {
             let wrong = &wrong;
@@ -232,6 +246,43 @@ fn check(text: &str, least: usize) {
     });
     let wrong = wrong.into_inner().unwrap();
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+// The other tests of this file judge their cases by a process that judges
+// many. The whole command says the same, of what is proven and of what is not.
+#[test]
+fn a_case_is_judged_the_same_by_the_command() {
+    for text in [
+        include_str!("data/rc7_outputs/go_build.txt"),
+        include_str!("data/rc7_outputs/heirs.txt"),
+        include_str!("data/rc7_outputs/skips.txt"),
+        include_str!("data/rc7_outputs/node.txt"),
+    ] {
+        let all = cases(text);
+        let has = |c: &Case, word: &str| c.tests.iter().any(|(w, _)| *w == word);
+        let both = all.iter().find(|c| has(c, "ran") && has(c, "no"));
+        let case = both.expect("a case with a test that ran and one that did not");
+        let project = project(case, "cat ");
+        let o = served::quiet(Command::new(env!("CARGO_BIN_EXE_codeproof")))
+            .args(["--color", "never", "verify", ".", "--format", "json"])
+            .current_dir(project.path())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        let said: Value = serde_json::from_slice(&o.stdout)
+            .unwrap_or_else(|e| panic!("{}: {e}: {err}", case.name));
+        let served = report(case);
+        for part in ["requirements", "findings", "verdict"] {
+            assert_eq!(said[part], served[part], "{}: {part}", case.name);
+        }
+        for ((expected, test), r) in case
+            .tests
+            .iter()
+            .zip(said["requirements"].as_array().unwrap())
+        {
+            assert!(says(r, expected), "{}: {test}: {r:#}", case.name);
+        }
+    }
 }
 
 // O4: a file that Go never builds was taken for one that ran, and one that it builds for one that did not.
@@ -434,7 +485,7 @@ fn go_case(name: &'static str) -> Case<'static> {
 fn compare_and_render_refuse_a_report_with_an_added_field() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    let good = report(&go_case("field"));
+    let good = report_of_command(&go_case("field"));
     write(dir, "good.json", &good.to_string());
     for (at, name) in [("", "note"), ("/requirements/0", "approved_by")] {
         let mut bad = good.clone();
@@ -496,7 +547,7 @@ fn a_credential_in_a_title_is_redacted_wherever_the_test_is_named() {
     let source = format!(
         "import {{ test }} from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport {{ two }} from \"./a.js\";\n\n// @req(X-1)\ntest(\"accepts {token}\", () => {{ assert.equal(two(), 2); }});\n\n// @req(X-1)\ntest(\"refuses {token}\", () => {{ two(); }});\n\n// @req(Y-1)\ntest(\"plain\", () => {{ assert.equal(two(), 2); }});\n"
     );
-    let report = report(&Case {
+    let report = report_of_command(&Case {
         name: "secret",
         tests: vec![("no", "@X-1"), ("ran", "@Y-1")],
         files: vec![
@@ -624,7 +675,7 @@ fn a_refused_subtest_is_named() {
         ),
     ] {
         let case = cases.iter().find(|c| c.name == name).expect(name);
-        let reasons = report(case)["requirements"][1]["reasons"].to_string();
+        let reasons = report_of_command(case)["requirements"][1]["reasons"].to_string();
         assert!(reasons.contains(says), "{name}: {reasons}");
     }
 }

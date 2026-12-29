@@ -35,6 +35,7 @@ mod outside;
 mod paths;
 mod places;
 mod reporters;
+mod rootdir;
 mod rows;
 mod sessions;
 mod skips;
@@ -48,6 +49,7 @@ pub(crate) use advice::{
 };
 pub(crate) use finished::Finished;
 pub(crate) use go_build::is_for_one_platform;
+pub(crate) use places::reading;
 pub(crate) use skips::{CanSkip, Skipped, of as skipped_of, read as read_skips};
 
 use crate::analyzer::subtests::Focus;
@@ -391,8 +393,8 @@ const OTHER_CRATE: &str = "several files of the project can have a test of this 
 const ONLY_AS_SUITE: &str = "the report shows it only as the suite of its subtests, which does not tell whether it was skipped or is marked `todo` itself. Use node's `tap` reporter";
 const A_SUITE: &str = "a suite of the project can have its title, and the result can be that of the suite. Give the test a title of its own";
 const SKIPPED_TOO: &str = "in one run of its suite the results have a skip and a pass under its name, and do not tell which of the two is its own. Give the test and the cases beside it names of their own";
-const OUTSIDE_FILE: &str = "the command starts the runner outside of this project, and the path in its result is that of a file in another directory there, too. Start the runner in the directory of this project";
-const OUTSIDE_NAME: &str = "the command starts the runner outside of this project, and its result names no file, so it can be that of a test of another member. Start the runner in the directory of this project";
+const OUTSIDE_FILE: &str = "the command runs tests outside of this project, too, and the path in its result can be that of a file there. Run the tests of this project by a command of their own that starts in its directory and is given no other one, with a results file of their own";
+const OUTSIDE_NAME: &str = "the command starts the runner outside of this project or gives it files that are none of its own, and its result names no file, so it can be that of a test there. Start the runner in the directory of this project, and give it only the tests of the project";
 const OTHER_FILE: &str = "its result names no file, and a test of another file can have its title";
 const UNNAMED_CASES: &str = "the report calls its cases `[1] …` or `repetition 1 of …` without the name of the test, and does not have as many that passed as the class has such tests, with those that it inherits. Put `{displayName}` in the name of the cases (`junit.jupiter.params.displayname.default`, `@RepeatedTest(value = 3, name = \"{displayName} {currentRepetition}\")`)";
 
@@ -434,6 +436,208 @@ fn computed_like(test: &TestCase, other: &TestCase, itself: bool) -> String {
     format!(
         "the title of the test in line {line} of {file} is put together when it runs and can be the same, and the result does not tell which of {of} it is of. Give the test a title or a suite of its own"
     )
+}
+
+/// For each of these calls, whether it is a test whose result shows that it
+/// passed: `passes` are what [`match_results_about`] found so. A result that
+/// is called like the call is of it whatever else can have such a title, as
+/// long as nothing else is known that has it too, and no result of that name
+/// is a skip or a failure. Others that have it are a call of the project,
+/// `all`, a test in another language, and one in a loop. A result that names
+/// another test file, or a file in another language, is none of the call.
+pub(crate) fn calls_that_passed(
+    root: &Path,
+    command: Option<&str>,
+    obs: &ObservedTests,
+    calls: &[(&TestCase, &crate::analyzer::TitledCall, bool)],
+    all: &[crate::analyzer::TitledCall],
+    tests: &[TestCase],
+) -> Vec<bool> {
+    let language = |file: &str| Language::from_path(Path::new(file));
+    let kin = |file: &str| match language(file) {
+        l if is_script(l) => "script".to_string(),
+        l => format!("{l:?}"),
+    };
+    let stem = |file: &str| {
+        let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+        format!("{}.*", name.split('.').next().unwrap_or(name))
+    };
+    let files = calls.iter().map(|(t, ..)| t.file.as_str());
+    let files = files.chain(tests.iter().map(|t| t.file.as_str()));
+    let outside = outside::Outside::new(Some(root), command, obs, files);
+    let plain = |s: &str| squeeze(s).replace(" > ", " ").replace(" \u{203a} ", " ");
+    let lengths = calls.iter().map(|(t, ..)| plain(&t.name).len()).collect();
+    let mut against = HashSet::new();
+    // By their names, the file and the suites of passes, if they are told.
+    let mut passed: HashMap<String, BTreeSet<(String, String)>> = HashMap::new();
+    for r in &all_results(obs) {
+        let name = plain(r.name);
+        if r.outcome != Outcome::Passed || r.both {
+            let keys = keys(&name, &lengths);
+            against.extend(keys.iter().map(str::to_string));
+            continue;
+        }
+        let whose = outside.whose(r.file, (r.within, r.suites), false);
+        if !matches!(
+            whose,
+            Some(outside::Whose::Others | outside::Whose::Nameless)
+        ) {
+            let said = JsResult::new(r);
+            let file = match (said.file, outside.own_or_like(said.file)) {
+                ("", _) => String::new(),
+                // A build can have moved it.
+                (moved, None) => stem(moved),
+                (_, Some(own)) if Language::is_test_file(Path::new(&own)) => own,
+                // That of the wrapper, which calls `it` for the call.
+                (_, Some(own)) => kin(&own),
+            };
+            let of = match said.class.is_empty() {
+                true => said.said,
+                false => said.class,
+            };
+            let of = plain(&of.replace(BETWEEN, " "));
+            passed.entry(name).or_default().insert((file, of));
+        }
+    }
+    let mut same: HashMap<&str, Vec<&crate::analyzer::TitledCall>> = HashMap::new();
+    for c in all {
+        same.entry(&c.title).or_default().push(c);
+    }
+    let mut spoken: HashMap<&str, BTreeSet<String>> = HashMap::new();
+    for t in tests {
+        spoken.entry(&t.name).or_default().insert(kin(&t.file));
+    }
+    let project = Project::new(Some(root), tests);
+    let one = |(test, call, passes): &(&TestCase, &crate::analyzer::TitledCall, bool)| {
+        let (title, suites) = (plain(&call.title), plain(&call.suites.join(" ")));
+        let kin = kin(&test.file);
+        let files = [&test.file, "", &kin, &stem(&test.file)];
+        let in_file = |file: &str, name: &str, suites: &str| {
+            let at = (file.to_string(), suites.to_string());
+            passed.get(name).is_some_and(|of| of.contains(&at))
+        };
+        let is = |suites: &str| files.iter().any(|f| in_file(f, &title, suites));
+        let joined = passed.get(&format!("{suites} {title}"));
+        let joined = joined.is_some_and(|of| of.iter().any(|(f, _)| files.contains(&&**f)));
+        let told = !suites.is_empty() && (is(&suites) || joined);
+        let others = same.get(&*call.title).into_iter().flatten();
+        let others = others.filter(|c| !told || c.suites == call.suites).count();
+        let sure = in_file(&test.file, &title, &suites) || in_file(&test.file, &title, "");
+        let spoken = spoken.get(&*call.title);
+        let foreign = !sure && spoken.is_some_and(|of| of.iter().any(|k| *k != kin));
+        let can_loop = || {
+            let around = told.then_some(&call.suites[..]);
+            // The call itself: `it.prop([a])("pays", …)`.
+            let is_out = |m: &titles::Made| match *m.file == *test.file {
+                true => m.line == call.line,
+                false => sure,
+            };
+            let titles = project.titles().filter(|_| is_script(language(&test.file)));
+            titles.is_some_and(|t| t.can_loop(&call.title, around, is_out))
+        };
+        can_print(&obs.formats, language(&test.file))
+            && !against.contains(&title)
+            && others < 1 + usize::from(call.is_test)
+            && !foreign
+            && (*passes || told || is(""))
+            && !can_loop()
+    };
+    calls.iter().map(one).collect()
+}
+
+/// The Ruby tests in one of the suites `of`, of a file, that passed as the
+/// results say, each on its own or with those of which it is one. What declares such a suite can put words before its title or
+/// leave one out (`path "/a"`, `post "Pays"`: `/a post pays`), so the most of
+/// the words around a test and in its title tell whose a result is. All around the tests is in
+/// their scopes; `of` and what is in `known` has to be there.
+pub(crate) fn ruby_tests_that_passed<'t>(
+    obs: &ObservedTests,
+    placed: &'t [TestCase],
+    known: &[TestCase],
+    of: &BTreeSet<(&str, &str)>,
+) -> Vec<Vec<&'t TestCase>> {
+    let words = |s: &str| format!(" {} ", squeeze(s));
+    let count = |s: &str| s.split_whitespace().count();
+    let mut by_title: HashMap<String, Vec<usize>> = HashMap::new();
+    // The titles around each, how many words they have, and whether they have
+    // to be there.
+    let mut around: HashMap<usize, Vec<(String, usize, bool)>> = HashMap::new();
+    for (i, t) in placed.iter().enumerate() {
+        if language(t) == Some(Language::Ruby) {
+            by_title.entry(words(&t.name)).or_default().push(i);
+            let scope = t.scope.iter().map(|s| {
+                let must = known[i].scope.contains(s) || of.contains(&(&t.file, s));
+                (words(s), count(s), must)
+            });
+            around.insert(i, scope.collect());
+        }
+    }
+    // The results that each of them has. One that is there twice is of a second
+    // run, as far as anybody can tell.
+    let mut out: BTreeMap<Vec<usize>, BTreeSet<String>> = BTreeMap::new();
+    if by_title.is_empty() {
+        return Vec::new();
+    }
+    for r in &all_results(obs) {
+        if r.outcome != Outcome::Passed || r.both {
+            continue;
+        }
+        let whole = [r.suites, &[r.name.to_string()]].concat().join(" ");
+        let whole = words(&whole);
+        let ends = whole.match_indices(' ').map(|(i, _)| &whole[i..]);
+        let file = r.file.trim_start_matches("./");
+        // How many words of it are there, in their order; `None` where a
+        // title is not that has to be.
+        let fit = |i: usize, before: &str, words_in_title: usize| {
+            let t = &placed[i];
+            if !(file.is_empty() || file == t.file) {
+                return None;
+            }
+            // The title itself can have words of a suite.
+            let (mut rest, mut found) = (before, words_in_title);
+            for (s, n, must) in &around[&i] {
+                match rest.find(&**s) {
+                    Some(at) => {
+                        // The blank behind it is the one before the next.
+                        rest = &rest[at + s.len() - 1..];
+                        found += n;
+                    }
+                    None if *must => return None,
+                    None => {}
+                }
+            }
+            Some((found, i))
+        };
+        let fits = ends.flat_map(|end| {
+            let before = &whole[..whole.len() - end.len() + 1];
+            let n = count(end);
+            let of = by_title.get(end).into_iter().flatten();
+            of.filter_map(move |i| fit(*i, before, n))
+        });
+        let fits: Vec<(usize, usize)> = fits.collect();
+        let most = fits.iter().map(|(n, _)| *n).max();
+        let best = fits.iter().filter(|(n, _)| Some(*n) == most);
+        let best: BTreeSet<usize> = best.map(|(_, i)| *i).collect();
+        if !best.is_empty() {
+            let of = out.entry(best.into_iter().collect()).or_default();
+            of.insert(whole);
+        }
+    }
+    let mut of = Vec::new();
+    for (which, results) in out {
+        let which: Vec<&TestCase> = which.into_iter().map(|i| &placed[i]).collect();
+        // As many as there are: each has one.
+        match results.len() >= which.len() {
+            true => of.extend(which.into_iter().map(|t| vec![t])),
+            false => of.push(which),
+        }
+    }
+    of
+}
+
+/// Whether the results name tests in the language of `file`.
+pub(crate) fn names_tests(obs: &ObservedTests, file: &str) -> bool {
+    can_print(&obs.formats, Language::from_path(Path::new(file))) && !all_results(obs).is_empty()
 }
 
 /// What results are read for.
@@ -492,17 +696,20 @@ fn match_all(
     let named = langs.iter().any(|l| outside::has_whole_classes(*l));
     // Cargo and Go name the crate or the package, and another member can have
     // one of that name.
-    let elsewhere = [("libtest", Language::Rust), ("go-test", Language::Go)]
-        .iter()
-        .any(|(f, lang)| obs.formats.iter().any(|of| of == f) && outside.is_elsewhere(*lang));
+    let native = [("libtest", Language::Rust), ("go-test", Language::Go)];
+    let native: Vec<Language> = { native.into_iter() }
+        .filter(|(f, _)| obs.formats.iter().any(|of| of == f))
+        .map(|(_, lang)| lang)
+        .collect();
+    let of_package = |r: &Seen<'_>| {
+        let name = r.within.first().filter(|_| has_place(r, &langs))?;
+        native.iter().find_map(|l| outside.of_package(name, *l))
+    };
     // Those of another member, and passes that can be: see [`outside`].
     let mut nameless = false;
     let mut whose = Vec::new();
     seen.retain(|r| {
-        let of = match elsewhere && has_place(r, &langs) {
-            true => Some(outside::Whose::Others),
-            false => outside.whose(r.file, (r.within, r.suites), python),
-        };
+        let of = of_package(r).or_else(|| outside.whose(r.file, (r.within, r.suites), python));
         let keeps = match of {
             Some(outside::Whose::Others) => false,
             Some(outside::Whose::Nameless) => {
@@ -519,6 +726,7 @@ fn match_all(
         }
         keeps
     });
+    count_passes(obs, &outside, &seen, &mut whose);
     let places = outside.clone();
     let tree = Tree::new(project, command, (obs, outside), &seen, tests, &langs);
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
@@ -808,6 +1016,10 @@ fn match_all(
     // One that ran shows only by its subtests in node's JUnit report, and in
     // what `spec` prints.
     let live = as_suites(&tree, obs, tests, shared.keys().flatten().copied());
+    let squeezed: Vec<String> = match shared.is_empty() {
+        true => Vec::new(),
+        false => tests.iter().map(|t| squeeze(&t.name)).collect(),
+    };
     for (members, rs) in &shared {
         let said = of_several(members, rs, &seen, tests, &tree);
         // The skip can be that of a test in a suite that was skipped as a
@@ -834,20 +1046,21 @@ fn match_all(
                     before if before == said => said,
                     _ => Observation::Ambiguous,
                 };
+                // Said once: a list of members can be long, and be there for
+                // each of many results.
+                if by_test[t] != Observation::Ambiguous || why.contains_key(&t) {
+                    continue;
+                }
                 // One of another name is not found by the name of this one.
                 let is_open = |i: usize| tree.titles().is_some_and(|t| t.is_computed(i));
                 let mut others = members.iter().filter(|&&m| {
-                    is_script(langs[t])
-                        && is_script(langs[m])
-                        && squeeze(&tests[m].name) != squeeze(&tests[t].name)
+                    is_script(langs[t]) && is_script(langs[m]) && squeezed[m] != squeezed[t]
                 });
                 let first = others.clone().next();
                 let other = others.find(|&&m| is_open(m)).or(first);
-                if let Some(&m) = other.filter(|_| by_test[t] == Observation::Ambiguous) {
-                    why.entry(t).or_insert_with(|| {
-                        let itself = is_open(t) && !is_open(m);
-                        computed_like(&tests[t], &tests[m], itself)
-                    });
+                if let Some(&m) = other {
+                    let itself = is_open(t) && !is_open(m);
+                    why.insert(t, computed_like(&tests[t], &tests[m], itself));
                 }
             }
         }
@@ -955,6 +1168,45 @@ fn match_all(
         },
     };
     (out, nameless)
+}
+
+/// Where a file of the project and others outside can have a result, it is of
+/// the project if more passed under its name than there are others, and none
+/// did anything else.
+fn count_passes(
+    obs: &ObservedTests,
+    outside: &outside::Outside,
+    seen: &[Seen<'_>],
+    whose: &mut [Option<outside::Whose>],
+) {
+    let is_unclear = |w: &Option<outside::Whose>| matches!(w, Some(outside::Whose::Unclear(_)));
+    if !whose.iter().any(is_unclear) {
+        return;
+    }
+    // Those of several runs or files can be one test, shown twice.
+    let is_other = |r: &&Seen<'_>| r.outcome != Outcome::Passed;
+    let others = seen.iter().filter(is_other);
+    let others: HashSet<_> = others.map(|r| (r.file, r.within, r.name)).collect();
+    for (r, w) in seen.iter().zip(whose) {
+        let Some(outside::Whose::Unclear(doubt)) = w else {
+            continue;
+        };
+        // The class that it is in, or else the function: a module is no class.
+        let function = r.name.split("::").next().unwrap_or(r.name);
+        let own = doubt.own.clone().unwrap_or_default();
+        let module = Path::new(&own).file_stem().and_then(|m| m.to_str());
+        let class = r.within.last().and_then(|w| w.rsplit('.').next());
+        let class = class.filter(|c| Some(*c) != module);
+        let name = class.unwrap_or(function).split('[').next();
+        let name = name.unwrap_or_default();
+        let at = r.within.first().map_or(r.file, String::as_str);
+        let passed = obs.hints.passes.get(&format!("{at}::{}", r.name));
+        let passed = passed.map_or(1, |n| *n as usize);
+        let other = others.contains(&(r.file, r.within, r.name));
+        if !other && outside.passed_here(doubt, name, passed) {
+            *w = doubt.own.clone().map(outside::Whose::Own);
+        }
+    }
 }
 
 /// Whether output of these formats can have a test in `lang`: some are of
@@ -2529,7 +2781,7 @@ impl<'a> Tree<'a> {
         langs: &[Option<Language>],
     ) -> Option<&'static str> {
         match whose {
-            Some(outside::Whose::Unclear) => Some(OUTSIDE_FILE),
+            Some(outside::Whose::Unclear(_)) => Some(OUTSIDE_FILE),
             Some(outside::Whose::Nameless) if !has_place(r, langs) => {
                 let is_sure = |&t: &usize| {
                     outside::has_whole_classes(langs[t])

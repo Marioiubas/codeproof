@@ -1,5 +1,71 @@
 # Changelog
 
+## [1.0.0-rc.12] - 2026-12-29
+
+Tenth audit closure. The follow-up audit of rc.11, over the same four areas and with every finding re-checked by an independent verifier, confirmed four high-severity defects. **rc.11 did not meet the first 1.0 criterion.** All four are fixed with regression tests, and so is a fifth that the verifiers put just below "high"; the medium and low findings are fixed or documented. None of the four came with rc.11. Findings, method and what is not covered: [docs/AUDIT_1.0_RC11.md](docs/AUDIT_1.0_RC11.md). The fixes are new code, so the criterion stays open until an audit of rc.12 finds no high-severity issue. The soak and the external review have not started.
+
+### Changed
+These can change a verdict or an exit code. **After the upgrade, make a new baseline report for `codeproof compare`:** against one of rc.11, a skipped mapped test or a suite that failed can show as a regression although nothing changed.
+
+**Skipped tests and evidence levels**
+- **A mapped test that the source skips, and that no result shows passing, keeps its requirement at `traced`,** also when the skip is suppressed with a reason or within `max_skipped_tests`. Up to now the other tests of the requirement spoke for it. The strict gate then escalates, and so does a policy with `min_evidence_level = "tested"`. **Action needed:** run the test, take the tag away, or state `min_level = "traced"`.
+- **`describe.todo` and `suite.todo`,** also `describe.todo('x')` without a function, are skipped tests (`CP002`). With a budget of 0, `verify` ends with 1.
+- **A tag over a test that is commented out, or over a call with a title that is not read as a test** (`itIf(ci)("pays", …)`), keeps the level at `traced` unless a result shows that call passing. Another call with the same title, whatever it is, takes that away: write the test with `it` or `test`. A tag over a suite in which no test is written (`describe("store", () => { contract(); })`), or over a wrapper that changes the title of its suite, keeps the level at `traced` as well: put it over the tests.
+
+**Test runs**
+- **`pytest -q` that prints no sum is inconclusive.** It prints no header, so a run that ended itself with exit code 0 after a failed test passed. The verbosity is read from the command, `PYTEST_ADDOPTS` and the configuration files. A log file that is only shown on failure is no console, and the report says so. The same holds for `python -m unittest`, Bun's `dots` reporter, and several runs in one command. **Action needed** where a `conftest.py` or a plugin takes the sum away: write JUnit XML and name it under `results`.
+- **A loop over the members of a repository** in which points follow the last sum is inconclusive. Write the runs out (`pytest a && pytest b`).
+- **A mutant is killed by a test that failed or by an error that ends a run,** no longer by any exit code. A run that a checker in the same command refused (`mypy . && pytest`) is an infrastructure error, and a score that reaches its floor only without such mutants is `INCONCLUSIVE`. **Action needed:** run type checkers and linters apart from the tests that mutation starts.
+- **`codeproof remote`** says as a limitation that it shows no single test, and the gate warns of it.
+- **The MCP tool `suggest_fixes`** is no longer called read-only where the server may run tests (`--allow-exec`).
+
+**Whose result it is**
+- **One run that is given tests of two members** (`pytest tests ../b`) counts for the project only when the result cannot be the neighbour's. Before, the pass of a test of the same file and name in `../b` covered a skipped one here. The same holds for `unittest -s ../b`, `go test -C`, `cargo --manifest-path`, `mvn -f` and `gradle -p`. **Action needed** where such a run is inconclusive now: one command, with one results file, for each member.
+- **Now inconclusive as well:** a crate or a module of one name in two members that one command tests, and a run that is given more than 64 directories outside.
+- **A run in a directory that the command, a Makefile, a sourced script or a function can set to one outside the project** (`D=../b; cd $D`, `. ./go.sh`) is inconclusive where that one has the same test file. Before, it was credited with a remark. **Action needed** where the run is here: name the directory itself (`cd svc && pytest`).
+- **A list of `unittest -v` on stdout** is no evidence when stderr has the sum of a run.
+- **A test file that git ignores and that the command names** is credited with a remark.
+
+**The gate**
+- **A strict gate that asks for `remediation.*`** leaves a report unresolved when the fix was only judged by a default gate, or when the report is older than rc.12 and does not say. **Action needed:** gate the fix with `gate --strict` and run `codeproof remediation` again.
+- **Probes of `[infra]`** are judged on their own output only; one that times out is stopped with what it started.
+- **Results in a form that is not known** are refused: a `failures` field that is no list (conftest, OPA), a field that is there twice in a request, Prusti numbers that do not agree. A Kani log without its end and a Kyverno summary of an unknown form are inconclusive.
+- **`approve --approved-by`** refuses a name that is empty or cannot be read.
+
+**Static analysis**
+- **New findings:** `.catch(console.error)` and other handlers, whatever their name, that drop the failure of an assertion (`CP003`); Java tests of nothing but their own Mockito mocks (`CP013`); Kotlin mocks of a set-up method that the test itself calls; C# and Go tasks that nobody waits for; Vitest's `{ only: true }`; an unawaited `test.step` of Playwright; `assert [x]` in Python; `expect(() => load()).not.toThrow()` on an async function.
+- **Fewer false findings:** Python overrides that call `super().test_x()`; Java's `assert` where the build leaves it on, with a limitation; Go helpers named `Test…` that take more than the handle; Rust helpers under `#[cfg(test)]`; assertions of `serde_test`, `itertools` and other declared dependencies.
+- **Tests that were not found before:** methods of Python classes that extend a `TestCase` through a class of another file. The number of tests can change.
+
+**Evaluation**
+- **Errors of the baseline no longer hide a regression.** `eval compare` and `eval monitor` counted an item that the baseline could not answer as its wrong answer. Now it is taken both ways, and the result is `INCONCLUSIVE` where that decides. **Action needed:** run the baseline again for the items with errors, and make reports of earlier releases with `baseline_errors` above 0 again; their verdict stays as it was written.
+- **A sliced baseline that records errors only for the whole** makes more slices inconclusive in `eval monitor`.
+- **`eval model` records what it sent:** temperature, seed, token limit, and the SHA-256 and length of a system prompt. The gate warns of a system prompt.
+- **`curl` is called without `~/.curlrc`,** and without a proxy for a server on this machine.
+- **`audit verify-log --witness-key`** reads each key it is given: one that cannot be read is an error. Only `--witnesses N` asks for witnesses.
+
+### Added
+- **The test command is shown without its secrets** in reports, messages and `doctor` (`DB_PASSWORD=…`, `--api-key …`). What is run, and what is signed, is the command as it is written.
+- Answers that a length limit or a content filter cut off are counted and named; `pack install` warns when it installs an older version.
+- Fields in reports, all additive: `baseline_no_answer`, `baseline_empty`, `no_answer`, `empty`, `cut_off`, `fresh_strict`, `forgets`, and the settings of `eval model`.
+- Requirement CP-79 and its tests: `tests/v100_rc12_{accept,log,runs,match,static,tags}_tests.rs`.
+- **Library:** new public fields `Prediction.finish_reason` and `EndpointRun.sent`, and new fields in the analysis of a file. Code that builds these with a literal has to name them.
+
+### Fixed
+- **`X-Api-Key` headers and passwords in URLs** could stand in error messages.
+- **`compare`** took another running time in a message for a regression.
+- **The test suite** takes about 40 % less time on Windows by estimate; the same cases are judged.
+
+### Known limits
+- **A quiet run in a script or behind an echo-less Makefile** can still hide a crash, with a limitation; the strict gate refuses it (level `traced`).
+- **Two remarks do not stop a strict gate:** a command that starts the tests through a program that is not read (tox, just, docker), and one whose arguments are put together when it runs, beside a member with the same test. They are in `limitations`.
+- **A plugin that runs each test several times,** or a `conftest.py` that collects from elsewhere, is not seen when results are told apart.
+- **A stand-in in a Python fixture of a mixin or of a class in another file** can be credited in an override that hands it on.
+- **`gate --log-checkpoint`** does not look at witnesses.
+- All others are in [docs/AUDIT_1.0_RC11.md](docs/AUDIT_1.0_RC11.md#known-limitations).
+
+Test suite growth: 731 to 1920 tests (+162.7%) in 109 binaries, almost all of it regression tests for the ten audits and the reviews of their fixes.
+
 ## [1.0.0-rc.11] - 2026-12-28
 
 Ninth audit closure. The follow-up audit of rc.10, over the same four areas and with every finding re-checked by an independent verifier, confirmed eight high-severity defects. **rc.10 did not meet the first 1.0 criterion.** All eight are fixed with regression tests, and so are two that the review of the joined fixes found in rc.10 as well; the medium and low findings are fixed or documented. None of the eight came with rc.10. Findings, method and what is not covered: [docs/AUDIT_1.0_RC10.md](docs/AUDIT_1.0_RC10.md). The fixes are new code, so the criterion stays open until an audit of rc.11 finds no high-severity issue. The soak and the external review have not started.

@@ -90,6 +90,13 @@ pub(super) fn visit_rust_tests(
     out: &mut FileAnalysis,
 ) {
     let links = crate::walk::Links::new(root);
+    let guards: BTreeSet<&str> = source
+        .split("DerefMut")
+        .skip(1)
+        .filter_map(|rest| rest.trim_start().strip_prefix("for"))
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map(|rest| type_name(rest.trim_start()))
+        .collect();
     crate::walk::preorder(root, |node, _| {
         if node.kind() != "function_item" {
             return Visit::Descend;
@@ -116,7 +123,16 @@ pub(super) fn visit_rust_tests(
                 .child_by_field_name("name")
                 .map(|n| node_text(n, source).trim().to_string())
                 .unwrap_or_else(|| "<unnamed>".to_string());
-            analyze_rust_test_body(body, source, file, &fn_name, has_prod_context, helpers, out);
+            analyze_rust_test_body(
+                body,
+                source,
+                file,
+                &fn_name,
+                has_prod_context,
+                helpers,
+                &guards,
+                out,
+            );
         }
         Visit::Skip
     });
@@ -128,6 +144,15 @@ pub(super) struct RustTestState<'a> {
     /// Locals that code outside the test's straight-line flow can change:
     /// borrowed `&mut`, or assigned inside a closure.
     escaped: BTreeSet<String>,
+    /// The fields that the test has just set to a constant (`o.paid`), until
+    /// anything else runs that may change them.
+    just_set: BTreeSet<String>,
+    /// The locals whose fields are their own: made here, of a type without a
+    /// `DerefMut` in the file. A guard (`let mut g = lock();`) writes to
+    /// something else.
+    made: BTreeSet<&'a str>,
+    /// The types that the file gives a `DerefMut`.
+    guards: &'a BTreeSet<&'a str>,
     /// Closures the test keeps in a local and that assert
     /// (`let check = |x| assert_eq!(f(x), 1);`): calling one is a check.
     checks: BTreeSet<String>,
@@ -139,6 +164,7 @@ pub(super) struct RustTestState<'a> {
     budget: Budget,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn analyze_rust_test_body<'a>(
     body: Node<'a>,
     source: &'a str,
@@ -146,6 +172,7 @@ pub(super) fn analyze_rust_test_body<'a>(
     fn_name: &str,
     has_prod_context: bool,
     helpers: &'a helpers::FileHelpers,
+    guards: &'a BTreeSet<&'a str>,
     out: &mut FileAnalysis,
 ) {
     let mut escaped = BTreeSet::new();
@@ -164,6 +191,9 @@ pub(super) fn analyze_rust_test_body<'a>(
         helpers,
         env: BTreeMap::new(),
         escaped,
+        just_set: BTreeSet::new(),
+        made: BTreeSet::new(),
+        guards,
         checks: BTreeSet::new(),
         leaves,
         asserted_identifiers: BTreeSet::new(),
@@ -249,54 +279,127 @@ pub(super) fn analyze_rust_block<'a>(
 ) {
     let mut w = block.walk();
     for stmt in block.children(&mut w) {
-        match stmt.kind() {
-            "let_declaration" => {
-                let Some(pat) = stmt.child_by_field_name("pattern") else {
-                    continue;
-                };
-                let pat_text = node_text(pat, source).trim();
-                let val_node = stmt.child_by_field_name("value");
-                if pat_text == "_"
-                    && let Some(val) = val_node
-                    && let Some(sym) = rust_ignored_call_symbol(val, source, state.helpers)
-                {
-                    let mut captures = Vec::new();
-                    collect_rust_identifiers(val, source, &mut captures);
-                    taint_rust_mutated_vars(val, source, state);
-                    state.ignored_calls.push((stmt, sym, captures));
-                    continue;
-                }
-                let origin = val_node
-                    .map(|v| eval_rust_expr(v, source, state))
-                    .unwrap_or(ValueOrigin::LocalPure);
-                let mut bound = Vec::new();
-                collect_rust_identifiers(pat, source, &mut bound);
-                let checks = val_node.is_some_and(|v| is_asserting_closure(v, source, state));
-                for id in bound {
-                    if checks {
-                        state.checks.insert(id.clone());
-                    } else {
-                        state.checks.remove(&id);
-                    }
-                    if id != "_" {
-                        state.env.insert(id, origin);
-                    }
-                }
-                if let Some(val) = val_node {
-                    taint_rust_mutated_vars(val, source, state);
-                }
-            }
-            "expression_statement" => {
-                let mut ew = stmt.walk();
-                if let Some(expr) = stmt.named_children(&mut ew).next() {
-                    handle_rust_expr_stmt(stmt, expr, source, state);
-                }
-            }
-            "macro_invocation" => {
-                collect_rust_assert_macro(stmt, source, state);
-            }
-            _ => {}
+        let judged = state.assertions.len();
+        let set = field_set(stmt, source, state);
+        analyze_rust_stmt(stmt, source, state);
+        // Only an assertion of constants, which runs nothing, leaves them.
+        let passive = stmt.is_extra()
+            || !stmt.is_named()
+            || state.assertions.len() > judged
+                && (state.assertions[judged..].iter()).all(|a| a.origin == ValueOrigin::LocalPure);
+        if let Some(place) = set {
+            state.just_set.insert(place);
+        } else if !passive {
+            state.just_set.clear();
         }
+    }
+}
+
+/// `o.paid` of `o.paid = true;`.
+fn field_set(stmt: Node<'_>, source: &str, state: &RustTestState<'_>) -> Option<String> {
+    let set = stmt
+        .named_child(0)
+        .filter(|e| e.kind() == "assignment_expression")?;
+    let (left, right) = (
+        set.child_by_field_name("left")?,
+        set.child_by_field_name("right")?,
+    );
+    let pure = eval_rust_expr(right, source, state) == ValueOrigin::LocalPure;
+    let own = rust_root(left).is_some_and(|n| state.made.contains(node_text(n, source)));
+    field_path(left, source).filter(|_| pure && own)
+}
+
+/// `Order` of `pay::Order<'a> { … }`.
+fn type_name(text: &str) -> &str {
+    let is_path = |c: char| c.is_alphanumeric() || matches!(c, '_' | ':');
+    let end = text.find(|c| !is_path(c)).unwrap_or(text.len());
+    let path = text[..end].trim_end_matches(':');
+    path.rsplit("::").next().unwrap_or(path)
+}
+
+/// The type that an expression makes one of, as far as it says so itself:
+/// `Order { n: 1 }`, `Order::new(1)`, `pay::Order::<u8>::default()`.
+fn type_made<'s>(value: Node<'_>, source: &'s str) -> Option<&'s str> {
+    let named = match value.kind() {
+        "struct_expression" => value.child_by_field_name("name")?,
+        "call_expression" => value
+            .child_by_field_name("function")
+            .filter(|f| f.kind() == "scoped_identifier")?
+            .child_by_field_name("path")?,
+        _ => return None,
+    };
+    let name = type_name(node_text(named, source));
+    name.starts_with(char::is_uppercase).then_some(name)
+}
+
+/// A field by the names that lead to it from a local, `None` for any other
+/// place.
+fn field_path(n: Node<'_>, source: &str) -> Option<String> {
+    let mut cur = n;
+    while cur.kind() == "field_expression" {
+        cur = cur.child_by_field_name("value")?;
+    }
+    (cur.kind() == "identifier" && cur.id() != n.id()).then(|| {
+        let text = node_text(n, source);
+        text.chars().filter(|c| !c.is_whitespace()).collect()
+    })
+}
+
+fn analyze_rust_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut RustTestState<'a>) {
+    match stmt.kind() {
+        "let_declaration" => {
+            let Some(pat) = stmt.child_by_field_name("pattern") else {
+                return;
+            };
+            let pat_text = node_text(pat, source).trim();
+            let val_node = stmt.child_by_field_name("value");
+            if pat_text == "_"
+                && let Some(val) = val_node
+                && let Some(sym) = rust_ignored_call_symbol(val, source, state.helpers)
+            {
+                let mut captures = Vec::new();
+                collect_rust_identifiers(val, source, &mut captures);
+                taint_rust_mutated_vars(val, source, state);
+                state.ignored_calls.push((stmt, sym, captures));
+                return;
+            }
+            let origin = val_node
+                .map(|v| eval_rust_expr(v, source, state))
+                .unwrap_or(ValueOrigin::LocalPure);
+            let mut bound = Vec::new();
+            collect_rust_identifiers(pat, source, &mut bound);
+            let checks = val_node.is_some_and(|v| is_asserting_closure(v, source, state));
+            if pat.kind() == "identifier" {
+                let ty = val_node.and_then(|v| type_made(v, source));
+                match ty.is_some_and(|t| !state.guards.contains(t)) {
+                    true => _ = state.made.insert(pat_text),
+                    false => _ = state.made.remove(pat_text),
+                }
+            }
+            for id in bound {
+                if checks {
+                    state.checks.insert(id.clone());
+                } else {
+                    state.checks.remove(&id);
+                }
+                if id != "_" {
+                    state.env.insert(id, origin);
+                }
+            }
+            if let Some(val) = val_node {
+                taint_rust_mutated_vars(val, source, state);
+            }
+        }
+        "expression_statement" => {
+            let mut ew = stmt.walk();
+            if let Some(expr) = stmt.named_children(&mut ew).next() {
+                handle_rust_expr_stmt(stmt, expr, source, state);
+            }
+        }
+        "macro_invocation" => {
+            collect_rust_assert_macro(stmt, source, state);
+        }
+        _ => {}
     }
 }
 
@@ -580,6 +683,12 @@ fn eval_rust_step<'t>(
             } else {
                 ValueOrigin::Unknown
             }
+        }
+        "field_expression"
+            if !state.just_set.is_empty()
+                && field_path(node, source).is_some_and(|p| state.just_set.contains(&p)) =>
+        {
+            ValueOrigin::LocalPure
         }
         "field_expression" | "index_expression" => {
             if let Some(val) = node.child_by_field_name("value") {

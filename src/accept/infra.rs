@@ -6,8 +6,12 @@
 //! `attempts` times with a per-attempt timeout. A probe passes when every
 //! attempt succeeds. It fails when an attempt ran to completion and did not
 //! succeed. It is inconclusive when an attempt timed out or could not
-//! start. Probes are commands run with the caller's permissions, like the
-//! project's test command; they are not sandboxed.
+//! start. Each attempt is judged on its own output alone, and one that timed
+//! out is stopped with all that is still in its process group (not a daemon
+//! that made one of its own). What a probe that ended leaves
+//! running goes on, since a later one may need it (`port-forward &`). Probes
+//! are commands run with the caller's permissions, like the project's test
+//! command; they are not sandboxed.
 //!
 //! ```toml
 //! [target]
@@ -108,28 +112,33 @@ enum Attempt {
 }
 
 fn attempt(p: &Probe, dir: &Path) -> Attempt {
-    let out = dir.join("probe.out");
-    let Ok(file) = std::fs::File::create(&out) else {
+    // A file of its own: what an earlier attempt left running can still
+    // write into that one's.
+    let out = tempfile::Builder::new().prefix("probe").tempfile_in(dir);
+    let Some((file, out)) = out.ok().and_then(|f| Some((f.reopen().ok()?, f))) else {
         return Attempt::Unknown("could not create an output file".into());
     };
     let start = Instant::now();
-    let child = crate::runner::shell_command(&p.command)
+    let mut command = crate::runner::shell_command(&p.command);
+    command
         .stdin(Stdio::null())
         .stdout(file)
-        .stderr(Stdio::null())
-        .spawn();
-    let mut child = match child {
+        .stderr(Stdio::null());
+    let (mut child, group) = match crate::runner::Group::spawn(&mut command) {
         Ok(c) => c,
         Err(e) => return Attempt::Unknown(format!("could not start: {e}")),
     };
-    let status = match child.wait_timeout(Duration::from_secs(p.timeout_secs)) {
+    let ended = child.wait_timeout(Duration::from_secs(p.timeout_secs));
+    crate::interrupt::park_if_interrupted();
+    let status = match ended {
         Ok(Some(s)) => s,
-        Ok(None) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Attempt::Unknown(format!("timed out after {} s", p.timeout_secs));
+        not_ended => {
+            group.kill(&mut child);
+            return Attempt::Unknown(match not_ended {
+                Err(e) => format!("wait failed: {e}"),
+                _ => format!("timed out after {} s", p.timeout_secs),
+            });
         }
-        Err(e) => return Attempt::Unknown(format!("wait failed: {e}")),
     };
     let ms = start.elapsed().as_millis();
     let Some(code) = status.code() else {
@@ -139,7 +148,7 @@ fn attempt(p: &Probe, dir: &Path) -> Attempt {
         return Attempt::Bad(format!("exited {code}, expected {}", p.expect_exit));
     }
     if let Some(want) = &p.expect_output {
-        let got = std::fs::read(&out).unwrap_or_default();
+        let got = std::fs::read(out.path()).unwrap_or_default();
         if !String::from_utf8_lossy(&got).contains(want.as_str()) {
             return Attempt::Bad(format!("output does not contain {want:?}"));
         }
@@ -149,6 +158,8 @@ fn attempt(p: &Probe, dir: &Path) -> Attempt {
 
 pub fn run_probes(file: &ProbeFile, digest: &str, path: &Path) -> Result<AcceptanceReport> {
     let dir = tempfile::tempdir()?;
+    let _cleanup =
+        crate::interrupt::register(crate::interrupt::Cleanup::Tree(dir.path().to_path_buf()));
     let mut checks = Vec::new();
     for p in &file.probes {
         let mut ok = 0usize;

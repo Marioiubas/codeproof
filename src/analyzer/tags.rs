@@ -36,6 +36,73 @@ pub struct UnboundTag {
     pub why: &'static str,
 }
 
+/// A tag that binds to no test, though another test of its file can have the
+/// same requirement.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LooseTag {
+    pub line: usize,
+    pub id: String,
+    pub over: Over,
+}
+
+/// What a [`LooseTag`] stands over.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Over {
+    /// A test that is commented out.
+    CommentedOut,
+    /// A call with a title and a function, `itIf(ci)("pays", () => …)`: a
+    /// test, but whether it runs is not known.
+    Call(TitledCall),
+    /// Such a call with tests in it, from this line to that one: a suite
+    /// that is not read as one, `describeIf(ci)("pay", …)`.
+    Suite(TitledCall, usize, usize),
+    /// A test comes next, or ends there, but it is not about that one.
+    Apart,
+    /// Nothing that looks like a test.
+    Nothing,
+}
+
+/// The title of a call, and those of the calls around it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TitledCall {
+    pub line: usize,
+    pub title: String,
+    pub suites: Vec<String>,
+    /// It can declare a test, going by what is called: `describe`, `app.get`
+    /// and a method of an object that the file makes itself do not.
+    pub is_test: bool,
+}
+
+/// A call with a title, its rows, and which one is around it.
+struct Called {
+    from: usize,
+    end: usize,
+    title: String,
+    up: Option<usize>,
+    is_test: bool,
+    /// It is called by a word for a suite: `describeIf`, `suite.skip`.
+    is_suite: bool,
+    /// The bytes of what is called, if it is no word that a runner has: the
+    /// `describeIf(ci)` of `describeIf(ci)("x", …)`.
+    wrapper: Option<(usize, usize)>,
+}
+
+impl Called {
+    fn of(&self, all: &[Called]) -> TitledCall {
+        let around = std::iter::successors(self.up, |i| all[*i].up);
+        let around = around.take(super::scope::MAX_AROUND);
+        let mut suites: Vec<String> = around.map(|i| all[i].title.clone()).collect();
+        suites.reverse();
+        TitledCall {
+            line: self.from + 1,
+            title: self.title.clone(),
+            suites,
+            is_test: self.is_test,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
     Blank,
@@ -64,6 +131,8 @@ pub(super) struct Tags<'s> {
     rows: Vec<Row>,
     /// What the comment rows say, without their markers.
     said: BTreeMap<usize, &'s str>,
+    /// The rows of doc comments: a test in one is an example.
+    doc: BTreeSet<usize>,
     /// In row order.
     tags: Vec<Tag>,
     /// What each row of a comment stands in; one read of the file, as every
@@ -157,6 +226,7 @@ impl<'s> Tags<'s> {
         comments.sort_unstable_by_key(|n| n.start_byte());
         let hash = matches!(language, Language::Python | Language::Ruby);
         let mut said = BTreeMap::new();
+        let mut doc = BTreeSet::new();
         let mut tags = Vec::new();
         // Where the last comment that began its row ended.
         let mut last = (usize::MAX, 0);
@@ -175,6 +245,13 @@ impl<'s> Tags<'s> {
                 .and_then(|l| l.get(from..start.column))
                 .is_some_and(|before| !before.trim().is_empty());
             let text = node_text(c, source);
+            let is_doc = |d: &&str| {
+                text.strip_prefix(*d)
+                    .is_some_and(|t| !t.starts_with(['*', '/']))
+            };
+            if ["/**", "///", "//!"].iter().any(is_doc) {
+                doc.extend(start.row..=end.row);
+            }
             for (i, piece) in text.lines().enumerate() {
                 let row = start.row + i;
                 let alone = !(trailing && i == 0);
@@ -262,6 +339,7 @@ impl<'s> Tags<'s> {
             lines,
             rows,
             said,
+            doc,
             tags,
             blocks: Vec::new(),
             last: RefCell::default(),
@@ -610,6 +688,165 @@ impl<'s> Tags<'s> {
         (first..=end, tags)
     }
 
+    /// The tags that bind to no test, each judged on its own: a test that is
+    /// left out is not made up for by another one of its requirement. A tag
+    /// at the head of the file or directly over a suite, where a test of the
+    /// file has the requirement, is none of them, and neither is one over an
+    /// old copy of such a test.
+    pub(super) fn loose(
+        &self,
+        root: Node<'_>,
+        source: &str,
+        tests: &[TestCase],
+        meant: impl Fn(usize) -> bool,
+    ) -> Vec<LooseTag> {
+        if self.tags.is_empty() {
+            return Vec::new();
+        }
+        let mut order: Vec<&TestCase> = tests.iter().collect();
+        order.sort_by_key(|t| t.line);
+        // Where the tests of a requirement begin, and the last row of all up
+        // to that one.
+        let mut by_id: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
+        for t in &order {
+            for id in &t.requirement_ids {
+                let of = by_id.entry(id).or_default();
+                let end = of.last().map_or(0, |l| l.1).max(t.end_line.max(t.line) - 1);
+                of.push((t.line - 1, end));
+            }
+        }
+        let begins = |id: &str, from: usize, to: usize| {
+            by_id.get(id).is_some_and(|of| {
+                let i = of.partition_point(|(start, _)| *start < from);
+                of.get(i).is_some_and(|(start, _)| *start <= to)
+            })
+        };
+        let within = |id: &str, row: usize| {
+            by_id.get(id).is_some_and(|of| {
+                let i = of.partition_point(|(start, _)| *start <= row);
+                i > 0 && of[i - 1].1 >= row
+            })
+        };
+        let test_in = |from: usize, to: usize| {
+            let i = order.partition_point(|t| t.line - 1 < from);
+            order.get(i).is_some_and(|t| t.line - 1 <= to)
+        };
+        // The next row that is code, and whether a test that is commented out
+        // is on this row of a comment or below it.
+        let mut below = vec![(usize::MAX, false); self.rows.len() + 1];
+        for row in (0..self.rows.len()).rev() {
+            let (code, dead) = below[row + 1];
+            below[row] = match self.rows[row] {
+                Row::Blank => (code, false),
+                Row::Comment if self.doc.contains(&row) => (code, dead),
+                Row::Comment => {
+                    let b = &self.blocks[row];
+                    (code, dead || b.dead || b.test.is_some())
+                }
+                Row::Attribute(_) => (code, false),
+                Row::Code => (row, false),
+            };
+        }
+        let ends: BTreeSet<usize> = tests.iter().map(|t| t.end_line.max(t.line) - 1).collect();
+        let head = self.rows.iter().position(|r| *r == Row::Code);
+        let (all, reach) = titled_calls(self.language, root, source, &self.lines);
+        // The first one on each row.
+        let mut calls: BTreeMap<usize, &Called> = BTreeMap::new();
+        for c in &all {
+            calls.entry(c.from).or_insert(c);
+        }
+        // The tests of each requirement, with the suite around each.
+        let rows = order.iter().map(|t| t.line - 1);
+        let mut names: BTreeSet<(&str, &str, Option<&str>)> = BTreeSet::new();
+        let mut named: BTreeSet<(&str, &str)> = BTreeSet::new();
+        for (t, suite) in order.iter().zip(suites_of(&calls, rows)) {
+            for id in &t.requirement_ids {
+                names.insert((id, &t.name, suite));
+                named.insert((id, &t.name));
+            }
+        }
+        let is_live = |id: &str, name: &str, suite: Option<&str>| match suite {
+            None => named.contains(&(id, name)),
+            Some(_) => names.contains(&(id, name, suite)) || names.contains(&(id, name, None)),
+        };
+        // Those around a tag, the innermost last.
+        let (mut next_call, mut open) = (calls.values().peekable(), Vec::<&Called>::new());
+        let mut out = Vec::new();
+        let tags = self.tags.iter().filter(|t| t.void != Some(NOT_HERE));
+        for t in tags.filter(|t| meant(t.row)) {
+            while let Some(c) = next_call.next_if(|c| c.from <= t.row) {
+                while open.pop_if(|o| o.end < c.from).is_some() {}
+                open.push(*c);
+            }
+            while open.pop_if(|o| o.end < t.row).is_some() {}
+            // Around the tag, and no test in it: `itIf(ci)("pays", () => {`.
+            let around = open.last().filter(|c| !test_in(c.from, c.end));
+            let alone = self.row(t.row) == Row::Comment && !t.trailing;
+            let touched = if alone {
+                self.blocks[t.row].next
+            } else {
+                t.row
+            };
+            let (code, dead) = below[t.row];
+            let suite = open.iter().rfind(|c| c.from < t.row);
+            let suite = suite.map(|c| c.title.as_str());
+            for id in t.ids.iter().filter(|id| !within(id, t.row)) {
+                // Over something with tests in it, or above all of the file.
+                let described = by_id.contains_key(id.as_str())
+                    && (head.is_none_or(|head| t.row < head)
+                        || test_in(code, reach.get(&code).copied().unwrap_or(code)));
+                let over = match calls.get(&touched).or(around).copied() {
+                    _ if dead && self.dead_name(t.row).is_some_and(|n| is_live(id, n, suite)) => {
+                        continue;
+                    }
+                    _ if dead => Over::CommentedOut,
+                    Some(c) if begins(id, touched, c.end) => continue,
+                    Some(c) if !test_in(c.from, c.end) && !c.is_suite => Over::Call(c.of(&all)),
+                    // What it calls or is given can declare tests.
+                    Some(c) if c.is_suite || !begins(id, code, code) => {
+                        Over::Suite(c.of(&all), c.from + 1, c.end + 1)
+                    }
+                    _ if begins(id, code, code) => continue,
+                    _ if alone && test_in(code, code) => Over::Apart,
+                    // `}); // @req(X)`
+                    _ if t.trailing && ends.contains(&t.row) => Over::Apart,
+                    _ if described => continue,
+                    _ => Over::Nothing,
+                };
+                out.push(LooseTag {
+                    line: t.row + 1,
+                    id: id.clone(),
+                    over,
+                });
+            }
+        }
+        out.dedup();
+        out
+    }
+
+    /// The name of the test that is commented out at the tag in `row`: `// it(
+    /// "pays", …)`, `// def test_pays():`.
+    fn dead_name(&self, row: usize) -> Option<&'s str> {
+        let is_test = |r: &usize| self.blocks[*r].test.is_some();
+        let b = &self.blocks[row];
+        let near = (row..b.next).take(SIGNATURE).find(is_test);
+        let at = near.or_else(|| {
+            let above = (b.from..row).rev();
+            above.take(SIGNATURE).find(is_test)
+        })?;
+        // Below its attributes.
+        let rows = (at..b.next).take(4);
+        let text = rows.filter_map(|r| self.said.get(&r).map(|l| l.trim()));
+        let mut text = text.filter(|l| !l.starts_with(['@', '#', '[']));
+        text.find_map(|line| {
+            let quoted = line.find(['"', '\'', '`']).and_then(|i| {
+                let rest = &line[i + 1..];
+                rest.find(&line[i..=i]).map(|to| &rest[..to])
+            });
+            quoted.or_else(|| line.split_once('(')?.0.rsplit(' ').next())
+        })
+    }
+
     /// Whether the comment on `row` names more than any test must be given.
     fn crowded(&self, row: usize) -> bool {
         let (from, to) = match self.row(row) {
@@ -658,6 +895,365 @@ impl<'s> Tags<'s> {
         }
         out
     }
+}
+
+/// What prepares a test or stands in for something, is shared by tests, or
+/// answers an event: a call of these is no test, whatever it is given.
+fn is_no_test(name: &str) -> bool {
+    matches!(
+        name,
+        "before"
+            | "beforeall"
+            | "beforeeach"
+            | "after"
+            | "afterall"
+            | "aftereach"
+            | "around"
+            | "setup"
+            | "suitesetup"
+            | "teardown"
+            | "suiteteardown"
+            | "mock"
+            | "domock"
+            | "unstable_mockmodule"
+            | "on"
+            | "once"
+            | "addeventlistener"
+            | "shared_context"
+            | "shared_examples"
+            | "shared_examples_for"
+            | "subject"
+            | "subject!"
+            | "let"
+            | "let!"
+    )
+}
+
+/// The title of the innermost call around each of these rows, which are in
+/// order.
+fn suites_of<'c>(
+    calls: &BTreeMap<usize, &'c Called>,
+    rows: impl Iterator<Item = usize>,
+) -> Vec<Option<&'c str>> {
+    let (mut next, mut open) = (calls.values().peekable(), Vec::<&Called>::new());
+    let around = rows.map(|row| {
+        while let Some(c) = next.next_if(|c| c.from < row) {
+            while open.pop_if(|o| o.end < c.from).is_some() {}
+            open.push(*c);
+        }
+        while open.pop_if(|o| o.end < row).is_some() {}
+        open.last().map(|c| c.title.as_str())
+    });
+    around.collect()
+}
+
+/// Whether what is called can declare a test: not a suite, a route, or a step
+/// of a framework. All else can, as only what is behind the call would tell: a
+/// test that has its title is then not taken for one that nobody saw run.
+fn can_declare(name: &str, last: &str, title: &str, taken: &BTreeSet<&str>) -> bool {
+    let object = name.split_once('.').map(|(object, _)| object);
+    let other = match last {
+        "step" | "group" | "context" => match object {
+            Some(of) => matches!(of, "test" | "it" | "t" | "allure" | "describe" | "suite"),
+            None => !taken.contains(last),
+        },
+        "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "all" | "use"
+        | "route" => title.starts_with('/') || title == "*" || title.contains("://"),
+        "bench" | "benchmark" => true,
+        _ => false,
+    };
+    const GLOBAL: &[&str] = &[
+        "process", "console", "window", "document", "Cypress", "gulp", "grunt",
+    ];
+    let global = object.is_some_and(|o| GLOBAL.contains(&o));
+    !(is_suite(last) || other || global)
+}
+
+/// Whether a word in small letters is one for a suite: `describeif`, and not
+/// `suitetest`.
+fn is_suite(last: &str) -> bool {
+    let rest = |s: &&str| last.strip_prefix(*s);
+    let rest = ["describe", "suite"].iter().find_map(rest);
+    rest.is_some_and(|r| !r.contains("test"))
+}
+
+/// The `step`, `group` and `context` that a script takes from another file or
+/// a package, unless that is a test framework, whose own they are.
+fn taken_steps<'s>(root: Node<'_>, source: &'s str) -> BTreeSet<&'s str> {
+    const KNOWN: &[&str] = &[
+        "@playwright/test",
+        "playwright/test",
+        "allure-js-commons",
+        "k6",
+        "mocha",
+        "node:test",
+        "vitest",
+    ];
+    let mut out = BTreeSet::new();
+    let mut w = root.walk();
+    for n in root.named_children(&mut w) {
+        let text = node_text(n, source);
+        let is_import = n.kind() == "import_statement";
+        let is_require = n.kind().ends_with("_declaration") && text.contains("require(");
+        if !(is_import || is_require)
+            || KNOWN
+                .iter()
+                .any(|k| text.contains(&format!("{k}'")) || text.contains(&format!("{k}\"")))
+        {
+            continue;
+        }
+        let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+        out.extend(words.filter(|w| matches!(*w, "step" | "group" | "context")));
+    }
+    out
+}
+
+/// The calls that look like a test, `itIf(ci)("pays", () => …)`, `it_slow
+/// "pays" do`, in the order of the source, and the last row of what begins on
+/// each row.
+fn titled_calls(
+    language: Option<Language>,
+    root: Node<'_>,
+    source: &str,
+    lines: &[&str],
+) -> (Vec<Called>, BTreeMap<usize, usize>) {
+    let script = matches!(
+        language,
+        Some(Language::JavaScript | Language::TypeScript | Language::Tsx)
+    );
+    let mut out: Vec<Called> = Vec::new();
+    let mut reach = BTreeMap::new();
+    // Those around, and where each of them ends.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut statement = (0, 0);
+    let indents: Vec<usize> = lines.iter().map(|l| indent(l)).collect();
+    let taken = if script {
+        taken_steps(root, source)
+    } else {
+        BTreeSet::new()
+    };
+    let text = |n: Node<'_>| node_text(n, source);
+    preorder(root, |n, _| {
+        let (at, end) = (n.start_position(), n.end_position().row);
+        let first = indents.get(at.row) == Some(&at.column);
+        // The list of what is in a class begins with its first member.
+        let list = ["block", "body", "program", "module", "source", "list"];
+        if first && n.id() != root.id() && !list.iter().any(|k| n.kind().contains(k)) {
+            let to = reach.entry(at.row).or_insert(end);
+            *to = end.max(*to);
+        }
+        if n.kind() == "expression_statement" {
+            statement = (n.start_byte(), n.end_byte());
+        }
+        // `const p = later(…)`, `ci && later(…)`: a script starts them so.
+        if !matches!(n.kind(), "call_expression" | "call") || !(first || script) {
+            return Visit::Descend;
+        }
+        let of = n
+            .child_by_field_name("function")
+            .or(n.child_by_field_name("method"));
+        let Some(called) = of.or_else(|| n.named_child(0)) else {
+            return Visit::Descend;
+        };
+        let whose = n.child_by_field_name("receiver");
+        let mut parts: Vec<Node<'_>> = Vec::new();
+        let mut inner = vec![n];
+        while let Some(p) = inner.pop() {
+            let mut w = p.walk();
+            for c in p
+                .named_children(&mut w)
+                .filter(|c| *c != called && Some(*c) != whose)
+            {
+                let kind = c.kind();
+                match kind.contains("argument") || kind == "call_suffix" {
+                    true => inner.push(c),
+                    false => parts.push(c),
+                }
+            }
+        }
+        parts.sort_by_key(|p| p.start_byte());
+        let runs = |p: &Node<'_>| {
+            let kind = p.kind();
+            let whole = ["function", "lambda", "block"];
+            whole.iter().any(|k| kind.contains(k))
+        };
+        // `later("pays", check);`
+        let by_name = script
+            && matches!(parts[..], [_, f] if f.kind() == "identifier")
+            && statement.0 <= n.start_byte()
+            && (n.end_byte()..n.end_byte() + 2).contains(&statement.1);
+        let name = text(called).trim();
+        let name = name.split(['(', '[']).next().unwrap_or(name);
+        let last = name.rsplit('.').next().unwrap_or(name).to_lowercase();
+        let known = script
+            || called.kind().contains("identifier")
+            || !name.contains('.')
+            || is_test_call(name);
+        let title = parts.first().filter(|p| p.kind().contains("string"));
+        if let Some(title) = title.filter(|_| known && (by_name || parts.iter().any(runs)))
+            && !is_no_test(&last)
+        {
+            let raw = || text(*title).trim_matches(['"', '\'', '`']).to_string();
+            let title = super::subtests::literal(*title, source).unwrap_or_else(raw);
+            while open.pop_if(|(end, _)| *end <= n.start_byte()).is_some() {}
+            let up = open.last().map(|(_, i)| *i);
+            open.push((n.end_byte(), out.len()));
+            out.push(Called {
+                from: at.row,
+                end,
+                up,
+                is_test: can_declare(name, &last, &title, &taken),
+                is_suite: script && is_suite(&last),
+                // The rows of an `.each` stay: they are in the titles.
+                wrapper: (!is_known(name)).then(|| {
+                    let all = text(called);
+                    let own = all.find(".each(").or(all.find(".each`"));
+                    let len = own.unwrap_or(all.len());
+                    (called.start_byte(), called.start_byte() + len)
+                }),
+                title,
+            });
+        }
+        Visit::Descend
+    });
+    (out, reach)
+}
+
+/// The files that write one of these titles.
+fn that_write<'f>(files: &'f [ScannedFile], titles: &BTreeSet<&str>) -> Vec<&'f ScannedFile> {
+    // To look for each of many titles takes longer than to read the file.
+    let many = titles.len() > 50;
+    let quotes = |t: &str| t.contains(['\'', '"', '`', '\\', '\n', '\t']);
+    let is_in = |f: &ScannedFile, t: &str| f.source.contains(t) || quotes(t);
+    let written = |f: &&ScannedFile| many || titles.iter().any(|t| is_in(f, t));
+    files.iter().filter(written).collect()
+}
+
+/// Whether a runner of tests has this word itself: `test.describe`.
+fn is_known(name: &str) -> bool {
+    let first = name.split('.').next().unwrap_or(name);
+    let words = [
+        "describe",
+        "xdescribe",
+        "fdescribe",
+        "suite",
+        "context",
+        "feature",
+        "it",
+        "test",
+        "specify",
+        "t",
+        "RSpec",
+    ];
+    words.contains(&first)
+}
+
+/// The tests, those in the files that write one of these titles with all calls
+/// around them as suites, whatever is called there: `describeIf(ci)("x", …)`.
+/// And those files as if it were `describe`, by their paths.
+pub(crate) fn with_all_suites(
+    files: &[ScannedFile],
+    tests: &[TestCase],
+    titles: &BTreeSet<&str>,
+) -> (Vec<TestCase>, BTreeMap<String, String>) {
+    let mut out = tests.to_vec();
+    let mut texts = BTreeMap::new();
+    let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, t) in tests.iter().enumerate() {
+        by_file.entry(&t.file).or_default().push(i);
+    }
+    let open = that_write(files, titles);
+    let jobs = super::default_analysis_options().jobs;
+    let of = super::par_map(&open, jobs, |f| {
+        let of_file = by_file.get(&*f.rel_path).cloned().unwrap_or_default();
+        let tree = super::parse_guarded(f.language, &f.source).ok()?;
+        let lines: Vec<&str> = f.source.lines().collect();
+        let (calls, _) = titled_calls(Some(f.language), tree.root_node(), &f.source, &lines);
+        // A suite can be filled by a function: no test is seen in it.
+        let suites = calls.iter().filter(|c| c.is_suite);
+        let mut wrappers: BTreeSet<_> = suites.filter_map(|c| c.wrapper).collect();
+        let calls: BTreeMap<usize, &Called> = calls.iter().map(|c| (c.from, c)).collect();
+        let mut in_order = of_file;
+        in_order.sort_by_key(|i| tests[*i].line);
+        let (mut next, mut around) = (calls.values().peekable(), Vec::<&Called>::new());
+        let placed = in_order.into_iter().map(|i| {
+            let row = tests[i].line.saturating_sub(1);
+            while let Some(c) = next.next_if(|c| c.from < row) {
+                while around.pop_if(|o| o.end < c.from).is_some() {}
+                around.push(*c);
+            }
+            while around.pop_if(|o| o.end < row).is_some() {}
+            // The suites that are known stay in their places.
+            let mut known = tests[i].scope.iter().peekable();
+            let mut all: Vec<String> = Vec::new();
+            for c in around.iter().take(super::scope::MAX_AROUND) {
+                if known.clone().any(|k| *k == c.title) {
+                    while let Some(k) = known.next_if(|k| **k != c.title) {
+                        all.push(k.clone());
+                    }
+                    known.next();
+                }
+                all.push(c.title.clone());
+                wrappers.extend(c.wrapper);
+            }
+            all.extend(known.cloned());
+            (i, all)
+        });
+        let placed: Vec<(usize, Vec<String>)> = placed.collect();
+        let (mut text, mut at) = (String::new(), 0);
+        for (from, to) in wrappers.into_iter().filter(|(from, to)| from < to) {
+            // One that stands in another's: `outer(…)("a", …)`.
+            if from >= at {
+                text += &f.source[at..from];
+                text += "describe";
+                text.extend(f.source[from..to].matches('\n'));
+                at = to;
+            }
+        }
+        text += &f.source[at..];
+        Some((f.rel_path.clone(), text, placed))
+    });
+    for (path, text, placed) in of.into_iter().flatten() {
+        texts.insert(path, text);
+        for (i, scope) in placed {
+            out[i].scope = scope;
+        }
+    }
+    (out, texts)
+}
+
+/// The calls of `files` that can declare a test of one of these titles and are
+/// in no test and around none. Only files that write such a title are read again.
+pub fn calls_titled(
+    files: &[ScannedFile],
+    tests: &[TestCase],
+    titles: &BTreeSet<&str>,
+) -> Vec<TitledCall> {
+    let mut by_file: BTreeMap<&str, Vec<&TestCase>> = BTreeMap::new();
+    for t in tests {
+        by_file.entry(&t.file).or_default().push(t);
+    }
+    let open = that_write(files, titles);
+    let jobs = super::default_analysis_options().jobs;
+    let of = super::par_map(&open, jobs, |f| {
+        let Ok(tree) = super::parse_guarded(f.language, &f.source) else {
+            return Vec::new();
+        };
+        let lines: Vec<&str> = f.source.lines().collect();
+        let (calls, _) = titled_calls(Some(f.language), tree.root_node(), &f.source, &lines);
+        let meant = calls.iter();
+        let meant = meant.filter(|c| c.is_test && titles.contains(&*c.title));
+        let mut meant: Vec<&Called> = meant.collect();
+        for t in by_file.get(&*f.rel_path).into_iter().flatten() {
+            let (line, end) = (t.line - 1, t.end_line.max(t.line) - 1);
+            meant.retain(|c| {
+                let apart = !(line..=end).contains(&c.from) && !(c.from..=c.end).contains(&line);
+                c.from == line || apart
+            });
+        }
+        meant.into_iter().map(|c| c.of(&calls)).collect()
+    });
+    of.into_iter().flatten().collect()
 }
 
 /// The tags of `files` that name a requirement no test of their file is

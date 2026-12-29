@@ -142,7 +142,20 @@ pub fn serve_lines(input: impl BufRead, mut out: impl Write, cfg: &McpConfig) ->
             continue;
         };
 
-        let resp = handle_request_with_config(id, &req.method, &req.params, cfg);
+        // Of two, only the last would be read (as in `api`).
+        let text = std::str::from_utf8(trimmed).ok();
+        let resp = match text.and_then(crate::schemas::repeated_key) {
+            Some(key) => JsonRpcResponse {
+                jsonrpc: "2.0",
+                id,
+                result: None,
+                error: Some(JsonRpcError {
+                    code: -32600,
+                    message: format!("Invalid request: it has the field {key:?} twice"),
+                }),
+            },
+            None => handle_request_with_config(id, &req.method, &req.params, cfg),
+        };
         write_json_line(&mut out, &resp)?;
     }
 
@@ -220,12 +233,14 @@ fn negotiate_protocol_version(params: &Value) -> &'static str {
         .unwrap_or(SUPPORTED_PROTOCOL_VERSIONS[0])
 }
 
-/// Tools that can execute repository-supplied commands when the server runs with `--allow-exec`.
+/// Tools that can execute repository-supplied commands when the server runs with `--allow-exec`:
+/// each that hands `run_tests`, `run_contracts` or a mutation run on.
 const EXECUTING_TOOLS: &[&str] = &[
     "verify_project",
     "run_mutations",
     "check_requirements",
     "run_contracts",
+    "suggest_fixes",
 ];
 const KNOWN_TOOLS: &[&str] = &[
     "verify_project",
@@ -342,7 +357,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "suggest_fixes",
-            "description": "Verify a repository and return prioritized, machine-actionable remediation instructions for failing checks and surviving mutants.",
+            "description": "Verify a repository and return prioritized, machine-actionable remediation instructions for failing checks and surviving mutants. With --allow-exec it runs the test suite, unless skip_tests is set.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -1,14 +1,17 @@
 use crate::analyzer::expected::{self, Failure};
-use crate::analyzer::{ScannedFile, analyze_repo};
+use crate::analyzer::{Over, ScannedFile, analyze_repo};
 use crate::artifact::{
     AUTHENTICITY_ED25519_SIGNED, build_artifact_manifest_with_isolation, compute_source_tree_hash,
     seal_report, sign_report_ed25519, write_report_artifact,
 };
 use crate::config::{CodeProofConfig, RequirementSpec};
 use crate::contracts::{ContractRunConfig, run_requirement_contracts};
-use crate::exec::{ContainerIsolationConfig, ContainerRuntime, ExecutionPolicy, redact_secrets};
+use crate::exec::{
+    ContainerIsolationConfig, ContainerRuntime, ExecutionPolicy, redact_command, redact_secrets,
+};
 use crate::git_diff::{DiffScope, compute_diff_scope};
 use crate::language::Language;
+use crate::limitations::{NOT_DECLARED, SKIPPED_IN_SOURCE};
 use crate::metrics::compute_quality_metrics;
 use crate::model::{
     ArtifactManifest, ContractOutcome, ContractResult, EvidenceLevel, EvidenceStatus,
@@ -165,7 +168,14 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
 
     let mut tests: Vec<TestCase> = analyses.iter().flat_map(|a| a.tests.clone()).collect();
     let unwaited = lines_of(&analyses, |a| &a.unwaited);
+    let unread_handlers = lines_of(&analyses, |a| &a.unread_handlers);
+    let by_keyword = lines_of(&analyses, |a| &a.by_keyword);
     let unsure_output = lines_of(&analyses, |a| &a.unsure_output);
+    let of = |a: &crate::model::FileAnalysis| {
+        let tags = a.loose_tags.clone().into_iter();
+        tags.map(|t| (a.path.clone(), t)).collect::<Vec<_>>()
+    };
+    let mut loose: Vec<_> = analyses.iter().flat_map(of).collect();
     let declared_tests = crate::analyzer::declared_test_modules(&scanned_files);
     let prod_files: Vec<String> = scanned_files
         .iter()
@@ -374,7 +384,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         .map(|t| &t.skips);
     let focuses = crate::analyzer::subtest_tags(&scanned_files, &tests, &config);
     let command = config.project.test_command.as_deref();
-    let runners = Runners::read(&root, command);
+    let runners = Runners::read(&root, command, &tests);
     let can_skip = |s| {
         crate::observed_match::CanSkip::read(s, &root, command, &scanned_files, &tests, &focuses)
     };
@@ -396,6 +406,10 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         &tests,
         expected_failures.unwrap_or_default(),
     );
+    if let Some(observed) = test_run.as_ref().and_then(|t| t.observed_tests.as_ref()) {
+        let sources = (&scanned_files[..], &tests[..]);
+        without_seen(&mut loose, &root, command, observed, sources, &focuses);
+    }
     let requirements = evaluate_requirements(
         &config.requirements,
         &tests,
@@ -425,7 +439,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
                 let mut read = t.observed_tests.iter().flat_map(|o| &o.formats);
                 let is_read = read.any(|f| crate::results_import::is_file_format(f));
                 let is_read = is_read && runs.clone().count() == 1;
-                !is_read && runs.clone().any(|r| r.away && r.fate != Fate::Own)
+                !is_read && runs.clone().any(|r| r.is_away() && r.fate != Fate::Own)
             }),
             also,
             failed,
@@ -440,7 +454,10 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             ),
             left_out: left_out(&root, &config)?,
             unwaited,
+            unread_handlers,
+            by_keyword,
             unsure_output,
+            loose,
             focuses,
             skips,
             root: &root,
@@ -449,9 +466,13 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         config.thresholds.min_evidence_level,
         config.project.test_command.as_deref(),
     );
-    // The results are matched by now: the report needs no names in full.
-    if let Some(observed) = test_run.as_mut().and_then(|t| t.observed_tests.as_mut()) {
-        observed.redact();
+    // The results are matched by now: the report needs no names in full, and
+    // nothing is judged by the command any more.
+    if let Some(run) = test_run.as_mut() {
+        run.command = redact_command(&run.command);
+        if let Some(observed) = &mut run.observed_tests {
+            observed.redact();
+        }
     }
 
     let (threshold_failures, inconclusive_gates) = evaluate_thresholds(
@@ -683,6 +704,117 @@ fn lines_of(
         .iter()
         .flat_map(|a| which(a).iter().map(|l| (a.path.clone(), *l)))
         .collect()
+}
+
+/// The first of `all`, and how many more there are.
+fn first_of(all: &[String]) -> String {
+    const SHOWN: usize = 20;
+    let more = match all.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        n => format!(", and {n} more"),
+    };
+    format!("{}{more}", all[..all.len().min(SHOWN)].join(", "))
+}
+
+/// Takes the tags out of `loose` that stand over a call with a title which a
+/// result shows as passed, as that of a test in this place. One over a suite
+/// that is not read as one stays; where the results name tests and none of
+/// those in it passed, it is judged like a call that did not.
+fn without_seen(
+    loose: &mut Vec<(String, crate::analyzer::LooseTag)>,
+    root: &Path,
+    command: Option<&str>,
+    observed: &ObservedTests,
+    (files, tests): (&[ScannedFile], &[TestCase]),
+    focuses: &[crate::analyzer::subtests::Focus],
+) {
+    fn titled(tag: &crate::analyzer::LooseTag) -> Option<&crate::analyzer::TitledCall> {
+        match &tag.over {
+            Over::Call(call) => Some(call),
+            _ => None,
+        }
+    }
+    let is_suite = |t: &crate::analyzer::LooseTag| matches!(t.over, Over::Suite(..));
+    let calls: Vec<_> = loose.iter().filter_map(|(_, t)| titled(t)).collect();
+    if calls.is_empty() && !loose.iter().any(|(_, t)| is_suite(t)) {
+        return;
+    }
+    let of_calls = loose.iter().filter(|(_, t)| titled(t).is_some());
+    let own: Vec<TestCase> = of_calls
+        .zip(&calls)
+        .map(|((file, tag), call)| TestCase {
+            name: call.title.clone(),
+            file: file.clone(),
+            line: tag.line,
+            end_line: tag.line,
+            assertions: 0,
+            skipped: false,
+            requirement_ids: Vec::new(),
+            kind: Default::default(),
+            reported_as: Vec::new(),
+            scope: call.suites.clone(),
+            titles: Vec::new(),
+            only_stand_ins: false,
+        })
+        .collect();
+    let mut all = own.clone();
+    all.dedup();
+    all.extend(tests.iter().cloned());
+    let matches =
+        crate::observed_match::match_results_about(Some(root), command, observed, &all, focuses);
+    let of = |t: &TestCase| matches.of(t) == Observation::Passed;
+    let seen = own.iter().zip(&calls);
+    let seen: Vec<_> = seen.map(|(t, call)| (t, *call, of(t))).collect();
+    let titles = calls.iter().map(|c| &*c.title).collect();
+    let every = crate::analyzer::calls_titled(files, tests, &titles);
+    let passed =
+        crate::observed_match::calls_that_passed(root, command, observed, &seen, &every, tests);
+    let mut passed = passed.into_iter();
+    loose.retain(|(_, t)| titled(t).is_none() || passed.next() == Some(false));
+    let mut ran: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+    if loose.iter().any(|(_, t)| is_suite(t)) {
+        for t in tests.iter().filter(|t| of(t)) {
+            ran.entry(&t.file).or_default().insert(t.line);
+        }
+    }
+    // Those of which no test is seen to have passed.
+    let mut left = Vec::new();
+    for (i, (file, t)) in loose.iter().enumerate() {
+        if let Over::Suite(call, from, to) = &t.over
+            && crate::observed_match::names_tests(observed, file)
+            && !(ran.get(file.as_str())).is_some_and(|of| of.range(from..=to).next().is_some())
+        {
+            left.push((i, file.clone(), call.clone(), *from..=*to));
+        }
+    }
+    if left.is_empty() {
+        return;
+    }
+    // Two of them can have a test of one title each. The results say which one
+    // it is in, but its own suites do not: a wrapper's is none of them.
+    let titles = left.iter().map(|(_, _, call, _)| &*call.title).collect();
+    let (placed, texts) = crate::analyzer::with_all_suites(files, tests, &titles);
+    let matches = crate::observed_match::reading(texts, || {
+        crate::observed_match::match_results_about(Some(root), command, observed, &placed, focuses)
+    });
+    let mut ran: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+    for t in &placed {
+        if matches.of(t) == Observation::Passed {
+            ran.entry(&t.file).or_default().insert(t.line);
+        }
+    }
+    let of = left.iter().map(|(_, f, call, _)| (&**f, &*call.title));
+    let of = of.collect();
+    let ruby = crate::observed_match::ruby_tests_that_passed(observed, &placed, tests, &of);
+    left.retain(|(_, file, _, rows)| {
+        let is_in = |t: &&TestCase| t.file == *file && rows.contains(&t.line);
+        let of = ran.get(file.as_str());
+        !(of.is_some_and(|of| of.range(rows.clone()).next().is_some())
+            || ruby.iter().any(|of| of.iter().all(is_in)))
+    });
+    for (i, _, call, _) in left {
+        loose[i].1.over = Over::Call(call);
+    }
 }
 
 /// Runs AST-only static integrity & test-quality scanning without executing repository commands.
@@ -1203,7 +1335,11 @@ struct Beside<'a> {
     left_out: Vec<String>,
     /// The tests that check only in tasks nothing visibly waits for.
     unwaited: BTreeSet<(String, usize)>,
+    unread_handlers: BTreeSet<(String, usize)>,
+    by_keyword: BTreeSet<(String, usize)>,
     unsure_output: BTreeSet<(String, usize)>,
+    /// The tags that bind to no test, by their files.
+    loose: Vec<(String, crate::analyzer::LooseTag)>,
     root: &'a Path,
     /// What a run that exited 0 says of failures.
     outcome: &'a crate::run_outcome::Outcome,
@@ -1777,12 +1913,29 @@ fn evaluate_single_requirement(
             // Lines of `unittest -v` or `minitest -v` are what credits it.
             _ => beside.runners.may_be_beside(t),
         };
-        let others = active_tests.iter().filter(|t| is_of_others(t));
-        let others: Vec<String> = others.map(|t| format!("{} ({})", t.name, t.file)).collect();
-        if confirmed && !others.is_empty() {
+        let listed = |is: &dyn Fn(&TestCase) -> bool| {
+            let of = active_tests.iter().filter(|t| confirmed && is(t));
+            let of: Vec<String> = of.map(|t| format!("{} ({})", t.name, t.file)).collect();
+            of.join(", ")
+        };
+        let others = listed(&is_of_others);
+        let open = listed(&|t| beside.runners.may_be_elsewhere(t));
+        if !others.is_empty() {
             limitations.push(format!(
-                "Where the test command starts the runner could not be read from it, and a directory beside this project has the same test file(s), so these results may be those of that one: {}. Start the runner in `test_command` itself (`cd svc && pytest`), or use results that give whole paths.",
-                others.join(", ")
+                "Where the test command starts the runner could not be read from it, and a directory beside this project has the same test file(s), so these results may be those of that one: {others}. Start the runner in `test_command` itself (`cd svc && pytest`), or use results that give whole paths."
+            ));
+        } else if !open.is_empty() {
+            limitations.push(format!(
+                "What the test command gives the runner is put together when it runs, and a directory beside this project has the same test(s), so these results may be those of that one: {open}. Write the directories in `test_command` itself (`pytest tests`)."
+            ));
+        }
+        let copies = active_tests.iter().filter(|_| confirmed);
+        let copies: BTreeSet<String> = copies.filter_map(|t| beside.runners.copy_of(t)).collect();
+        if !copies.is_empty() {
+            let copies: Vec<String> = copies.into_iter().collect();
+            limitations.push(format!(
+                "The test command runs `{}`, which has test file(s) named like those of this requirement and is not among the files of the project (git ignores it). If they are built from the tests that are mapped, build them in `test_command` each time: these results are those of an old copy otherwise.",
+                copies.join("`, `")
             ));
         }
         if let Some(failed) = beside.outcome.failed.as_ref().filter(|_| confirmed) {
@@ -1797,7 +1950,7 @@ fn evaluate_single_requirement(
             let names = names.join(", ");
             reasons.push(match beside.outcome.is_silent() {
                 true => format!(
-                    "The command hides the exit code of a runner that printed no sum, so nothing shows that these mapped test(s) passed: {names}"
+                    "A runner in the command printed no sum where only that would tell how it ended, so nothing shows that these mapped test(s) passed: {names}"
                 ),
                 false => format!(
                     "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {names}. Use {}",
@@ -1813,7 +1966,7 @@ fn evaluate_single_requirement(
             if nameless || beside.skips.is_some() && beside.runners.is_outside() {
                 let names: Vec<&str> = unlisted.iter().map(|t| t.name.as_str()).collect();
                 limitations.push(format!(
-                    "The test command starts the runner outside of this project, and what it prints does not say whose each test is, so it is no evidence for these mapped test(s): {}. Start the runner in the directory of this project, with {way_out}.",
+                    "The test command starts the runner outside of this project or gives it files that are none of its own, and what it prints does not say whose each test is, so it is no evidence for these mapped test(s): {}. Start the runner in the directory of this project, give it only the tests of the project, and use {way_out}.",
                     names.join(", ")
                 ));
             } else {
@@ -1914,6 +2067,58 @@ fn evaluate_single_requirement(
         }
     }
 
+    let mut left_out_in_source = false;
+    // One rule for each way to leave a test out: the source says that it is
+    // skipped, and no result says that it passed all the same. What is found
+    // about that (nothing, for a sibling of `.only`; or it is suppressed, or
+    // fits the budget) decides whether the run fails, never what was seen.
+    if !(hard_failed || force_not_tested || force_inconclusive) {
+        let passed = |t: &TestCase| {
+            observed.is_some_and(|(_, m)| m.for_requirement(t, spec).0 == Observation::Passed)
+        };
+        let idle = matched.iter().filter(|t| t.skipped && !passed(t));
+        let idle: Vec<String> = idle
+            .map(|t| format!("{} ({}:{})", t.name, t.file, t.line))
+            .collect();
+        if !idle.is_empty() {
+            (per_test_confirmed, left_out_in_source) = (false, true);
+            limitations.push(format!(
+                "{SKIPPED_IN_SOURCE} (by a skip or `todo` mark on the test, its suite or its set-up, or by `.only` on another test), and that no result shows passing: {}. The other tests do not speak for them, so the evidence level is `traced` at most. Let them run, or take the requirement off them.",
+                first_of(&idle)
+            ));
+        }
+    }
+
+    // The same of a tag over a test that is commented out, or that only its
+    // form shows to be one: the other tests of the requirement do not speak
+    // for that one. A tag that is over neither lowers nothing.
+    if !(matched.is_empty() || hard_failed || force_not_tested || force_inconclusive) {
+        let names = |id: &str| {
+            let mut own = std::iter::once(&spec.id).chain(&spec.tests);
+            own.any(|own| own.eq_ignore_ascii_case(id))
+        };
+        for test in [true, false] {
+            let of = beside.loose.iter().filter(|(_, t)| {
+                names(&t.id) && test == matches!(t.over, Over::Call(_) | Over::CommentedOut)
+            });
+            let at: Vec<String> = of.map(|(file, t)| format!("{file}:{}", t.line)).collect();
+            if at.is_empty() {
+                continue;
+            }
+            let at = first_of(&at);
+            if test {
+                (per_test_confirmed, left_out_in_source) = (false, true);
+                limitations.push(format!(
+                    "{NOT_DECLARED} that is commented out, or that is declared in a way CodeProof does not read, and no result shows it passing: {at}. The other tests do not speak for it, so the evidence level is `traced` at most. Declare it with `test` or `it` itself, a suite with `describe` and the tests written in it, and let it run, or take the tag away."
+                ));
+            } else {
+                limitations.push(format!(
+                    "Tag(s) of this requirement bind to no test: {at}. Put each directly above its test, without a blank line between."
+                ));
+            }
+        }
+    }
+
     for t in &active_tests {
         let note = observed.and_then(|(_, m)| m.note(t, spec));
         if let Some(why) = note.filter(|_| !(force_not_tested || force_inconclusive)) {
@@ -1925,6 +2130,18 @@ fn evaluate_single_requirement(
         if beside.unwaited.contains(&(t.file.clone(), t.line)) {
             limitations.push(format!(
                 "{} ({}:{}) checks only inside a task that nothing visibly waits for; if it does not end in time, its failure is not seen.",
+                t.name, t.file, t.line
+            ));
+        }
+        if beside.unread_handlers.contains(&(t.file.clone(), t.line)) {
+            limitations.push(format!(
+                "{} ({}:{}) checks only inside a promise that hands a failure to a function that was not read; if that does not throw, the test passes whatever the code does. Leave the handler out, or write it in the test.",
+                t.name, t.file, t.line
+            ));
+        }
+        if beside.by_keyword.contains(&(t.file.clone(), t.line)) {
+            limitations.push(format!(
+                "{} ({}:{}) checks only by Java's `assert`, which does nothing where assertions are switched off. Use an assertion of the test library: `assertEquals(4, price(2))`.",
                 t.name, t.file, t.line
             ));
         }
@@ -2082,6 +2299,17 @@ fn evaluate_single_requirement(
                             ));
                             hard_failed = true;
                         }
+                        Some(score)
+                            if leans_on_unexplained(
+                                me.killed,
+                                me.survived,
+                                me.infra_errors,
+                                min_score,
+                            ) =>
+                        {
+                            reasons.push(unexplained(score, me.infra_errors, min_score));
+                            force_inconclusive = true;
+                        }
                         None => {
                             reasons.push(
                                 "Zero conclusive mutants completed for requirement".to_string(),
@@ -2150,6 +2378,9 @@ fn evaluate_single_requirement(
             evidence_level.label(),
             required.label(),
             match required {
+                _ if left_out_in_source => {
+                    " (a test of it is skipped, commented out, or declared in a way CodeProof does not read, see the limitations: let it run, declare it with `test` or `it` itself, or take the requirement off it)"
+                }
                 EvidenceLevel::Confirmed => " (run with --mutate or add behavioural contracts)",
                 EvidenceLevel::Tested => " (use a runner output that names each test)",
                 _ => "",
@@ -2337,6 +2568,9 @@ fn evaluate_thresholds(
                 Some(score) if score < min_score => hard_failures.push(format!(
                     "Conclusive mutation score {score:.1}% is below minimum threshold {min_score:.1}%"
                 )),
+                Some(score) if leans_on_unexplained(m.killed, m.survived, m.infra_errors, min_score) => {
+                    inconclusive.push(unexplained(score, m.infra_errors, min_score));
+                }
                 Some(_) => {}
             },
         }
@@ -2575,7 +2809,7 @@ fn build_report_limitations(
         && m.timeouts + m.compile_errors + m.infra_errors > 0
     {
         notes.push(format!(
-            "Mutation run had {} inconclusive outcome(s) ({} timeout, {} compile error, {} infra error).",
+            "Mutation run had {} inconclusive outcome(s) ({} timeout, {} compile error, {} infra error: such a run did not start, or it failed and named no failed test).",
             m.timeouts + m.compile_errors + m.infra_errors,
             m.timeouts,
             m.compile_errors,
@@ -2584,6 +2818,20 @@ fn build_report_limitations(
     }
 
     notes
+}
+
+/// Whether a mutation score only reaches its floor as mutants are left out of
+/// it whose runs failed without a word on why. They can be mutants that no test
+/// saw, so they must not lift it unseen.
+fn leans_on_unexplained(killed: usize, survived: usize, infra: usize, min_score: f64) -> bool {
+    let all = killed + survived + infra;
+    infra > 0 && (killed as f64) * 100.0 < min_score * all as f64
+}
+
+fn unexplained(score: f64, infra: usize, min_score: f64) -> String {
+    format!(
+        "The mutation score {score:.1}% leaves out {infra} mutant(s), not confirmed as killed: the run failed and named no failed test or error, or did not start. If they lived, it would be below the required {min_score:.1}%. Run the test command with such a mutant by hand; a test has to fail, not something else that ends the run (`os._exit(1)`). If a linter or type checker in the test command refused it, run that apart from the tests"
+    )
 }
 
 #[cfg(test)]
