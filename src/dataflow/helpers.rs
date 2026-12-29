@@ -262,6 +262,10 @@ pub struct FileHelpers {
     /// only such: see [`super::py_base_tests`].
     #[serde(default)]
     pub steady: BTreeSet<String>,
+    /// Python: the fixtures that a test here may ask for, and whether one
+    /// gives an object of the project: see [`super::py_base_tests::Module`].
+    #[serde(default)]
+    pub fixtures: BTreeMap<String, bool>,
     /// Where an assertion of this file fails without the test seeing it: in
     /// a promise nobody waits for. Per file.
     #[serde(default)]
@@ -380,6 +384,9 @@ pub struct PyClass {
     /// It and its module change nothing which a test is about.
     #[serde(default)]
     pub steady: bool,
+    /// The classes that a set-up or fixture of its module makes objects of.
+    #[serde(default)]
+    pub makes: BTreeSet<String>,
 }
 
 /// The standard library's `TestCase`, in [`PyClass::bases`].
@@ -776,6 +783,7 @@ impl FileHelpers {
         self.test_mixins.extend(other.test_mixins.iter().cloned());
         self.test_cases.extend(other.test_cases.iter().cloned());
         self.steady.extend(other.steady.iter().cloned());
+        self.fixtures.extend(other.fixtures.clone());
         self.collection
             .extended
             .extend(other.collection.extended.iter().cloned());
@@ -1130,6 +1138,7 @@ impl FileHelpers {
             && self.test_mixins.is_empty()
             && self.test_cases.is_empty()
             && self.steady.is_empty()
+            && self.fixtures.is_empty()
             && self.coroutines.is_empty()
             && self.used.is_empty()
             && self.collection.bare.is_empty()
@@ -3668,7 +3677,10 @@ pub fn python_steady(classes: &[PyClass]) -> BTreeSet<String> {
     }
     let known = |b: &str| all.contains(b) || matches!(b, PLAIN_CASE | "TestCase" | "object");
     let mut asked: Vec<&str> = (classes.iter())
-        .filter(|c| !c.steady || !c.bases.iter().all(|b| known(b)))
+        .filter(|c| {
+            let made = c.makes.iter().all(|m| all.contains(m.as_str()));
+            !c.steady || !made || !c.bases.iter().all(|b| known(b))
+        })
         .map(|c| c.name.as_str())
         .collect();
     let mut left = all.clone();
@@ -3683,10 +3695,13 @@ pub fn python_steady(classes: &[PyClass]) -> BTreeSet<String> {
 
 /// The same for the classes of one file, which others may have the names of.
 pub fn python_steady_here(classes: &[PyClass], steady: &mut BTreeSet<String>) {
+    let here: BTreeSet<&str> = classes.iter().map(|c| c.name.as_str()).collect();
     // The last of a file comes first.
     for c in classes.iter().rev() {
         let plain = |b: &String| matches!(b.as_str(), PLAIN_CASE | "object") || steady.contains(b);
-        if c.steady && c.bases.iter().all(plain) {
+        // What is made of another file's is known where the project is.
+        let made = c.makes.iter().all(|m| here.contains(m.as_str()));
+        if c.steady && c.bases.iter().all(plain) && (made || steady.contains(&c.name)) {
             steady.insert(c.name.clone());
         } else {
             steady.remove(&c.name);
@@ -3761,7 +3776,7 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
         (!module.is_empty()).then(|| module.to_string())
     };
     let gone = python_taken(root, source);
-    let steady = super::py_base_tests::steady(root, source);
+    let module = super::py_base_tests::Module::new(root, source);
     let mut stack = vec![(root, false, true)];
     while let Some((n, decorated, top)) = stack.pop() {
         if n.kind() == "assignment"
@@ -3887,7 +3902,8 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
                 collected,
                 hidden: !top || set || gone.all || gone.names.contains(class),
                 changed: decides,
-                steady: !opaque && !decides && steady.contains_key(&n.start_byte()),
+                steady: !opaque && !decides && module.steady.contains_key(&n.start_byte()),
+                makes: module.made.clone(),
                 from,
             });
         }
@@ -4174,7 +4190,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         crate::analyzer::inert::Reach::new(bodies, source, super::assertion::Family::Python, &own);
     let mut called_plainly = BTreeSet::new();
     let mut judged = BTreeMap::new();
-    let steady = super::py_base_tests::steady(root, source);
+    let module = super::py_base_tests::Module::new(root, source);
     let imports = super::py_base_tests::Imports::new(root, source, &h.foreign);
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
@@ -4201,9 +4217,9 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             // A test method is judged as well: `super().test_total()` earns what
             // the test above does. One that is skipped checks nothing.
             let test = python_is_test_function(n, &fam, source, "", &none, &none);
-            let class = steady.range(..n.start_byte()).next_back();
+            let class = module.steady.range(..n.start_byte()).next_back();
             let above = (class.filter(|c| test && n.start_byte() < *c.1))
-                .and_then(|_| super::py_base_tests::dependable(n, &fam, source, &imports));
+                .and_then(|_| super::py_base_tests::dependable(n, &fam, source, &imports, &module));
             let hollow = test && above.is_none();
             if hollow {
                 judged.insert(
