@@ -228,10 +228,13 @@ pub struct FileAnalysis {
     /// nothing in them visibly waits for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unwaited: Vec<usize>,
-    /// The lines of the tests whose every assertion is in a promise that hands
+    /// The lines of the tests whose every assertion is in a promise or a `try` that hands
     /// a failure to a function that was not read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread_handlers: Vec<usize>,
+    /// What cannot be told of the test on a line, for its requirement to say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remarks: Vec<(usize, String)>,
     /// The lines of Java's tests whose every assertion is the keyword
     /// `assert`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

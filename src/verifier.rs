@@ -171,6 +171,13 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let unread_handlers = lines_of(&analyses, |a| &a.unread_handlers);
     let by_keyword = lines_of(&analyses, |a| &a.by_keyword);
     let unsure_output = lines_of(&analyses, |a| &a.unsure_output);
+    let mut remarks: BTreeMap<(String, usize), Vec<String>> = BTreeMap::new();
+    for a in &analyses {
+        for (line, text) in &a.remarks {
+            let of = remarks.entry((a.path.clone(), *line)).or_default();
+            of.push(text.clone());
+        }
+    }
     let of = |a: &crate::model::FileAnalysis| {
         let tags = a.loose_tags.clone().into_iter();
         tags.map(|t| (a.path.clone(), t)).collect::<Vec<_>>()
@@ -457,6 +464,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             unread_handlers,
             by_keyword,
             unsure_output,
+            remarks,
             loose,
             focuses,
             skips,
@@ -1338,6 +1346,8 @@ struct Beside<'a> {
     unread_handlers: BTreeSet<(String, usize)>,
     by_keyword: BTreeSet<(String, usize)>,
     unsure_output: BTreeSet<(String, usize)>,
+    /// What else cannot be told of a test.
+    remarks: BTreeMap<(String, usize), Vec<String>>,
     /// The tags that bind to no test, by their files.
     loose: Vec<(String, crate::analyzer::LooseTag)>,
     root: &'a Path,
@@ -2135,7 +2145,7 @@ fn evaluate_single_requirement(
         }
         if beside.unread_handlers.contains(&(t.file.clone(), t.line)) {
             limitations.push(format!(
-                "{} ({}:{}) checks only inside a promise that hands a failure to a function that was not read; if that does not throw, the test passes whatever the code does. Leave the handler out, or write it in the test.",
+                "{} ({}:{}) checks only where a promise or a `try` hands a failure to a function that was not read; if that does not throw, the test passes whatever the code does. Leave the handler out, or fail the test in it.",
                 t.name, t.file, t.line
             ));
         }
@@ -2144,6 +2154,14 @@ fn evaluate_single_requirement(
                 "{} ({}:{}) checks only by Java's `assert`, which does nothing where assertions are switched off. Use an assertion of the test library: `assertEquals(4, price(2))`.",
                 t.name, t.file, t.line
             ));
+        }
+        for why in beside
+            .remarks
+            .get(&(t.file.clone(), t.line))
+            .into_iter()
+            .flatten()
+        {
+            limitations.push(format!("{} ({}:{}) {why}", t.name, t.file, t.line));
         }
         if beside.unsure_output.contains(&(t.file.clone(), t.line)) {
             limitations.push(format!(

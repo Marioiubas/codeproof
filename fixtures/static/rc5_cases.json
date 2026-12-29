@@ -2490,7 +2490,8 @@
    "exit": 1,
    "tests": 2,
    "findings": [
-    "disconnected_assertion:other.py:2"
+    "disconnected_assertion:other.py:2",
+    "skipped_test:test_a.py:3"
    ]
   },
   "rb_reopened": {
