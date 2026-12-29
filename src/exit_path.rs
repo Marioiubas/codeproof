@@ -532,7 +532,7 @@ impl Walk<'_> {
         }
         let shows = matches!(first, Some("cat" | "tail")) && state.when == When::Passed;
         let [to, _] = through(self.streams(words), state.streams.clone());
-        let to = Some(to.max(To::Shown)).filter(|_| shows && self.shows(next).0);
+        let to = (shows && self.shows(next).0).then_some(to.max(To::Shown));
         let is_file = |w: &&Word| !w.redirects || w.text.starts_with('<');
         for name in words.iter().filter(is_file).map(|w| file(&w.text)) {
             for run in self.sites.iter_mut().map(|s| &mut s.run) {
