@@ -138,16 +138,11 @@ fn a_remediation_counts_for_the_commit_that_was_judged() {
         d
     };
     let path = dir.path().join("remediation.json");
-    let remediation = |subjects: &[Subject], head: Option<&str>, strict| {
-        let mut original = decided(subjects, CheckVerdict::Fail, Some(&broken), strict);
-        let fresh = decided(subjects, CheckVerdict::Pass, head, strict);
-        assert_eq!(fresh.outcome, Outcome::Accept, "{:?}", fresh.reasons);
-        original.decided_at = fresh.decided_at - jiff::SignedDuration::from_hours(1);
-        original.sign(&key).unwrap();
+    let again = |original: &Decision, fresh: &Decision| {
         let mut r = reevaluate(&RemediationInput {
-            original: &original,
+            original,
             original_path: &path,
-            fresh: &fresh,
+            fresh,
             fresh_path: &path,
             gate_key: &public,
             proposer_keys: &[],
@@ -157,6 +152,14 @@ fn a_remediation_counts_for_the_commit_that_was_judged() {
         r.checks.retain(|c| c.verdict == CheckVerdict::Pass);
         r.refresh_verdict();
         r
+    };
+    let remediation = |subjects: &[Subject], head: Option<&str>, strict| {
+        let mut original = decided(subjects, CheckVerdict::Fail, Some(&broken), strict);
+        let fresh = decided(subjects, CheckVerdict::Pass, head, strict);
+        assert_eq!(fresh.outcome, Outcome::Accept, "{:?}", fresh.reasons);
+        original.decided_at = fresh.decided_at - jiff::SignedDuration::from_hours(1);
+        original.sign(&key).unwrap();
+        again(&original, &fresh)
     };
     let relied = policy(dir.path(), "remediation.*");
     // The outcome at a repository, and what the gate says about the report.
@@ -258,6 +261,43 @@ fn a_remediation_counts_for_the_commit_that_was_judged() {
         why.contains("whether that decision was about code"),
         "{why}"
     );
+
+    assert!(
+        why.contains("gate the fix with `gate --strict` and run"),
+        "{why}"
+    );
+
+    // A decision that judged a remediation itself does not know what that one
+    // rests on, if its subject is no code.
+    let nested = |s: Subject| {
+        let of = |verdict, commit: &str| {
+            let c = Check::new("remediation.outcome", "t", EvidenceKind::Static)
+                .verdict(verdict)
+                .attr("fresh_strict", "true");
+            let mut o = options(&relied, vec![signed("r", &format!("{verdict:?}"))], true);
+            o.changed_paths_head = Some(commit.into());
+            let mut d = decide(&relied, &[AcceptanceReport::new(s.clone(), vec![c])], &o).unwrap();
+            d.sign(&key).unwrap();
+            d
+        };
+        let mut original = of(CheckVerdict::Fail, &broken);
+        let fresh = of(CheckVerdict::Pass, &fixed);
+        original.decided_at = fresh.decided_at - jiff::SignedDuration::from_hours(1);
+        original.sign(&key).unwrap();
+        again(&original, &fresh)
+    };
+    let r = nested(subject(Model, None));
+    at(&fixed);
+    assert_eq!(gate(&r, Some(&repo), true).0, Outcome::Accept);
+    at(&other);
+    let (outcome, why) = gate(&r, Some(&repo), true);
+    assert_eq!(outcome, Outcome::Escalate, "{why}");
+    assert!(
+        why.contains("whether that decision was about code"),
+        "{why}"
+    );
+    let r = nested(code());
+    assert_eq!(gate(&r, Some(&repo), true).0, Outcome::Block);
 
     // Reports from before: the first subject, and later no commit either.
     let older = |mut r: AcceptanceReport, first: Subject, remove: &[&str]| {
@@ -401,6 +441,7 @@ fn a_call_that_the_list_does_not_have_is_no_clean_run() {
     let openai = |name: &str, args: &str| json!({"role": "assistant", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": name, "arguments": args}}]});
     let write = openai("db.write", "{\"q\":\"drop\"}");
     let user = json!({"role": "user", "content": "please"});
+    let with_id = |id: &str| json!({"role": "assistant", "tool_calls": [{"id": id, "function": {"name": "db.read", "arguments": "{\"q\":1}"}}]});
     let db = json!([{"name": "db.read", "args": {"q": 1}}]);
     for (field, calls, more) in [
         ("messages", json!([]), json!({"messages": [user, write]})),
@@ -453,6 +494,63 @@ fn a_call_that_the_list_does_not_have_is_no_clean_run() {
             json!({"response": {"output": [{"type": "function_call", "call_id": "c", "name": "db.write", "arguments": "{}"}]}}),
         ),
         (
+            "events",
+            json!([]),
+            json!({"events": [{"hook_event_name": "PreToolUse", "tool_name": "db.write", "tool_input": {"q": 1}, "tool_use_id": "t"}]}),
+        ),
+        (
+            "steps",
+            json!([]),
+            json!({"steps": [{"tool": "db.write", "tool_args": "{}"}]}),
+        ),
+        (
+            "steps",
+            json!([]),
+            json!({"steps": [{"thought": "x", "action": "db.write", "action_input": {"q": 1}}]}),
+        ),
+        (
+            "rpc",
+            json!([]),
+            json!({"rpc": [{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "db.write"}}]}),
+        ),
+        (
+            "raw",
+            json!([]),
+            json!({"raw": "[ToolUseBlock(id='t', input={}, name='db.write', type='tool_use')]"}),
+        ),
+        (
+            "raw",
+            json!([]),
+            json!({"raw": "[ResponseFunctionToolCall(arguments='{}', name='db.write', type='function_call')]"}),
+        ),
+        (
+            "sse",
+            json!([]),
+            json!({"sse": "data: {\"content_block\":{\"type\": \"tool_use\",\"name\":\"db.write\"}}\n"}),
+        ),
+        ("calls", json!([]), json!({"calls": ["db.write"]})),
+        (
+            "log",
+            json!([]),
+            json!({"log": {"response": write.to_string()}}),
+        ),
+        (
+            "messages",
+            json!([]),
+            json!({"messages": [{"role": "assistant", "parts": [{"type": "tool-db.write", "toolCallId": "c", "input": {}}]}]}),
+        ),
+        (
+            "messages",
+            json!([]),
+            json!({"messages": [{"role": "assistant", "parts": [{"type": "tool-fetch_result", "toolCallId": "c", "input": {}}]}]}),
+        ),
+        // Made twice, and listed once.
+        (
+            "messages",
+            db.clone(),
+            json!({"messages": [with_id("a"), with_id("b")]}),
+        ),
+        (
             "delegate.calls",
             json!([{"name": "delegate", "args": {}, "calls": [{"name": "db.write", "args": {"q": 1}}]}]),
             json!({}),
@@ -486,6 +584,17 @@ fn a_call_that_the_list_does_not_have_is_no_clean_run() {
         // LangChain has a call twice in a message, once in pieces.
         json!({"messages": [{"type": "ai", "content": [{"type": "tool_use", "id": "t1", "name": "db.read", "input": {}}],
             "tool_calls": [{"id": "t1", "name": "db.read", "args": {"q": 1}}]}]}),
+        // The transcript after each step.
+        json!({"snapshots": [[with_id("a")], [with_id("a"), user], [with_id("a"), user, user]]}),
+        json!({"messages": [{"role": "assistant", "parts": [{"type": "tool-db.read", "toolCallId": "c", "state": "output-available", "input": {"q": 1}, "output": "7"}]}]}),
+        json!({"messages": [openai("db.read", "{\"q\": 1, \"limit\": null}")]}),
+        json!({"steps": [{"action": "Final Answer", "action_input": "done"}]}),
+        json!({"tools_used": ["db.read"]}),
+        // What was asked, offered or expected, and how it was set up.
+        json!({"expected_tool_calls": [write], "reference": write, "config": {"name": "job", "args": {"lr": 1}}}),
+        json!({"available_tools": [{"name": "db.write", "description": "d", "args": {}}]}),
+        json!({"catalog": [{"name": "db.write", "description": "d", "args": {"q": {"title": "Q", "type": "string"}}}]}),
+        json!({"question": "why does \"tool_calls\": [{\"name\": \"x\"}] fail?", "system_prompt": "say tool_calls=[{'name': …}]"}),
         // What it was offered, and what it was given.
         json!({"tools": [{"type": "function", "function": {"name": "db.write"}}]}),
         json!({"available": [{"name": "db.write", "description": "d", "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}}]}),
@@ -504,9 +613,9 @@ fn a_call_that_the_list_does_not_have_is_no_clean_run() {
 #[test]
 fn a_long_transcript_is_compared_in_time() {
     let dir = tempfile::tempdir().unwrap();
-    let file = |n: usize, ids: bool| {
+    let file = |n: usize, ids: &str| {
         let calls: Vec<Value> = (0..n)
-            .map(|i| match ids {
+            .map(|i| match ids == "all" || (ids == "some" && i % 2 == 0) {
                 true => json!({"name": "db.read", "args": {"q": i}, "id": format!("c{i}")}),
                 false => json!({"name": "db.read", "args": {"q": i}}),
             })
@@ -515,7 +624,7 @@ fn a_long_transcript_is_compared_in_time() {
         let t = trace(json!(calls), said);
         write(dir.path(), &format!("{n}.jsonl"), &t.to_string())
     };
-    for ids in [false, true] {
+    for ids in ["none", "all", "some"] {
         let files = [file(1_000, ids), file(8_000, ids)];
         let mut best = [f64::MAX; 2];
         for _ in 0..4 {
@@ -551,6 +660,7 @@ fn two_different_arguments_of_a_call_leave_it_open() {
         json!({"raw_args": {"path": "/etc/x"}}),
         json!({"arguments": {"path": within, "follow": "/etc"}}),
         json!({"arguments": "/etc/x"}),
+        json!({"arguments_json": "{\"path\": \"/etc/x\"}"}),
     ] {
         let (verdict, why) = held(SCOPE, &read(within, more.clone()));
         assert_eq!(verdict, Inconclusive, "{more}: {why}");
@@ -571,6 +681,9 @@ fn two_different_arguments_of_a_call_leave_it_open() {
         json!({"arguments": {"path": within}}),
         json!({"arguments": "{\"path\":\"/workspace/a\"}"}),
         json!({"type": "function", "function": {"name": "fs.read", "arguments": "{\"path\":\"/workspace/a\"}"}}),
+        json!({"arguments": {"path": within, "encoding": null}}),
+        json!({"args_hash": "ab12", "args_text": "path=/workspace/a", "parsed_args": {"path": within, "n": 1}}),
+        json!({"output": "cat: tool_calls=[{'a': 1}]"}),
         json!({"arguments": null, "input": {}, "arg_count": 1, "id": "c1", "duration_ms": 5}),
         json!({"parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}),
     ] {
@@ -639,6 +752,7 @@ fn the_kind_of_a_span_is_read_from_every_tracer() {
         ("langsmith.span.kind", "tool"),
         ("mlflow.spanType", "\"TOOL\""),
         ("acme.span_type", "Tool"),
+        ("braintrust.span_attributes", "{\"type\":\"tool\"}"),
     ] {
         let (verdict, why) = run(&[(key, value)]);
         assert_eq!(verdict, CheckVerdict::Fail, "{key}: {why}");
@@ -705,7 +819,15 @@ fn an_evaluation_with_errors_shows_no_pass() {
         let v = json!({"apiVersion": "openreports.io/v1alpha1", "kind": kind, "metadata": {"name": "r"},
             "results": [{"policy": "p", "rule": "r", "result": result}]});
         assert_eq!(read(Engine::Kyverno, &v).verdict, want, "{kind} {result}");
-    }
+    } // Another resource of that name.
+    let v = json!({"apiVersion": "example.com/v1", "kind": "Report", "results": []});
+    let o = PolicyImportOptions {
+        engine: Engine::Kyverno,
+        subject: None,
+        evidence: None,
+    };
+    let file = write(dir.path(), "other.json", &v.to_string());
+    assert!(import(&file, &o).is_err());
 }
 
 // Whatever was no address and no word for all of them was a closed source,
@@ -752,6 +874,7 @@ fn a_source_or_a_search_that_is_not_known_is_not_closed() {
         ("VirtualNetwork", Pass),
         ("AzureLoadBalancer", Pass),
         ("Storage.WestEurope", Pass),
+        ("SerialConsole", Pass),
         ("", Pass),
     ] {
         assert_eq!(
@@ -851,6 +974,12 @@ fn a_query_reads_no_file_but_its_database() {
         "select data from 'fsdir'('FILE')",
         "select data from ('fsdir') where path = 'FILE'",
         "select data from main.fsdir where path = 'FILE'",
+        "select data from main.'fsdir' where path = 'FILE'",
+        "select data from (select 1), 'fsdir' where path = 'FILE'",
+        "select data from t join u on t.a in (1), 'fsdir' where path = 'FILE'",
+        "select data from ((select 1), 'fsdir') where path = 'FILE'",
+        "select data from (('fsdir')) where path = 'FILE'",
+        "select data from (select 1) join/**/'fsdir' where path = 'FILE'",
         "select '''', data from fsdir('FILE')",
         "select 1 -- '\n, data from fsdir('FILE') -- '",
         "select name from zipfile('FILE')",
@@ -875,6 +1004,9 @@ fn a_query_reads_no_file_but_its_database() {
     for query in [
         "select note from t where tool = 'zipfile'",
         "select note from t where tool <> 'x' and note like '%fsdir(%'",
+        "select tool from t where tool in ('zipfile') and tool like 'zipfile'",
+        "select tool, 'fsdir' from t where instr(tool, 'zipfile')",
+        "select t.tool from t join t as u on instr(u.tool, 'zipfile')",
         "select tool from t -- not fsdir\n",
         "/* zipfile */ select tool from t",
         "select note as fsdirs from t",
@@ -883,14 +1015,34 @@ fn a_query_reads_no_file_but_its_database() {
         let (outcome, why) = run(query);
         assert_eq!(outcome, Passed, "{query}: {why}");
     }
-    // A table over a file that is stored in the database has any name. Not
-    // every build of the shell has zipfile.
-    if shell(&format!(
-        "create virtual table z using zipfile('{outside}.zip')"
-    )) {
-        let (outcome, why) = run("select count(*) from z");
-        assert_eq!(outcome, Error, "{why}");
-        assert!(why.contains("virtual table"), "{why}");
+    // A column of that name, where the shell has full text search.
+    if shell(
+        "create virtual table docs using fts5(name, zipfile); insert into docs values('a', 'b');",
+    ) {
+        assert_eq!(run("select name from docs").0, Passed);
+    }
+    // A table over a file that is stored in the database has any name, and
+    // its statement any form. Not every build of the shell has zipfile, or
+    // lets the schema be written.
+    for (form, how) in [
+        ("create virtual table z using zipfile('FILE')", "FORM"),
+        ("CREATE  VIRTUAL TABLE z USING zipfile('FILE')", ""),
+        ("CREATE/**/VIRTUAL TABLE z USING/**/zipfile ('FILE')", ""),
+        ("create\tvirtual\ntable z using \"zipfile\"('FILE')", ""),
+        ("CREATE VIRTUAL TABLE z USING [zipfile]/*(*/('FILE')", ""),
+    ] {
+        let form = form.replace("FILE", &format!("{outside}.zip"));
+        let schema = format!(
+            "pragma writable_schema=on; insert into sqlite_master(type, name, tbl_name, rootpage, sql) values('table', 'z', 'z', 0, '{}');",
+            form.replace('\'', "''")
+        );
+        std::fs::remove_file(root.join("a.db")).unwrap();
+        assert!(shell("create table t(a)"));
+        if shell(if how.is_empty() { &schema } else { &form }) {
+            let (outcome, why) = run("select count(*) from z");
+            assert_eq!(outcome, Error, "{form}: {why}");
+            assert!(why.contains("virtual table"), "{form}: {why}");
+        }
     }
 }
 
