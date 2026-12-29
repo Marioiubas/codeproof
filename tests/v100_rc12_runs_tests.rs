@@ -473,7 +473,7 @@ fn a_log_is_shown_if_that_surely_happens_when_the_run_passes() {
         "pytest -q > o.log && cat o.log || { cat o.log; exit 1; }",
         "L=o.log; pytest -q > \"$L\" && cat \"${L}\"",
         "{ pytest -q > o.log && cat o.log; } > p.log && cat p.log",
-        "rm -f o.log; pytest -q >> o.log && cat o.log | cat",
+        "pytest -q > o.log && cat o.log | cat",
     ] {
         see(command, &[], true);
     }

@@ -724,6 +724,8 @@ impl Walk<'_> {
                 "&1" | "/dev/stdout" => to[0].clone(),
                 "&2" | "/dev/stderr" => to[1].clone(),
                 "/dev/tty" => To::Out,
+                // What stands behind a `>>` is not all of this run.
+                name if name.starts_with('>') => To::Gone(String::new()),
                 name => To::Gone(file(name)),
             };
             // `>& log`
