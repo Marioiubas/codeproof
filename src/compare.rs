@@ -67,14 +67,19 @@ fn gate_key(message: &str) -> String {
         }
         None => message,
     };
-    message
-        .split_whitespace()
-        .map(|w| {
-            let bare = w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-            if bare.parse::<f64>().is_ok() { "#" } else { w }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    // `in 0.06s`, and over a minute `in 61.01s (0:01:01)`.
+    let of_time = |c: char| c.is_ascii_digit() || ".:smhnu\u{b5}".contains(c);
+    let words = message.split_whitespace().map(|w| {
+        let bare = w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        let is_time = bare.starts_with(|c: char| c.is_ascii_digit()) && bare.chars().all(of_time);
+        match is_time || bare.parse::<f64>().is_ok() {
+            true => "#",
+            false => w,
+        }
+    });
+    let mut words: Vec<&str> = words.collect();
+    words.dedup_by(|a, b| *a == "#" && a == b);
+    words.join(" ")
 }
 
 /// See [`ReportDiff::evidence_regressions`].
