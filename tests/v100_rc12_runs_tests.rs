@@ -439,6 +439,122 @@ fn a_sum_is_looked_for_where_the_runner_prints_it() {
     ]);
 }
 
+// The last `cat o.log` in the text counted, whatever it stood behind, and a part
+// of a name for the name: a healthy run whose log is shown only if it failed
+// was refused.
+// @req(CP-79)
+#[test]
+fn a_log_is_shown_if_that_surely_happens_when_the_run_passes() {
+    let ok = format!("{DOTS}{SUM}");
+    let mut wrong = Vec::new();
+    let mut see = |command: &str, more: &[(&str, &str)], is_shown: bool| {
+        for (out, want) in [(&*ok, "pass"), ("..F", if is_shown { NO } else { "pass" })] {
+            let (got, report) = verdict(command, more, &[("pytest", out)]);
+            if got != want {
+                wrong.push(format!("{command:?} {more:?} {out:?}: {got} {report}"));
+            }
+        }
+    };
+    for command in [
+        "pytest -q > o.log || { cat o.log; exit 1; }",
+        "pytest -q > o.log; r=$?; [ $r -eq 0 ] || cat o.log; exit $r",
+        "pytest -q > o.log; r=$?; [ $r -ne 0 ] && cat o.log; exit $r",
+        "pytest -q > o.log; r=$?; [ $r -eq 0 ] && exit 0; cat o.log; exit $r",
+        "pytest -q > o.log && echo x > sub.o.log && cat sub.o.log",
+        "pytest -q > log && echo x > changelog && cat changelog",
+        "echo x > p.txt; pytest -q > o.log && cat o.log p.txt | wc -l",
+    ] {
+        see(command, &[], false);
+    }
+    for command in [
+        "pytest -q > o.log && cat o.log",
+        "pytest -q > ./o.log; r=$?; cat o.log; exit $r",
+        "pytest -q > o.log || exit 1\ncat o.log",
+        "pytest -q > o.log && cat o.log || { cat o.log; exit 1; }",
+        "L=o.log; pytest -q > \"$L\" && cat \"${L}\"",
+        "{ pytest -q > o.log && cat o.log; } > p.log && cat p.log",
+        "rm -f o.log; pytest -q >> o.log && cat o.log | cat",
+    ] {
+        see(command, &[], true);
+    }
+    let npm = "#!/bin/sh\nexec sh -c \"$(sed 's/.*\"test\": \"//; s/\"}}$//' package.json)\"\n";
+    for (text, is_shown) in [
+        ("pytest -q > o.log || { cat o.log; exit 1; }", false),
+        ("pytest -q > o.log && cat o.log", true),
+    ] {
+        let package = format!("{{\"scripts\": {{\"test\": \"{text}\"}}}}");
+        let more = [("package.json", &*package), ("bin/npm", npm)];
+        see("npm test", &more, is_shown);
+    }
+    let crash: &[_] = &[("python3.err", "..F")];
+    let ut: &[_] = &[("python3.err", RAN)];
+    let on_failure = "python3 -m unittest 2> o.log || { cat o.log; exit 1; }";
+    check(&[
+        (on_failure, ut, "pass"),
+        (on_failure, crash, "pass"),
+        ("python3 -m unittest 2> o.log && cat o.log", ut, "pass"),
+        ("python3 -m unittest 2> o.log && cat o.log", crash, NO),
+    ]);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// One sum was enough for all that came behind it: a run in a loop crashed after
+// another, `--co` had counted the tests, or a linter its files.
+// @req(CP-79)
+#[test]
+fn a_sum_hides_no_later_run() {
+    let ok = &format!("{DOTS}{SUM}");
+    let then = |first: &str, last: &str| format!("{first}{last}");
+    let list = "test_a.py::test_add\n\n2 tests collected in 0.00s\n";
+    let cut = "..  [ 50%]\n";
+    let mut wrong = Vec::new();
+    let loops = [
+        "set -e; for t in a b; do pytest -q $t; done",
+        "for d in a b; do (cd . && pytest -q) || exit 1; done",
+        "pytest -q",
+    ];
+    let make = "set -e; for t in a b; do pytest -q $t; done\n";
+    let mut cases = Vec::new();
+    for command in loops {
+        cases.push((command, "pytest", then(ok, "..F"), NO));
+        cases.push((command, "pytest", then(ok, ".."), NO));
+        cases.push((command, "pytest", then(ok, ok), "pass"));
+        cases.push((command, "pytest", then(ok, "done\n"), "pass"));
+    }
+    for (last, want) in [("..F", NO), (cut, NO), (ok, "pass"), ("", "pass")] {
+        cases.push(("make test", "make", then(make, &then(ok, last)), want));
+    }
+    for (first, want) in [
+        (list, NO),
+        ("12 files checked, 2 warnings in 0.12s\n", NO),
+        ("12 tests, 3 skipped in 0.12s\n", NO),
+        ("Results (3 files):\n", NO),
+        ("1 passed, 1 known issue in 0.12s\n", "pass"),
+    ] {
+        cases.push(("pytest -q", "pytest", first.into(), want));
+        // The header is none of an end, and a test may print any text.
+        let within = then("=== test session starts ===\ntest_a.py .\n", first);
+        let framed = then(&within, "=== 1 passed in 0.01s ===\n");
+        cases.push(("pytest -s", "pytest", within, NO));
+        cases.push(("pytest -s", "pytest", framed, "pass"));
+    }
+    cases.push(("pytest --co -q && pytest -q", "pytest", list.into(), NO));
+    for (command, name, out, want) in &cases {
+        let (got, report) = verdict(command, &[], &[(*name, out.as_str())]);
+        if got != *want {
+            wrong.push(format!("{command:?} {out:?}: {got} {report}"));
+        }
+    }
+    // Where nothing names a runner, the report says so.
+    for (out, has) in [("all fine\n", true), (ok.as_str(), false)] {
+        let (got, report) = verdict("make test", &[], &[("make", out)]);
+        if got != "pass" || report.contains("names no test runner that is known") != has {
+            wrong.push(format!("{out:?}: {got} {report}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 // Any `3 files checked in 0.12s` was the end of a run of pytest, and the bar of
 // any program the points of one that did not end.
 // @req(CP-79)
@@ -867,26 +983,26 @@ fn a_mutant_is_killed_by_a_test_that_failed_or_an_error() {
             false,
             "killed",
         ),
-        // A checker before the tests: as with a compiler, no test is asked.
+        // A checker beside the tests, which says nothing of what they see.
         (
             "echo 'calc.py:6: error: Unsupported operand types  [operator]'; exit 1",
             false,
-            "refused",
+            "unexplained",
         ),
         (
             "echo '  /x/calc.py:6:12 - error: Operator \"-\" not supported'; exit 1",
             false,
-            "refused",
+            "unexplained",
         ),
         (
             "echo 'F841 Local variable'; echo ' --> calc.py:6:5'; echo 'Found 1 error.'; exit 1",
             false,
-            "refused",
+            "unexplained",
         ),
         (
             "echo '✖ 1 problem (1 error, 0 warnings)'; exit 1",
             false,
-            "refused",
+            "unexplained",
         ),
         // It says so of a run that failed, too.
         (
@@ -909,10 +1025,6 @@ fn a_mutant_is_killed_by_a_test_that_failed_or_an_error() {
         let (is_it, verdict) = match want {
             "killed" => (m.0 > 1 && m.1 == 0 && m.2 == 0, "pass"),
             "survived" => (m.1 > 0 && m.2 == 0, "fail"),
-            "refused" => (
-                m.0 > 0 && m.1 == 0 && m.2 == 0 && count(&r, "compile_errors") > 0,
-                "pass",
-            ),
             _ => (m.0 > 0 && m.1 == 0 && m.2 > 0, "inconclusive"),
         };
         let told = want != "unexplained" || r.to_string().contains("not confirmed as killed");

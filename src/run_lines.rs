@@ -96,13 +96,13 @@ pub(crate) static NO_TEST: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The end of a run of pytest in other words than its sum has: that there was
-/// no test, a count of some that did not run, or one with words of a plugin
-/// beside its `own`, and `Results (0.05s):` of pytest-sugar and pytest-pretty.
-/// If there is none of these in it, it can be of any program: `3 files checked
-/// in 0.12s`.
+/// no test, a count of some that did not run, or one with words of a plugin,
+/// which stand behind its `own`; and `Results (0.05s):` of pytest-sugar and
+/// pytest-pretty. If it does not begin so, it can be of any program: `3 files
+/// checked, 2 warnings in 0.12s`.
 static PYTEST_ENDS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"^(?P<own>Results \(\d.*\):)$|^(?:=+ )?(?:(?P<words>no tests ran|(?:.*, )?[1-9]\d* (?:passed|deselected|skipped|xfailed|xpassed|warnings?|rerun|subtests \w+|tests? collected)\b.*)|\d+ \S.*)",
+        r"^(?P<own>Results \(\d+(?:\.\d+)?m?s\):)$|^(?:=+ )?(?:(?P<words>no tests ran|[1-9]\d* (?:passed|deselected|skipped|xfailed|xpassed|warnings?|rerun|subtests \w+)\b.*)|\d+ \S.*)",
         r" in \d+\.\d+(?:s| seconds)\b.*$",
     ))
     .expect("a pattern")
@@ -119,7 +119,7 @@ fn starts_pytest(line: &str) -> bool {
         let words = command
             .split_whitespace()
             .map(|w| w.trim_matches(['(', ')']));
-        let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
+        let words: Vec<&str> = words.filter(|w| !matches!(*w, "" | "do")).collect();
         runner_of(&words) == Some(By::Pytest)
     })
 }
@@ -176,6 +176,8 @@ pub(crate) struct Lines {
     full: usize,
     /// Whether it shows a command that starts pytest.
     starts_pytest: bool,
+    /// Whether that starts it many times, in a loop: no sum is the last then.
+    repeats: bool,
     /// Whether it shows the header of one that did not end.
     has_header: bool,
     /// Whether the last that is known of pytest is a sum, and not a start:
@@ -244,6 +246,7 @@ impl Lines {
         self.is_ok = line == "OK";
         let starts = line.contains("pytest") && line.len() < 2000 && starts_pytest(line);
         self.starts_pytest |= starts;
+        self.repeats |= starts && line.split([' ', ';']).any(|w| matches!(w, "for" | "while"));
         // pytest-sugar has no frame around it.
         self.has_header |= line.contains("est session starts");
         if starts || self.has_header && self.is_over == Some(true) {
@@ -256,7 +259,7 @@ impl Lines {
         if may_end
             && let Some(c) = PYTEST_ENDS.captures(line)
             && !PYTEST.is_match(line)
-            && (c.name("own").or(c.name("words")).is_some() || self.has_come_to_its_end())
+            && (c.name("own").or(c.name("words")).is_some() || self.has_all_points())
             && !line.contains(" failed")
         {
             self.ends += 1;
@@ -264,17 +267,16 @@ impl Lines {
         }
     }
 
-    /// Whether a run of pytest shows here that is at its end and has no sum yet:
-    /// it had points up to 100 %, or a header and others than those of pytest.
-    fn has_come_to_its_end(&self) -> bool {
+    /// Whether a run of pytest had points up to 100 %, and no sum yet.
+    fn has_all_points(&self) -> bool {
         let full = self.open.get(&(By::Pytest, How::Full));
-        self.has_header || full.is_some_and(|line| !line.is_red)
+        full.is_some_and(|line| !line.is_red)
     }
 
     /// A run of this runner ended with its sum.
     pub(crate) fn end(&mut self, by: By) {
         if by == By::Pytest {
-            self.is_over = Some(true);
+            self.is_over = Some(!self.repeats);
             self.has_header = false;
         }
         self.open.retain(|(b, _), _| !ends(by, *b));
@@ -301,6 +303,7 @@ impl Lines {
         self.ends += part.ends;
         self.full += part.full;
         self.starts_pytest |= part.starts_pytest;
+        self.repeats |= part.repeats;
         self.is_part |= !all_read;
         if !all_read {
             self.before_cut.clear();
@@ -498,9 +501,11 @@ fn reporters(by: By, given: &[&str]) -> Option<bool> {
 ///
 /// Once there are as many as the command starts runs of it, each run ended, and
 /// what comes behind them is of another program (`rspec && rubocop`), of a test
-/// whose output comes late, or it is shown again (`grep PASS log`).
+/// whose output comes late, or it is shown again (`grep PASS log`). But if
+/// there `is_only` pytest, points behind its last sum are of a run in a loop.
 pub(crate) fn without_sum(
     runs: &[Run],
+    is_only: bool,
     streams: [&Lines; 2],
     ended: impl Fn(usize, By) -> usize,
 ) -> Option<(By, Line)> {
@@ -521,7 +526,7 @@ pub(crate) fn without_sum(
     };
     let of = |hows: &[How], by: By| -> Vec<(By, Line)> {
         let mut found = Vec::new();
-        if is_done(by) {
+        if is_done(by) && !(is_only && by == By::Pytest) {
             return found;
         }
         for (s, lines) in streams.iter().enumerate() {
@@ -566,7 +571,9 @@ pub(crate) fn without_sum(
     let mut counted = BTreeSet::new();
     for run in runs.iter().filter(|r| !r.is_several() && !r.is_gone()) {
         let by = run.by;
-        if !has_sum(run) {
+        // Of `pytest $t` in a loop it is seen that it prints one.
+        let prints = is_only && runs.len() == 1 && sums(by) > 0;
+        if !has_sum(run) && !prints {
             // It has none to print. The points of pytest tell all the same; of
             // others, a test may have printed the line, and also of pytest if
             // the points of each run went up to 100 %.

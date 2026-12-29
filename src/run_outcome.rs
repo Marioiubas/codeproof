@@ -980,10 +980,16 @@ fn silent<'a>(
     (lost, notes)
 }
 
+/// What to say if neither the command nor the output names a runner.
+const NO_RUNNER: &str = "The test command names no test runner that is known, and its output has no sum of tests: the pass is by the exit code alone, and a run that ended early is not noticed. Name the runner in `test_command`, or write a results file (`[project] results`).";
+
 /// What to say of a run whose exit code is all that shows how it ended, as it
 /// has no sum to print, or prints it to a file.
 fn only_by_code(runs: &[Run], told: &[Vec<Sum>; 2], has_other: bool) -> Option<String> {
     let has_sum = told.iter().flatten().any(|s| s.kind == Kind::Whole);
+    if runs.is_empty() && !has_sum && !has_other {
+        return Some(NO_RUNNER.into());
+    }
     let run = runs.iter().find(|r| r.fate == Fate::Own)?;
     (!has_sum && !has_other).then(|| {
         format!(
@@ -1251,7 +1257,9 @@ pub(crate) fn judge(
         sums.filter(|s| run_lines::ends(s.by, by)).count()
     };
     let runs = run_lines::with_tests(&said.started.runs);
-    let open = run_lines::without_sum(&runs, streams, ended);
+    let is_only = said.started.programs <= said.started.runs.len()
+        && said.started.runs.iter().all(|r| r.by == By::Pytest);
+    let open = run_lines::without_sum(&runs, is_only, streams, ended);
     let (missing, open) = match open {
         Some((_, line)) if line.is_missing => (Some(line.text), None),
         open => (None, open),
