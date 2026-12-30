@@ -8,6 +8,7 @@
 use codeproof::language::Language;
 use codeproof::observed::{Observation, parse_observed_tests_in};
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 const TITLE: &str = "refund lowers the total";
@@ -189,4 +190,306 @@ fn reading_lists_and_what_changes_them_grows_with_the_file() {
         });
         assert_eq!(judge(&format!("ROWS\nLOOP{code}")).0, Observation::Passed);
     });
+}
+
+const DROPS: &str = "exits 0 whatever `m.Run` returns";
+const NEVER: &str = "never calls `m.Run`";
+const UNSURE: &str = "may let a failure pass";
+const FINE: &str = "";
+
+/// What is said of a `TestMain` with this body.
+fn main_of(body: &str) -> &'static str {
+    let source = format!(
+        "package x\n\nimport (\n\t\"fmt\"\n\t\"log\"\n\t\"os\"\n\t\"testing\"\n)\n\nfunc clean() {{}}\n\nfunc goleak() int {{ return 0 }}\n\nfunc die(c int) {{ os.Exit(c) }}\n\nfunc report(c int) {{ println(\"code\", c) }}\n\nfunc soften(c int) int {{ return 0 }}\n\nfunc run(m *testing.M) int {{ return m.Run() }}\n\nfunc finish(c int) {{\n\tif c != 0 {{\n\t\tos.Exit(c)\n\t}}\n}}\n\nfunc TestMain(m *testing.M) {{\n\t{body}\n}}\n\n// @req(A-1)\nfunc TestAdd(t *testing.T) {{\n\tif add(1, 2) != 3 {{\n\t\tt.Fatal(\"add\")\n\t}}\n}}\n"
+    );
+    let a = codeproof::analyzer::analyze_source("x_test.go", Language::Go, &source).unwrap();
+    let found = format!("{:?}", a.findings);
+    match (found.contains(DROPS), found.contains(NEVER)) {
+        (true, _) => DROPS,
+        (_, true) => NEVER,
+        _ if a.unsure_main.is_some() => UNSURE,
+        _ => FINE,
+    }
+}
+
+// A `TestMain` that only prints that a test failed, and then exits 0, was
+// found for `if code != 0 { … }` in some forms and not in others.
+// @req(CP-80)
+#[test]
+fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            DROPS,
+            &[
+                "m.Run(); os.Exit(0)",
+                "if code := m.Run(); code != 0 { println(\"failed\", code) }; os.Exit(0)",
+                "code := m.Run(); if code != 0 { fmt.Println(\"failed\") }; os.Exit(0)",
+                "code := m.Run(); if code != 0 { log.Printf(\"failed: %d\", code) }; os.Exit(0)",
+                "code := m.Run(); if code > 0 { println(\"x\") }; os.Exit(0)",
+                "code := m.Run(); if 0 < code { println(\"x\") }; os.Exit(0)",
+                "if m.Run() == 0 { println(\"ok\") } else { println(\"bad\") }; os.Exit(0)",
+                "if m.Run() == 0 { os.Exit(0) } else { println(\"bad\") }; os.Exit(0)",
+                "switch m.Run() { case 0: println(\"ok\"); default: println(\"bad\") }; os.Exit(0)",
+                "code := m.Run(); switch { case code == 0: println(\"ok\"); case code != 0: println(\"bad\") }; os.Exit(0)",
+                "switch code := m.Run(); code { case 1: println(\"bad\"); default: os.Exit(2) }; os.Exit(0)",
+                "if m.Run() == 0 { clean() }; os.Exit(0)",
+                "code := m.Run(); if code != 0 { code = 0 }; os.Exit(code)",
+                "code := m.Run(); code = 0; os.Exit(code)",
+                "var code int; if m.Run() != 0 { println(\"bad\") }; os.Exit(code)",
+                "if m.Run() != 0 { println(\"x\"); os.Exit(0) }; os.Exit(0)",
+                "if m.Run() != 0 { os.Exit(0) }",
+                "defer os.Exit(0); code := m.Run(); if code != 0 { println(code) }",
+                "defer func() { os.Exit(0) }(); m.Run()",
+                "code := m.Run(); os.Exit(code * 0)",
+                "report(m.Run()); os.Exit(0)",
+                "code := run(m); if code != 0 { report(code) }; os.Exit(0)",
+                "code := m.Run(); if code != 0 { fmt.Fprintln(os.Stderr, \"x\") }; os.Exit(0)",
+                "code := m.Run(); if code == 0 { os.Exit(1) }; os.Exit(0)",
+                "code := m.Run(); if code == 0 { return }; os.Exit(0)",
+                "code := m.Run(); (func() { os.Exit(0) })(); os.Exit(code)",
+            ],
+        ),
+        (NEVER, &["os.Exit(0)", "if false { m.Run() }; os.Exit(0)"]),
+        // What decides it is not known here, and the requirement says so.
+        (
+            UNSURE,
+            &[
+                "code := m.Run(); if code != 0 && os.Getenv(\"STRICT\") != \"\" { os.Exit(code) }; os.Exit(0)",
+                "code := m.Run(); if os.Getenv(\"SOFT\") != \"\" { os.Exit(0) }; os.Exit(code)",
+                "code := m.Run(); if code != 0 { other.Stop(code) }; os.Exit(0)",
+                "other.Finish(m.Run()); os.Exit(0)",
+                "code := m.Run(); if flaky() { code = 0 }; os.Exit(code)",
+                "code := m.Run(); if code := goleak(); code != 0 { os.Exit(code) }; os.Exit(0)",
+            ],
+        ),
+        (
+            FINE,
+            &[
+                "os.Exit(m.Run())",
+                "m.Run()",
+                "code := m.Run(); clean(); os.Exit(code)",
+                "code := m.Run(); if code == 0 { code = goleak() }; os.Exit(code)",
+                "code := m.Run(); if code == 0 { code = 0 }; os.Exit(code)",
+                "code := m.Run(); if code != 0 { println(\"bad\"); os.Exit(code) }; os.Exit(0)",
+                "if m.Run() != 0 { os.Exit(1) }; os.Exit(0)",
+                "if c := m.Run(); c != 0 { log.Fatal(\"bad\") }; os.Exit(0)",
+                "if c := m.Run(); c != 0 { panic(\"bad\") }; os.Exit(0)",
+                "if c := m.Run(); c != 0 { die(c) }; os.Exit(0)",
+                "finish(m.Run()); os.Exit(0)",
+                "if os.Getenv(\"NODB\") == \"zz\" { println(\"skip\"); os.Exit(0) }; os.Exit(m.Run())",
+                "if m.Run() == 0 { os.Exit(0) }; os.Exit(1)",
+                "if os.Getenv(\"CHILD\") == \"1\" { os.Exit(0) }; code := m.Run(); if code != 0 { println(\"bad\") }; os.Exit(code)",
+                "switch m.Run() { case 0: os.Exit(0); default: os.Exit(1) }",
+                "switch code := m.Run(); { case code > 0: os.Exit(code) }; os.Exit(0)",
+                "os.Exit(run(m))",
+                "var code int; if m.Run() != 0 { code = 1 }; os.Exit(code)",
+                "var code int; defer func() { os.Exit(code) }(); code = m.Run()",
+                "code := 0; code = m.Run(); os.Exit(code)",
+                "code := 1; defer func() { os.Exit(code) }(); code = m.Run()",
+                "code := m.Run(); if err := os.Remove(\"x\"); err != nil { log.Println(err) }; os.Exit(code)",
+            ],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (want, bodies) in cases {
+        for body in *bodies {
+            let said = main_of(body);
+            if said != *want {
+                wrong.push(format!("{body}: {said:?}, not {want:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// Each call of a `TestMain` was looked for in the whole file.
+// @req(CP-80)
+#[test]
+fn reading_a_test_main_grows_with_its_calls() {
+    grows_with_its_input("TestMain", |n| {
+        let calls: String = (0..n * 250).map(|i| format!("f{i}(); ")).collect();
+        let all: String = (0..n * 250)
+            .map(|i| format!("func f{i}() {{}}\n"))
+            .collect();
+        let body = format!("{calls}m.Run(); os.Exit(0)\n}}\n{all}\nfunc last() {{");
+        assert_eq!(main_of(&body), DROPS);
+    });
+    let deep: String = (0..3000)
+        .map(|i| format!("func g{i}(c int) {{ g{}(c) }}\n", i + 1))
+        .collect();
+    let said = main_of(&format!(
+        "g0(m.Run()); os.Exit(0)\n}}\n{deep}\nfunc last() {{"
+    ));
+    assert_eq!(said, UNSURE);
+}
+
+/// What a run says of the only requirement of this project, whose tests print
+/// `out`: its evidence level and its limitations.
+#[cfg(unix)]
+fn verified(command: &str, files: &[(&str, &str)], out: &str) -> (String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (path, text) in files {
+        write(root, path, text);
+    }
+    write(root, "out.txt", out);
+    write(root, "bin/cargo", "#!/bin/sh\ncat out.txt\n");
+    write(root, "bin/pytest", "#!/bin/sh\ncat out.txt\n");
+    let config = format!(
+        "[project]\nname = \"x\"\ntest_command = '''{command}'''\n[[requirements]]\nid = \"A-1\"\ntitle = \"t\"\nfiles = [\"src/lib.rs\", \"pay.py\"]\ntests = [\"A-1\"]\n"
+    );
+    write(root, "codeproof.toml", &config);
+    let run = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        .args(["verify", ".", "--exec-mode", "trusted-local"])
+        .args(["--format", "json", "--no-artifact"])
+        .current_dir(root)
+        .env("CODEPROOF_CACHE_DIR", root.join("cache"))
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).expect("a report");
+    let of = &report["requirements"][0];
+    let level = of["evidence_level"].as_str().unwrap().to_string();
+    (level, of["limitations"].to_string())
+}
+
+// `cargo test --release` builds without debug assertions, so a test that
+// checks only by them passes whatever the code does. It was `tested`.
+// @req(CP-80)
+#[cfg(unix)]
+#[test]
+fn a_test_that_checks_only_by_debug_assertions_is_remarked() {
+    let lib = |check: &str| {
+        format!(
+            "pub fn refund(a: i32, b: i32) -> i32 {{\n    a - b\n}}\n\n#[cfg(test)]\nmod tests {{\n    // @req(A-1)\n    #[test]\n    fn refund_lowers() {{\n        {check}\n    }}\n}}\n"
+        )
+    };
+    let only = lib("debug_assert_eq!(super::refund(9, 5), 4);");
+    let both = lib("debug_assert!(true); assert_eq!(super::refund(9, 5), 4);");
+    let plain = lib("assert_eq!(super::refund(9, 5), 4);");
+    let out = |profile: &str| {
+        format!(
+            "    Finished {profile} target(s) in 0.23s\n     Running unittests src/lib.rs (target/x/deps/shop-e1dbc33868679f84)\n\nrunning 1 test\ntest tests::refund_lowers ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+        )
+    };
+    let (dev, release) = (
+        "`test` profile [unoptimized + debuginfo]",
+        "`release` profile [optimized]",
+    );
+    let quiet = "\nrunning 1 test\ntest tests::refund_lowers ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+    let manifest = "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let test_off = "[profile.test]\ndebug-assertions = false\n";
+    let dev_off = "[profile.dev]\ndebug-assertions = false\n";
+    let release_on = "[profile.release]\ndebug-assertions = true\n";
+    // The command, more of `Cargo.toml` and of `.cargo/config.toml`, what is
+    // printed, the source, whether it is `tested` and what is said of it.
+    let (says, off) = (Some("does nothing in a build"), Some("built without"));
+    for (command, more, config, out, lib, is_tested, want) in [
+        ("cat out.txt", "", "", out(dev), &only, true, says),
+        ("cat out.txt", "", "", out(release), &only, false, off),
+        (
+            "cat out.txt",
+            "",
+            "",
+            out("release [optimized]"),
+            &only,
+            false,
+            off,
+        ),
+        ("cat out.txt", test_off, "", out(dev), &only, false, off),
+        ("cat out.txt", dev_off, "", out(dev), &only, false, off),
+        ("cat out.txt", "", test_off, out(dev), &only, false, off),
+        (
+            "cat out.txt",
+            release_on,
+            "",
+            out(release),
+            &only,
+            true,
+            says,
+        ),
+        (
+            "sh bin/cargo test --release",
+            "",
+            "",
+            quiet.into(),
+            &only,
+            false,
+            off,
+        ),
+        (
+            "sh bin/cargo test --profile release",
+            "",
+            "",
+            quiet.into(),
+            &only,
+            false,
+            off,
+        ),
+        ("sh bin/cargo test", "", "", quiet.into(), &only, true, says),
+        (
+            "RUSTFLAGS='-C debug-assertions=off' sh bin/cargo test",
+            "",
+            "",
+            quiet.into(),
+            &only,
+            false,
+            off,
+        ),
+        (
+            "CARGO_PROFILE_TEST_DEBUG_ASSERTIONS=false sh bin/cargo test",
+            "",
+            "",
+            quiet.into(),
+            &only,
+            false,
+            off,
+        ),
+        ("cat out.txt", "", "", out(release), &plain, true, None),
+        ("cat out.txt", "", "", out(release), &both, true, None),
+    ] {
+        let toml = format!("{manifest}{more}");
+        let files = [
+            ("Cargo.toml", toml.as_str()),
+            (".cargo/config.toml", config),
+            ("src/lib.rs", lib),
+        ];
+        let (level, said) = verified(command, &files, &out);
+        let case = format!("{command}, {more}, {config}, {out}, {lib}: {level}, {said}");
+        assert_eq!(level == "tested", is_tested, "{case}");
+        match want {
+            Some(want) => assert!(
+                said.contains(want) && said.contains("Use `assert!`"),
+                "{case}"
+            ),
+            None => assert!(!said.contains("debug_assert"), "{case}"),
+        }
+    }
+}
+
+// `PYTHONOPTIMIZE=1 pytest --assert=plain` runs no `assert`, and pytest says
+// so. The tests of such a run were `tested`.
+// @req(CP-80)
+#[cfg(unix)]
+#[test]
+fn a_run_that_executes_no_assertion_tests_nothing() {
+    let out = |warnings: &str| {
+        format!(
+            "============================= test session starts ==============================\nplatform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3\ncachedir: .pytest_cache\nrootdir: /work/py\ncollecting ... collected 1 item\n\ntest_pay.py::test_refund PASSED                                          [100%]\n\n{warnings}"
+        )
+    };
+    let warned = "=============================== warnings summary ===============================\n../usr/local/lib/python3.13/site-packages/_pytest/config/__init__.py:1346\n  /usr/local/lib/python3.13/site-packages/_pytest/config/__init__.py:1346: PytestConfigWarning: ASSERTIONS ARE NOT EXECUTED and FAILING TESTS WILL PASS.  Are you using python -O?\n    self._warn_about_missing_assertion(mode)\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n========================= 1 passed, 1 warning in 0.02s =========================\n";
+    let plain =
+        "============================== 1 passed in 0.02s ===============================\n";
+    let files = [
+        ("pay.py", "def refund(a, b):\n    return a - b\n"),
+        (
+            "test_pay.py",
+            "from pay import refund\n\n\n# @req(A-1)\ndef test_refund():\n    assert refund(9, 5) == 4\n",
+        ),
+    ];
+    let (level, said) = verified("sh bin/pytest -v", &files, &out(warned));
+    assert_ne!(level, "tested", "{said}");
+    assert!(said.contains("Run it without `python -O`"), "{said}");
+    let (level, said) = verified("sh bin/pytest -v", &files, &out(plain));
+    assert_eq!(level, "tested", "{said}");
 }

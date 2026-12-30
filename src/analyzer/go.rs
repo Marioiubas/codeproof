@@ -1,3 +1,4 @@
+use super::go_main::{Functions, Main, functions};
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::GoFile;
 use crate::dataflow::go_tables::{Runs, Shared};
@@ -18,7 +19,7 @@ pub(crate) fn analyze<'t>(
     let _names = super::decl::GoAliases::of(source);
     let names = super::decl::GoFileNames::new(root, source);
     let shared = Shared::new(root, source);
-    let own = (root, std::cell::OnceCell::new());
+    let own = (root, std::cell::OnceCell::new(), std::cell::OnceCell::new());
     preorder(root, |node, _| {
         walk(
             node,
@@ -64,7 +65,11 @@ fn walk<'t>(
     node: Node<'t>,
     go_names: &super::decl::GoFileNames,
     shared: &Shared<'t, '_>,
-    own: &(Node<'t>, std::cell::OnceCell<GoFile>),
+    own: &(
+        Node<'t>,
+        std::cell::OnceCell<GoFile>,
+        std::cell::OnceCell<Functions<'t>>,
+    ),
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -126,10 +131,16 @@ fn walk<'t>(
                 return Visit::Skip;
             }
 
-            let useless = (in_test_file && fn_name == "TestMain")
-                .then(|| super::go_main::useless(node, source))
-                .flatten();
-            if let Some(why) = useless {
+            let made = if in_test_file && fn_name == "TestMain" {
+                let all = own.2.get_or_init(|| functions(own.0, source));
+                super::go_main::judge(node, source, all)
+            } else {
+                Main::Fine
+            };
+            if made == Main::Unsure {
+                out.unsure_main = Some(node.start_position().row + 1);
+            }
+            if let Main::Useless(why) = made {
                 out.findings.push(make_finding(
                     FindingKind::AssertionlessTest,
                     Severity::High,

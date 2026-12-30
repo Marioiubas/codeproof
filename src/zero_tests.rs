@@ -90,6 +90,8 @@ pub(crate) struct Said {
     unseen: BTreeSet<String>,
     /// The files that Node's runner lists as a test each.
     node: BTreeSet<String>,
+    /// The assertions that the run says it leaves out.
+    unasserted: crate::unasserted::Unasserted,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -127,6 +129,7 @@ impl Said {
         self.cached.extend(part.cached.iter().cloned());
         self.names_tasks |= part.names_tasks;
         self.unseen.extend(part.unseen.iter().cloned());
+        self.unasserted.extend(&part.unasserted);
         self.unread = true;
     }
 
@@ -154,6 +157,7 @@ impl Said {
             cached,
             not_again: Vec::new(),
             unseen: self.unseen,
+            unasserted: self.unasserted,
         }
     }
 
@@ -164,6 +168,7 @@ impl Said {
     fn read(&mut self, raw: &str, mut node: Option<&mut NodeFiles<'_>>) -> bool {
         let from_go = go_json(raw.trim());
         let line = from_go.as_ref().map_or(raw, |(line, _)| line).trim();
+        self.unasserted.read(line);
         // What a test printed is no sum of Go's.
         if !matches!(from_go, Some((_, true))) {
             let is_indented = raw.starts_with(['\t', ' ']) && raw[1..].starts_with(['\t', ' ']);

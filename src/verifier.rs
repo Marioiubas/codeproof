@@ -173,6 +173,10 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let by_keyword = lines_of(&analyses, |a| &a.by_keyword);
     let unsure_output = lines_of(&analyses, |a| &a.unsure_output);
     let unread_checks = lines_of(&analyses, |a| &a.unread_checks);
+    let only_debug = lines_of(&analyses, |a| &a.only_debug);
+    let main_of =
+        |a: &crate::model::FileAnalysis| Some((dir_of(&a.path), (a.path.clone(), a.unsure_main?)));
+    let unsure_mains = analyses.iter().filter_map(main_of).collect();
     let of = |a: &crate::model::FileAnalysis| {
         let of = a
             .rebound
@@ -474,6 +478,16 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             unsure_output,
             rebound,
             unread_checks,
+            only_debug,
+            unsure_mains,
+            no_python_asserts: test_run
+                .as_ref()
+                .is_some_and(|r| r.failures.unasserted.python),
+            no_debug_asserts: test_run.as_ref().is_some_and(|r| {
+                r.failures
+                    .unasserted
+                    .has_no_debug_assertions(&r.command, &root)
+            }),
             loose,
             focuses,
             skips,
@@ -1134,6 +1148,11 @@ fn collect_runtime_coverage_findings(
     }
 }
 
+/// The directory of a file of the project.
+fn dir_of(path: &str) -> String {
+    path.rsplit_once('/').map_or("", |(dir, _)| dir).to_string()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_diff_invalidation_findings(
     specs: &[RequirementSpec],
@@ -1380,6 +1399,14 @@ struct Beside<'a> {
     /// may give it another meaning.
     rebound: BTreeMap<(String, usize), usize>,
     unread_checks: BTreeSet<(String, usize)>,
+    /// The tests that check only by `debug_assert`.
+    only_debug: BTreeSet<(String, usize)>,
+    /// By the directory of a Go package: its `TestMain`, if that may let a
+    /// failure pass.
+    unsure_mains: BTreeMap<String, (String, usize)>,
+    /// The run leaves out `assert` in Python, and `debug_assert` in Rust.
+    no_python_asserts: bool,
+    no_debug_asserts: bool,
     /// The tags that bind to no test, by their files.
     loose: Vec<(String, crate::analyzer::LooseTag)>,
     root: &'a Path,
@@ -2181,7 +2208,13 @@ fn evaluate_single_requirement(
     // that only stores its failure passes. As for one that is skipped, the
     // other tests do not speak for it.
     let rebound = |t: &&TestCase| beside.rebound.contains_key(&(t.file.clone(), t.line));
-    let in_doubt = active_tests.iter().any(|t| rebound(t));
+    let only_debug = |t: &TestCase| beside.only_debug.contains(&(t.file.clone(), t.line));
+    // An assertion that the run leaves out lets its test pass.
+    let left_out = |t: &TestCase| match Language::from_path(Path::new(&t.file)) {
+        Some(Language::Python) => beside.no_python_asserts,
+        _ => beside.no_debug_asserts && only_debug(t),
+    };
+    let in_doubt = active_tests.iter().any(|t| rebound(t) || left_out(t));
     per_test_confirmed &= !in_doubt;
 
     for t in &active_tests {
@@ -2222,6 +2255,26 @@ fn evaluate_single_requirement(
                 t.name, t.file, t.line
             ));
         }
+        if left_out(t) && !only_debug(t) {
+            limitations.push(format!(
+                "{} ({}:{}): pytest says that assertions are not executed and failing tests pass, so a result of it earns no more than the evidence level `traced`. Run it without `python -O` and `PYTHONOPTIMIZE`, or without `--assert=plain`.",
+                t.name, t.file, t.line
+            ));
+        }
+        if only_debug(t) {
+            let so = match beside.no_debug_asserts {
+                true => {
+                    "which this run seems to be built without, so a result of it earns no more than the evidence level `traced`"
+                }
+                false => {
+                    "which does nothing in a build without debug assertions (`--release`, `debug-assertions = false`)"
+                }
+            };
+            limitations.push(format!(
+                "{} ({}:{}) checks only by `debug_assert`, {so}. Use `assert!` or `assert_eq!` in tests.",
+                t.name, t.file, t.line
+            ));
+        }
         if beside.unread_checks.contains(&(t.file.clone(), t.line)) {
             limitations.push(format!(
                 "{} ({}:{}) checks only by a call that may check nothing: what is named as an assertion was not found or not followed, or not every arm of a macro checks something. Assert in the test as well: `assert_eq!(price(2), 4)`.",
@@ -2234,6 +2287,18 @@ fn evaluate_single_requirement(
                 t.name, t.file, t.line
             ));
         }
+    }
+
+    // Where each test has a result of its own, that says it.
+    let dirs: BTreeSet<String> = active_tests
+        .iter()
+        .filter(|t| !per_test_confirmed && t.file.ends_with(".go"))
+        .map(|t| dir_of(&t.file))
+        .collect();
+    for (file, line) in dirs.iter().filter_map(|d| beside.unsure_mains.get(d)) {
+        limitations.push(format!(
+            "`TestMain` ({file}:{line}) may end with 0 although a test failed: CodeProof cannot tell whether what it does with the result of `m.Run` always ends otherwise. End it with `os.Exit(m.Run())`, or run `go test -v`, whose output names each test."
+        ));
     }
 
     // The other entries go on to match, and hide that a test is gone. Without
