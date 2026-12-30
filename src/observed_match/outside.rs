@@ -304,11 +304,12 @@ impl Outside {
     }
 
     /// Whether a runner of `lang` starts in a place that cannot be told, or
-    /// may be started by what is not read, and none is known to start here.
+    /// may be started by a Makefile that is not read whole, or by what else is
+    /// not read when none is known to start here.
     fn is_unsure(&self, lang: Language) -> bool {
         let Some(root) = &self.root else { return false };
         let mut of = self.starts.iter().filter(|s| s.runs(lang));
-        if of.clone().any(|s| s.dir.is_none()) {
+        if self.starts.iter().any(|s| s.unread) || of.clone().any(|s| s.dir.is_none()) {
             return true;
         }
         let is_here = of.clone().any(|s| s.known && !s.is_outside(root));
@@ -599,7 +600,13 @@ impl Outside {
             }
         }
         if goes_up {
-            let there = lexical(root, path).filter(|f| f.is_file())?;
+            // A directory of a run that was removed since.
+            let gone = |f: &Path| {
+                self.rootdirs
+                    .iter()
+                    .any(|d| f.starts_with(d) && !d.exists())
+            };
+            let there = lexical(root, path).filter(|f| f.is_file() || gone(f))?;
             return (!there.starts_with(root)).then_some(Whose::Others);
         }
         if self.is_own(path) {

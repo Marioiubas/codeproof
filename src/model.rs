@@ -825,8 +825,10 @@ pub struct ResultHints {
     /// How many failures they mark as made good by another try.
     pub flaky_in_files: usize,
     /// The passes and skips of one name in one run of a suite, and how many
-    /// results of each there are: see [`crate::observed_match::both`].
-    pub both: std::collections::BTreeMap<LocatedResult, u32>,
+    /// results of each there are: see [`crate::observed_match::both`]. For a
+    /// pass in a suite that was skipped as a whole, also how many of the titles
+    /// around it lead to such a suite.
+    pub both: std::collections::BTreeMap<LocatedResult, (u32, Vec<usize>)>,
     /// The passes that a report has a failure for, before the test ran again
     /// (`<flakyFailure>`): their names and classes.
     pub flaky: std::collections::BTreeSet<(String, Vec<String>)>,

@@ -83,7 +83,8 @@ fn check(files: Files<'_>, command: &str, cases: &[(&str, String, bool)]) {
         // Where a pass is not believed, the reason says what to do.
         let is_told = why.contains("a skip and a pass under its name")
             && why.contains("names of their own")
-            && why.contains("a command of its own");
+            && why.contains("a command of its own")
+            || why.contains("was skipped as a whole") && why.contains("a title of its own");
         let is = match said {
             Observation::Passed => *ran,
             Observation::Ambiguous => !ran && is_told,
@@ -194,6 +195,31 @@ fn a_title_of_tap_with_a_skip_and_a_pass_credits_nobody() {
             ),
         ],
     );
+    // The suite that was skipped is another file's, which says what is in it.
+    let whole = tap(&["ok 1 - shop # SKIP|suite"]) + &ran;
+    let suite = |head: &str, title: &str| {
+        format!(
+            "const {{ describe, it }} = require('node:test');\n{head} () => {{\n  it({title}, () => {{}});\n}});\n"
+        )
+    };
+    let option = "describe('shop', { skip: process.platform !== 'win32' },";
+    for (head, title, ran) in [
+        (option, "'refund'", false),
+        ("describe.skip('shop',", "'refund'", false),
+        ("describe('shop', options,", "'refund'", false),
+        (option, "`${name}`", false),
+        // Controls.
+        (option, "'opens a path'", true),
+        ("describe.skip('shop',", "'opens a path'", true),
+    ] {
+        let other = suite(head, title);
+        let files = [
+            base,
+            ("test/shop.test.js", JS_INSIDE),
+            ("test/win.test.js", &other),
+        ];
+        check(&files, run, &[(head, whole.clone(), ran)]);
+    }
     // Vitest writes the file before the title.
     let line = |file: &str, said: &str| {
         format!("TAP version 13\n1..1\nok 1 - test/{file}.test.js > refund{said}\n")
@@ -362,12 +388,66 @@ fn a_pass_of_pytest_that_has_no_place_needs_every_run_without_a_skip() {
             ),
         ],
     );
+    // One `pytest.ini` above two projects, which print one `rootdir` then.
+    let above = two(
+        verbose("{root}/..", &[skipped]),
+        verbose("{root}/..", &[ran]),
+    );
+    check(
+        &with(PY),
+        command,
+        &[("control, above", above.clone(), true)],
+    );
+    let beside = [&with(PY)[..], &[("../b/tests/test_app.py", PY)]].concat();
+    let own = two(verbose("{root}", &[skipped]), verbose("{root}", &[ran]));
+    check(
+        &beside,
+        command,
+        &[
+            ("above two", above, false),
+            ("control, two of its own", own, true),
+            (
+                "a container, twice, and one beside",
+                two(verbose("/w", &[skipped]), verbose("/w", &[ran])),
+                false,
+            ),
+        ],
+    );
     let (one, two_) = (format!("{ID}[1] PASSED"), format!("{ID}[2] SKIPPED (x)"));
     check(
         &with(PY_ROWS),
         command,
         &[("control, rows", verbose("", &[&one, &two_]), true)],
     );
+}
+
+// A script that copied the test to a directory of its own, ran it there and
+// removed it had the pass for the project.
+// @req(CP-80)
+#[test]
+fn a_run_of_pytest_in_a_directory_that_is_gone_is_not_of_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo/a");
+    write(&root, "pytest.ini", "[pytest]\n");
+    write(&root, "tests/test_app.py", PY);
+    let real = codeproof::paths::canonicalize(dir.path()).unwrap();
+    let beside = real.join("repo/b").to_string_lossy().replace('\\', "/");
+    let gone = tempfile::tempdir().unwrap();
+    let there = gone.path().to_string_lossy().replace('\\', "/");
+    drop(gone);
+    for (rootdir, is_own) in [
+        (there.as_str(), false),
+        (&*beside, false),
+        // Controls: here, a container, another machine.
+        ("{root}", true),
+        ("/app", true),
+        ("/ci/work/a", true),
+        ("C:\\ci\\work", true),
+    ] {
+        let ran = verbose(rootdir, &[&format!("{ID} PASSED")]);
+        let (said, why) = judge(&root, "sh ci.sh", &ran, &[]);
+        assert_eq!(said == Observation::Passed, is_own, "{rootdir}: {why}");
+    }
 }
 
 // O6: the block of a package twice, the second printed by a test, or two
@@ -381,6 +461,12 @@ fn a_go_package_with_two_blocks_credits_no_name_with_a_skip() {
         )
     };
     let a = "example.com/a";
+    // The same with a subtest, of which `said` is what each did.
+    let with_sub = |said: &str, sub: &str| {
+        let line = format!("--- {said}: TestRefund (0.00s)\n");
+        let sub = format!("{line}    --- {sub}: TestRefund/small (0.00s)\n");
+        block(a, said).replace(&line, &sub)
+    };
     let event = |package: &str, action: &str| {
         let begun =
             format!("{{\"Action\":\"run\",\"Package\":\"{package}\",\"Test\":\"TestRefund\"}}\n");
@@ -406,7 +492,27 @@ fn a_go_package_with_two_blocks_credits_no_name_with_a_skip() {
                 block(a, "PASS") + &block(a, "SKIP"),
                 false,
             ),
+            (
+                "a skip, and a subtest",
+                block(a, "SKIP") + &with_sub("PASS", "PASS"),
+                false,
+            ),
+            (
+                "a subtest, and a skip",
+                with_sub("PASS", "PASS") + &block(a, "SKIP"),
+                false,
+            ),
             // Controls.
+            (
+                "with subtests, twice",
+                with_sub("PASS", "PASS") + &with_sub("PASS", "PASS"),
+                true,
+            ),
+            (
+                "a subtest of another package",
+                block("example.com/b", "SKIP") + &with_sub("PASS", "PASS"),
+                true,
+            ),
             // `go test -json ./... && DB=1 go test -json ./...`
             ("events", event(a, "skip") + &event(a, "pass"), true),
             ("one block", block(a, "PASS"), true),
@@ -653,14 +759,61 @@ fn a_makefile_that_is_not_read_whole_has_a_remark() {
         .iter()
         .map(|head| (made(head), "tested")),
     );
+    // Lines that are not known, and known ones in other forms.
+    let sides = "ifeq ($(ALL),1)\nT = a\nelse\nT = b\nendif\ntest: test-$(T)";
+    files.extend(
+        [
+            ("test-a test-b: README.md\ntest: test-a test-b", "none"),
+            (".DEFAULT_GOAL := test\ntest: test-a test-b", "none"),
+            ("include\tmk/all.mk", "none"),
+            ("  include mk/*.mk", "none"),
+            ("include mk/top.mk", "none"),
+            ("include mk/no.mk\ntest: test-a", "beside"),
+            ("T != echo a b\ntest: test-a", "beside"),
+            ("test: more\n.DEFAULT:\n\tcd b && pytest -q -rA", "beside"),
+            (".RECIPEPREFIX = >\ntest: test-a\n> @true", "beside"),
+            ("define both\ntest-a test-b\nendef\ntest: $(both)", "beside"),
+            // Either side can be the one.
+            (sides, "none"),
+            // Controls.
+            ("-include mk/no.mk\ntest: test-a", "tested"),
+            ("ifdef CI\nV = 1\nendif\ntest: test-a", "tested"),
+            (".DEFAULT_GOAL := test\n.SILENT:\ntest:: test-a", "tested"),
+        ]
+        .iter()
+        .map(|(head, said)| (made(head), *said)),
+    );
     let files: Vec<_> = files
         .iter()
-        .map(|(t, s)| ([("Makefile", t.as_str())], *s))
+        .map(|(t, s)| {
+            let all = ("mk/all.mk", "test: test-a test-b\n");
+            let top = ("mk/top.mk", "include mk/all.mk\n");
+            ([("Makefile", t.as_str()), all, top], *s)
+        })
         .collect();
-    let cases: Vec<_> = files
+    let mut cases: Vec<_> = files
         .iter()
         .map(|(f, s)| ("make -s -C .. test", &f[..], *s))
         .collect();
+    let found = "S := $(shell find a -name '*.py')\ntest: $(S)\n\tcd a && pytest -q -rA\nclean:\n\trm -f x\n";
+    let found = [("Makefile", found)];
+    let maybe = "ifdef CI\nT = lint\nelse\nT =\nendif\ntest: $(T)\n\tcd a && pytest -q -rA\nlint:\n\t@true\n";
+    let maybe = [("Makefile", maybe)];
+    let more = made("test: test-a $(EXTRA)");
+    let more = [("Makefile", &*more), ("other.mk", &*more)];
+    cases.extend([
+        ("EXTRA=test-b make -s -C .. test", &more[..], "none"),
+        (
+            "make -s -C .. --makefile=other.mk EXTRA=test-b test",
+            &more,
+            "none",
+        ),
+        ("make -s -C .. --eval=x test", &more, "beside"),
+        ("make -s -j 4 -C .. test", &more, "tested"),
+        // What it needs is not known, and nothing here goes elsewhere.
+        ("make -s -C .. test", &found[..], "tested"),
+        ("make -s -C .. test", &maybe, "tested"),
+    ]);
     check_remarks(&cases);
 }
 

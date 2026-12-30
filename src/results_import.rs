@@ -296,8 +296,9 @@ pub fn import_new(
                         let of = (format!("{at}::{}", key.name), suite);
                         *passes.entry(of).or_default() += 1;
                     }
-                    if both {
-                        *hints.both.entry(key.clone()).or_default() += 1;
+                    if let Some(depths) = both {
+                        let of = hints.both.entry(key.clone()).or_default();
+                        *of = (of.0 + 1, depths);
                     }
                     if is_placed {
                         *located.entry(key).or_default() += 1;
@@ -521,9 +522,11 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
             hints.passed_again.extend(b.hints.passed_again);
             hints.failed_in_files.extend(b.hints.failed_in_files);
             hints.flaky_in_files += b.hints.flaky_in_files;
-            for (key, n) in b.hints.both {
+            for (key, (n, depths)) in b.hints.both {
                 let most = hints.both.entry(key).or_default();
-                *most = n.max(*most);
+                // Without depths the doubt is one of its own, and stays.
+                let is_sure = most.0 > 0 && most.1.is_empty();
+                *most = (n.max(most.0), if is_sure { Vec::new() } else { depths });
             }
             for (key, n) in b.hints.passes {
                 let most = hints.passes.entry(key).or_default();
@@ -592,7 +595,7 @@ impl Reported {
 /// suite. A suite element is one run of that suite: two tasks that run a class
 /// write two, in one file or in two. Other formats have one run in a file, and
 /// so does node, whose suites of one title are two files' that it does not name.
-fn with_a_skip(p: &Parsed) -> Vec<bool> {
+fn with_a_skip(p: &Parsed) -> Vec<Option<Vec<usize>>> {
     let both = crate::observed_match::both(p.results.iter().map(|r| {
         let nth = r.suite.filter(|_| !p.by_node).unwrap_or(0);
         // A method has its rows, which are told apart by what they are called.
@@ -605,18 +608,20 @@ fn with_a_skip(p: &Parsed) -> Vec<bool> {
         }
     }));
     // Node lists a suite that was skipped like a test, without those in it.
+    let path = |r: &Reported| [&r.place.suites[..], std::slice::from_ref(&r.name)].concat();
     let skipped = p.results.iter().filter(|r| r.outcome == Outcome::Ignored);
-    let path = |r: &Reported| {
-        let path = r.place.suites.iter().chain([&r.name]).cloned().collect();
-        (r.place.file.clone(), path)
-    };
-    let whole = skipped.filter(|_| p.by_node).map(path).collect();
-    let is_in = |r: &Reported| {
-        let (file, suites) = (&r.place.file, &r.place.suites);
-        r.outcome == Outcome::Passed && crate::observed_match::is_in_one(&whole, file, suites)
-    };
-    let both = both.into_iter().zip(&p.results);
-    both.map(|(both, r)| both || is_in(r)).collect()
+    let whole = skipped.filter(|_| p.by_node);
+    let whole = whole.map(|r| (r.place.file.clone(), path(r))).collect();
+    let of = p.results.iter().zip(both);
+    let of = of.map(|(r, both)| {
+        (
+            r.outcome == Outcome::Passed,
+            r.place.file.as_str(),
+            path(r),
+            both,
+        )
+    });
+    crate::observed_match::in_doubt(of.collect(), &whole)
 }
 
 /// Where the format says that a test is.
@@ -723,8 +728,9 @@ pub(crate) fn on_console(text: &str) -> [Option<ObservedTests>; 2] {
             }
             let is_placed = r.place != Place::default();
             let key = r.located(outcome);
-            if both {
-                *out.hints.both.entry(key.clone()).or_default() += 1;
+            if let Some(depths) = both {
+                let of = out.hints.both.entry(key.clone()).or_default();
+                *of = (of.0 + 1, depths);
             }
             if is_placed {
                 out.located.push(key);

@@ -49,7 +49,7 @@ pub(crate) fn parse_plain(
     for text in [stdout, stderr] {
         found.read(root, text, tap, &binaries);
     }
-    found.finish(complete)
+    found.finish(root, complete)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -169,8 +169,7 @@ struct Pytest {
     /// See [`ResultHints::rootdirs`] and [`ResultHints::passes`].
     rootdirs: BTreeSet<PathBuf>,
     passes: BTreeMap<String, u32>,
-    /// See [`both_in_pytest`].
-    both: BTreeSet<String>,
+    runs: Vec<PytestRun>,
 }
 
 /// The `rootdir` of a run of pytest, as seen from the project.
@@ -198,7 +197,7 @@ impl RootDir {
     fn id(&self, root: Option<&Path>, id: &str) -> String {
         if let Some((way, dir)) = &self.beside {
             let file = id.split("::").next().unwrap_or_default();
-            if !id.starts_with("../") && dir.join(file).is_file() {
+            if !id.starts_with("../") && (dir.join(file).is_file() || !dir.exists()) {
                 return format!("{way}{id}");
             }
         }
@@ -206,10 +205,25 @@ impl RootDir {
     }
 }
 
-/// The way to `dir` from `root`, when it is there and neither is in the other.
+/// Whether a directory that is not there was one of this machine: below that
+/// for temporary files, or one that has the project, too. That of a container
+/// or of another machine (`/app`, `/ci/work`) is none.
+fn was_here(root: &Path, dir: &Path) -> bool {
+    // Below `/home`, there is more than this project.
+    let mut above = root.ancestors().skip(1);
+    let is_above = above.any(|d| d.ancestors().count() > 2 && dir.starts_with(d));
+    let temp = "/tmp /var/tmp /var/folders /private/tmp /private/var/folders";
+    let is_temp = temp.split(' ').any(|d| dir.starts_with(d));
+    let is_near = is_above || is_temp || dir.starts_with(std::env::temp_dir());
+    is_near && dir.is_absolute() && !dir.exists()
+}
+
+/// The way to `dir` from `root`, when it is or was there and neither is in the
+/// other.
 fn beside(root: &Path, dir: &Path) -> Option<(String, PathBuf)> {
-    let dir = crate::paths::canonicalize(dir).ok()?;
     let root = crate::paths::canonicalize(root).ok()?;
+    let gone = || was_here(&root, dir).then(|| dir.to_path_buf());
+    let dir = crate::paths::canonicalize(dir).ok().or_else(gone)?;
     if root.starts_with(&dir) || dir.starts_with(&root) {
         return None;
     }
@@ -252,6 +266,8 @@ struct Sessions {
 /// What one run of pytest says of its ids.
 #[derive(Default)]
 struct PytestRun {
+    /// Its `rootdir` is that of the project or below it.
+    is_own: bool,
     /// The `rootdir` that it prints, and whether the project has it: with
     /// `-q` or `--no-header`, an id can be of any directory.
     rootdir: Option<String>,
@@ -266,7 +282,7 @@ struct PytestRun {
 /// The ids with a skip and a pass that are not known to be of one test: both
 /// in one run, or in two of which the one with the pass does not say where it
 /// is. One that passed in a run of a known place without a skip is none.
-fn both_in_pytest(runs: &[PytestRun]) -> BTreeSet<String> {
+fn both_in_pytest(root: Option<&Path>, runs: &[PytestRun]) -> BTreeSet<String> {
     /// More runs with a skip than this are not looked at one by one.
     const MOST: usize = 50;
     let base = |id: &str| id.split('[').next().unwrap_or(id).to_string();
@@ -289,15 +305,20 @@ fn both_in_pytest(runs: &[PytestRun]) -> BTreeSet<String> {
     if by_id.is_empty() && by_file.is_empty() {
         return out;
     }
+    let beside = crate::observed_match::beside(root);
     for (i, run) in runs.iter().enumerate() {
         for id in &run.passed {
             if run.skipped.contains(id) {
                 out.insert(id.clone());
                 continue;
             }
-            // Two runs with one `rootdir` are of one project.
-            let is_other =
-                |n: &usize| *n != i && (run.rootdir.is_none() || runs[*n].rootdir != run.rootdir);
+            // Two runs with one `rootdir` are of one project, unless it is
+            // above this one and another below it has such a file.
+            let file = id.split("::").next().unwrap_or(id);
+            let is_other = |n: &usize| {
+                let is_one = run.rootdir.is_some() && runs[*n].rootdir == run.rootdir;
+                *n != i && !(is_one && (run.is_own || !beside(file)))
+            };
             let of = |found: Option<&Vec<usize>>, unless_passed: bool| {
                 found.is_some_and(|all| {
                     let mut all_here = all.iter().take(MOST);
@@ -309,7 +330,6 @@ fn both_in_pytest(runs: &[PytestRun]) -> BTreeSet<String> {
             };
             let base = base(id);
             let rows = if id.contains('[') { base } else { base + "[" };
-            let file = id.split("::").next().unwrap_or(id);
             let starts = file.match_indices('/').map(|(i, _)| i + 1);
             let mut around = starts.chain([0, file.len()]).map(|i| &file[..i]);
             let is_unclear = !run.is_placed
@@ -384,9 +404,10 @@ impl Sessions {
         }
     }
 
-    fn placed(&mut self, rootdir: &str, is_known: bool) {
+    fn placed(&mut self, rootdir: &str, from: &RootDir) {
         self.run.rootdir = Some(rootdir.to_string());
-        self.run.is_placed = is_known;
+        self.run.is_own = self.at_root || !from.prefix.is_empty();
+        self.run.is_placed = self.at_root || from.is_known();
     }
 
     /// A run is over. Its passes count if they are as many as its last line
@@ -411,7 +432,7 @@ impl Sessions {
     fn end(mut self, found: &mut Pytest) {
         self.settle(None);
         found.passes.append(&mut self.passes);
-        found.both.append(&mut both_in_pytest(&self.runs));
+        found.runs.append(&mut self.runs);
         self.others.append(&mut self.paths);
         match self.mixed || self.open {
             true => self.others.extend(self.done.into_iter().flatten()),
@@ -546,9 +567,10 @@ impl Found {
                     .unwrap_or_default();
                 at_root = root.is_some_and(|r| is_same(r, Path::new(dir)));
                 let there = root.and_then(|_| crate::paths::canonicalize(Path::new(dir)).ok());
-                self.pytest.rootdirs.extend(there);
+                let gone = || Some(from.beside.as_ref()?.1.clone());
+                self.pytest.rootdirs.extend(there.or_else(gone));
                 sessions.at_root = at_root;
-                sessions.placed(dir, at_root || from.is_known());
+                sessions.placed(dir, &from);
             } else if let Some(sub) = parse_subtest(line) {
                 let id = sub.id.map(|id| from.id(root, id));
                 if let Some(id) = id {
@@ -679,7 +701,7 @@ impl Found {
 
     /// See [`crate::observed_match::both`]. What TAP and `go test -v` print of
     /// two runs does not say whether they are two, so they are one here.
-    fn with_a_skip(&self) -> BTreeMap<LocatedResult, u32> {
+    fn with_a_skip(&self) -> BTreeMap<LocatedResult, (u32, Vec<usize>)> {
         let both = crate::observed_match::both(self.by_place.iter().map(|r| {
             let (name, outcome, place) = r;
             crate::observed_match::InRun {
@@ -689,14 +711,32 @@ impl Found {
                 skipped: *outcome == Outcome::Ignored,
             }
         }));
-        // What is in a suite that was skipped is not listed.
-        let in_skipped = |(_, outcome, (file, within)): &(String, Outcome, Place)| {
-            let whole = &self.skipped_whole;
-            *outcome == Outcome::Passed && crate::observed_match::is_in_one(whole, file, within)
-        };
+        // A subtest of Go has the path in its name.
+        let is_go = self.formats.contains("go-test");
+        let of = self
+            .by_place
+            .iter()
+            .zip(&both)
+            .map(|((name, outcome, at), both)| {
+                let own = if is_go { '/' } else { '\0' };
+                let path =
+                    at.1.iter()
+                        .cloned()
+                        .chain(name.split(own).map(String::from));
+                let is_skip = is_go && *outcome == Outcome::Ignored;
+                (
+                    *outcome == Outcome::Passed,
+                    at.0.as_str(),
+                    path.collect(),
+                    *both || is_skip,
+                )
+            });
+        let all = crate::observed_match::in_doubt(of.collect(), &self.skipped_whole);
         let mut out = BTreeMap::new();
-        let all = self.by_place.iter().zip(both);
-        for ((name, outcome, place), _) in all.filter(|(r, both)| *both || in_skipped(r)) {
+        for (((name, outcome, place), depths), both) in self.by_place.iter().zip(all).zip(both) {
+            let Some(depths) = depths.filter(|_| both || *outcome == Outcome::Passed) else {
+                continue;
+            };
             let key = LocatedResult {
                 name: name.clone(),
                 file: place.0.clone(),
@@ -706,12 +746,13 @@ impl Found {
                 line: None,
                 times: 1,
             };
-            *out.entry(key).or_default() += 1;
+            let of: &mut (u32, Vec<usize>) = out.entry(key).or_default();
+            *of = (of.0 + 1, depths);
         }
         out
     }
 
-    fn finish(mut self, complete: bool) -> Option<ObservedTests> {
+    fn finish(mut self, root: Option<&Path>, complete: bool) -> Option<ObservedTests> {
         // Some subtests were skipped, and nothing says of which tests.
         if self.pytest.counted > self.pytest.listed {
             for id in std::mem::take(&mut self.pytest.with_subtests) {
@@ -739,7 +780,8 @@ impl Found {
             });
         }
         let mut both = self.with_a_skip();
-        let of_pytest = self.pytest.both.into_iter().flat_map(|name| {
+        let of_pytest = both_in_pytest(root, &self.pytest.runs);
+        let of_pytest = of_pytest.into_iter().flat_map(|name| {
             [Outcome::Passed, Outcome::Ignored].map(|outcome| (name.clone(), outcome))
         });
         both.extend(of_pytest.map(|(name, outcome)| {
@@ -752,7 +794,7 @@ impl Found {
                 line: None,
                 times: 1,
             };
-            (key, u32::MAX)
+            (key, (u32::MAX, Vec::new()))
         }));
         Some(ObservedTests {
             formats: self.formats.into_iter().map(str::to_string).collect(),

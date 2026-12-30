@@ -504,7 +504,7 @@ impl Tree<'_> {
             times: 1,
             of: None,
             as_suite: false,
-            both: false,
+            both: None,
         };
         let named = by_name(&r, self, family, group).classes;
         let all = named.iter().flatten().flat_map(|&c| family.with_bases(c));
