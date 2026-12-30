@@ -87,6 +87,10 @@ pub(super) struct Idle<'t> {
     imports: HashMap<&'static str, bool>,
     /// Calls of a coroutine that nobody awaits.
     dropped: HashSet<usize>,
+    /// Python: what a variable is given, where it is given something once.
+    given: HashMap<&'t str, Option<Node<'t>>>,
+    /// The assertions that say of a variable what holds for every coroutine.
+    vague: Vec<(&'t str, Span)>,
     /// AssertJ's `SoftAssertions`, by variable.
     soft: Vec<&'t str>,
     /// What a variable that is never looked at would have said, by the
@@ -327,61 +331,103 @@ impl<'t> Idle<'t> {
             .or_insert_with(|| source.contains(library))
     }
 
+    /// Python: a parameter, what a loop goes through or what is behind `as` is
+    /// something else than the function of its name.
+    pub(super) fn renames(&mut self, n: Node<'t>, source: &'t str) {
+        let own = match n.kind() {
+            "parameters" | "lambda_parameters" | "as_pattern_target" => Some(n),
+            "for_statement" | "for_in_clause" => n.child_by_field_name("left"),
+            _ => None,
+        };
+        let names = own.and_then(|own| short(own, source)).unwrap_or("");
+        let names = super::inert::words(names);
+        self.given.extend(names.map(|name| (name, None)));
+    }
+
     /// Python: `self.check()` with `check` an `async def` only makes a
-    /// coroutine, and `assert ready()` finds that there is one. Rust: the
+    /// coroutine, and `assert ready()` finds that there is one: it is true, not
+    /// `None` and equal to no plain value, whatever `ready` gives. Rust: the
     /// same of `check();` and `let _ = check();`.
     fn unawaited(
         &mut self,
         n: Node<'t>,
         statement: bool,
-        source: &str,
+        source: &'t str,
         coroutines: &BTreeSet<String>,
     ) {
+        self.renames(n, source);
+        if let Some((name, value)) = python_binding(n, source) {
+            // One that is given something twice may be anything.
+            let first = !self.given.contains_key(name);
+            self.given.insert(name, first.then_some(value));
+        }
         let call = match n.kind() {
-            "call" if statement => n,
             "call_expression" if statement => n,
             "let_declaration" if drops_value(n, source) => match n.child_by_field_name("value") {
                 Some(v) => v,
                 None => return,
             },
-            "assert_statement" => match n.named_child(0).filter(|c| c.kind() == "call") {
-                Some(c) => c,
-                None => return,
-            },
+            "assert_statement" | "call" => {
+                let about = holds_for_a_coroutine(n, source);
+                match about.or_else(|| (statement && n.kind() == "call").then_some(n)) {
+                    Some(c) => c,
+                    None => return,
+                }
+            }
             _ => return,
         };
-        let Some(f) = callee(call) else { return };
-        // `self.assertTrue(ready())`.
-        let given = matches!(
-            short(f, source),
-            Some("self.assertTrue" | "self.assertIsNotNone")
-        )
-        .then(|| named_arguments(call).first().copied())
-        .flatten()
-        .and_then(callee);
-        let f = given.unwrap_or(f);
+        // `ok = ready()`, which nothing but such assertions names again.
+        let (made, by) = match call.kind() {
+            "identifier" => {
+                let name = node_text(call, source);
+                match self.given.get(name).copied().flatten() {
+                    Some(made) => (made, Some(name)),
+                    None => return,
+                }
+            }
+            _ => (call, None),
+        };
+        let Some(f) = callee(made) else { return };
         let Some(text) = short(f, source) else {
             return;
         };
-        let name = text
-            .strip_prefix("self.")
-            .or_else(|| text.strip_prefix("cls."))
-            .unwrap_or(text);
-        // `@patch("app.ready", return_value=True)` puts something else there.
-        let patched = || {
-            ['"', '\'']
-                .iter()
-                .any(|q| source.contains(&format!(".{name}{q}")))
+        // `Repo().load(1)`, or `repo.load(1)` with `repo = Repo()`.
+        let class = f.child_by_field_name("object").and_then(|of| {
+            let of = match of.kind() {
+                "identifier" => self.given.get(node_text(of, source)).copied().flatten()?,
+                _ => of,
+            };
+            callee(of).and_then(|class| short(class, source))
+        });
+        let name = text.rsplit('.').next().unwrap_or(text);
+        let known = match class {
+            Some(class) => coroutines.contains(&format!("{class}.{name}")),
+            // Rust's methods are not kept apart from its functions.
+            // `load = plain`, `def each(load)`: it has the name alone.
+            None if self.given.contains_key(text) => false,
+            None if made.kind() == "call_expression" => {
+                coroutines.contains(text.trim_start_matches("self."))
+            }
+            None => coroutines.contains(&text.replacen("cls.", "self.", 1)),
         };
-        // Python's methods are kept apart from its functions.
-        let known = if call.kind() == "call" && name.len() < text.len() {
-            coroutines.contains(&format!("self.{name}"))
-        } else {
-            coroutines.contains(name)
+        // `@patch("app.ready", return_value=True)` puts something else there,
+        // as `monkeypatch.setattr(app, "ready", …)` and `app.ready = …` do.
+        let patched = || {
+            let all = [
+                format!("{name}\""),
+                format!("{name}'"),
+                format!(".{name} = "),
+            ];
+            all.iter().any(|q| source.contains(q))
         };
         if known && !patched() {
-            self.dead.push(span(n));
-            self.dropped.insert(f.start_byte());
+            match by {
+                Some(name) => self.vague.push((name, span(n))),
+                None => {
+                    self.dead.push(span(n));
+                    self.dropped.insert(f.start_byte());
+                }
+            }
         }
     }
 
@@ -673,6 +719,13 @@ impl<'t> Idle<'t> {
                 .filter(|(name, _)| uses(name) == 1)
                 .map(|(_, s)| *s),
         );
+        let mut vague: HashMap<&str, usize> = HashMap::new();
+        for (name, _) in &self.vague {
+            *vague.entry(name).or_default() += 1;
+        }
+        let nothing_else = |name: &str| uses(name) == vague[name] + 1;
+        let all = self.vague.iter().filter(|(name, _)| nothing_else(name));
+        dead.extend(all.map(|(_, s)| *s));
         let mut in_scope = std::mem::take(&mut self.handles.in_scope);
         self.handles.finish(leaves, &mut dead);
         // The scope waits for what a thread of it starts, though nobody looks
@@ -1654,8 +1707,56 @@ pub(super) fn binding<'t>(n: Node<'t>, source: &'t str) -> Option<(&'t str, Node
         .then(|| (node_text(bound, source), value))
 }
 
+/// Python: a variable, and what it is given.
+fn python_binding<'t>(n: Node<'t>, source: &'t str) -> Option<(&'t str, Node<'t>)> {
+    let to = n
+        .child_by_field_name("left")
+        .filter(|_| n.kind() == "assignment")?;
+    let value = n.child_by_field_name("right")?;
+    (to.kind() == "identifier").then(|| (node_text(to, source), value))
+}
+
+/// Python: what an assertion is about that holds for each coroutine, whatever
+/// that gives: `assert x`, `x is not None`, `x != 5`, `self.assertTrue(x)`.
+fn holds_for_a_coroutine<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let is_plain = |n: Node<'_>| {
+        matches!(
+            n.kind(),
+            "none" | "true" | "false" | "integer" | "float" | "string"
+        )
+    };
+    let about = if n.kind() == "assert_statement" {
+        let mut asked = n.named_child(0)?;
+        while asked.kind() == "parenthesized_expression" {
+            asked = asked.named_child(0)?;
+        }
+        match asked.kind() {
+            "comparison_operator" if asked.named_child_count() == 2 => {
+                let (of, other) = (asked.named_child(0)?, asked.named_child(1)?);
+                let between = source.get(of.end_byte()..other.start_byte())?;
+                let between: Vec<&str> = between.split_whitespace().collect();
+                let apart = matches!(between[..], ["!="] | ["is", "not"]);
+                (apart && is_plain(other)).then_some(of)?
+            }
+            _ => asked,
+        }
+    } else {
+        let given = named_arguments(n);
+        let of = given.first().copied();
+        match short(callee(n)?, source)?.strip_prefix("self.")? {
+            "assertTrue" | "assertIsNotNone" => of?,
+            "assertNotEqual" | "assertIsNot" if given.get(1).is_some_and(|o| is_plain(*o)) => of?,
+            _ => return None,
+        }
+    };
+    // `bool(x)`
+    let inner = callee(about).filter(|f| is(*f, source, "bool"));
+    let about = inner.map_or(Some(about), |_| named_arguments(about).first().copied())?;
+    matches!(about.kind(), "call" | "identifier").then_some(about)
+}
+
 /// What a loop goes over, and the code it runs for each.
-fn loop_over<'t>(n: Node<'t>, source: &str) -> Option<(Node<'t>, Span)> {
+pub(super) fn loop_over<'t>(n: Node<'t>, source: &str) -> Option<(Node<'t>, Span)> {
     match n.kind() {
         "for_statement"
         | "for_in_statement"

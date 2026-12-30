@@ -16,6 +16,7 @@ pub(crate) mod idle;
 pub(crate) mod inert;
 pub mod java;
 mod jest;
+pub(crate) mod js_promises;
 pub mod js_ts;
 pub mod kotlin;
 pub(crate) mod parked;
@@ -2707,6 +2708,7 @@ impl PackageIndex {
             out.production.extend(b.production.iter().cloned());
             out.of_tests.extend(b.of_tests.iter().cloned());
             out.crates.extend(b.crates.iter().cloned());
+            out.coroutines.extend(b.coroutines.iter().cloned());
         }
         out.indexed = true;
         out.setup = self.setup.of(file);

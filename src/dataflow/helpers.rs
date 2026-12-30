@@ -251,7 +251,8 @@ pub struct FileHelpers {
     #[serde(default)]
     pub macros_dropping: BTreeSet<String>,
     /// Python: `async def`s of this file whose name nothing else in it has.
-    /// Calling one runs nothing until it is awaited. Per file. C#: the methods
+    /// Calling one runs nothing until it is awaited. Per file, with those that
+    /// it imports; of a class `Repo.load`. JavaScript: the same. C#: the methods
     /// that give a task ([`crate::analyzer::csharp`]).
     #[serde(default)]
     pub coroutines: BTreeSet<String>,
@@ -4554,18 +4555,20 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             let name = node_text(name, source).trim().to_string();
             // `ready()` never calls a class's `ready`: a method is known as
             // `self.ready`.
-            let called = match python_enclosing_class(n, &fam, source) {
+            let class = python_enclosing_class(n, &fam, source);
+            let called = match &class {
                 Some(_) => format!("self.{name}"),
                 None => name.clone(),
             };
+            let of_class = class.map(|class| format!("{class}.{name}"));
             if n.child(0).is_some_and(|c| c.kind() == "async")
                 && fam
                     .parent(n)
                     .is_none_or(|p| p.kind() != "decorated_definition")
             {
-                h.coroutines.insert(called);
+                h.coroutines.extend(of_class.into_iter().chain([called]));
             } else {
-                called_plainly.insert(called);
+                called_plainly.extend(of_class.into_iter().chain([called]));
             }
             // A test method is judged as well: `super().test_total()` earns what
             // the test above does. One that is skipped checks nothing.
@@ -5252,6 +5255,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         handlers: crate::analyzer::rejected::read(root, source),
         js_names: super::js_names::read(root, source),
         shapes: super::shapes::js(root, source),
+        coroutines: crate::analyzer::js_promises::promising(root, source),
         ..FileHelpers::default()
     };
     // The named functions, in the order they are recorded, and those known

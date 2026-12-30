@@ -18,9 +18,8 @@ struct Ctx<'t> {
     /// Whether an `expect` of the file may wait for an async function: Bun's
     /// does, and of the project's own it is not known.
     may_wait: bool,
-    /// The names that are `async` functions of the file and nothing else in it,
-    /// where it expects something not to throw.
-    promising: BTreeSet<String>,
+    /// The variables of a test, for what a promise is said of.
+    variables: std::cell::RefCell<super::js_promises::Variables<'t>>,
 }
 
 pub fn analyze(
@@ -31,7 +30,10 @@ pub fn analyze(
     package: Option<&FileHelpers>,
     out: &mut FileAnalysis,
 ) {
-    let helpers = crate::dataflow::helpers::js_file_helpers(root, source).with_package(package);
+    let mut helpers = crate::dataflow::helpers::js_file_helpers(root, source);
+    let own = std::mem::take(&mut helpers.coroutines);
+    let mut helpers = helpers.with_package(package);
+    helpers.coroutines = super::js_promises::certain(own, &helpers.coroutines, source);
     analyze_with(root, source, file, is_test_file, helpers, out);
 }
 
@@ -49,7 +51,7 @@ pub(crate) fn analyze_with(
         links: crate::walk::Links::new(root),
         js: JsFile::new(root, source),
         may_wait: super::setup::current().bun || own_expect(root, source),
-        promising: promising(root, source),
+        variables: Default::default(),
     };
     let first = out.tests.len();
     let mut state = Focus {
@@ -852,7 +854,7 @@ fn js_assertions_at<'t>(
             return (1, true);
         }
 
-        if !ctx.may_wait && never_throws(node, func, fn_text, &ctx.promising, source) {
+        if !ctx.may_wait && never_throws(node, func, fn_text, &ctx.helpers.coroutines, source) {
             out.findings.push(make_finding(
                 FindingKind::TautologicalAssertion,
                 Severity::High,
@@ -866,6 +868,16 @@ fn js_assertions_at<'t>(
                 source,
             ));
             return (count, false);
+        }
+
+        if is_expect_chain || is_assert_call {
+            let mut variables = ctx.variables.borrow_mut();
+            let asked = (node, fn_text);
+            if variables.says_nothing(callback, asked, &ctx.helpers.coroutines, source) {
+                out.findings
+                    .push(of_a_promise(node, source, file, test_name));
+                return (count, false);
+            }
         }
 
         if is_expect_chain {
@@ -991,6 +1003,19 @@ fn js_assertions_at<'t>(
                 }
                 break;
             }
+            // `if (!isAllowed("root")) throw …`: a promise is there.
+            if p.kind() == "if_statement"
+                && let Some(c) = p
+                    .child_by_field_name("condition")
+                    .map(super::rejected::bare)
+                && c.kind() == "unary_expression"
+                && node_text(c, source).starts_with('!')
+                && let Some(of) = c.child_by_field_name("argument")
+                && (ctx.variables.borrow_mut()).gives(callback, of, &ctx.helpers.coroutines, source)
+            {
+                out.findings.push(of_a_promise(p, source, file, test_name));
+                return (count, false);
+            }
             if matches!(p.kind(), "if_statement" | "else_clause" | "switch_case") {
                 branched = true;
             }
@@ -1016,7 +1041,12 @@ fn js_assertions_at<'t>(
                     | "called" | "calledOnce" | "calledTwice" | "calledThrice"
             )
         {
-            if assertion::is_tautological(Family::JavaScript, text) {
+            let mut variables = ctx.variables.borrow_mut();
+            let asked = (expr, text);
+            if variables.says_nothing(callback, asked, &ctx.helpers.coroutines, source) {
+                out.findings
+                    .push(of_a_promise(node, source, file, test_name));
+            } else if assertion::is_tautological(Family::JavaScript, text) {
                 out.findings.push(make_finding(
                     FindingKind::TautologicalAssertion,
                     Severity::High,
@@ -1070,6 +1100,22 @@ fn is_bare_stub<'t>(throw: Node<'t>, links: &crate::walk::Links<'t>, source: &st
         cur = links.parent(p);
     }
     true
+}
+
+/// What is said of an assertion that holds for a promise whatever it gives.
+fn of_a_promise(n: Node<'_>, source: &str, file: &str, test_name: &str) -> Finding {
+    make_finding(
+        FindingKind::TautologicalAssertion,
+        Severity::High,
+        file,
+        n,
+        test_name,
+        format!(
+            "`{}` in `{test_name}` holds whatever the async function gives: without `await` its call is a promise, which is always truthy and equal to no plain value. Await the call",
+            super::clip_chars(node_text(n, source).trim(), 120)
+        ),
+        source,
+    )
 }
 
 /// `it("x", checkAdd)`: the body of a function the file declares at the
@@ -1237,58 +1283,6 @@ fn never_throws(
             || matches!(n.kind(), "arrow_function" | "function_expression")
                 && (n.child(0).is_some_and(|c| c.kind() == "async") || gives.is_some_and(known))
     })
-}
-
-/// See [`Ctx::promising`]. Whatever else binds or sets the name (a parameter,
-/// another function) may be what is meant.
-fn promising(root: Node<'_>, source: &str) -> BTreeSet<String> {
-    let (mut found, mut other) = (BTreeSet::new(), BTreeSet::new());
-    if !(source.contains("async") && source.contains("hrow")) {
-        return found;
-    }
-    let is_async = |f: Node<'_>| f.child(0).is_some_and(|c| c.kind() == "async");
-    preorder(root, |n, _| {
-        let (names, sure) = match n.kind() {
-            "function_declaration" => (n.child_by_field_name("name"), is_async(n)),
-            "variable_declarator" => {
-                let value = n.child_by_field_name("value");
-                let made =
-                    value.filter(|v| matches!(v.kind(), "arrow_function" | "function_expression"));
-                (n.child_by_field_name("name"), made.is_some_and(is_async))
-            }
-            "assignment_expression" => (n.child_by_field_name("left"), false),
-            "formal_parameters" => (Some(n), false),
-            "arrow_function" => (n.child_by_field_name("parameter"), false),
-            "import_clause" => (Some(n), false),
-            _ => return Visit::Descend,
-        };
-        let Some(names) = names else {
-            return Visit::Descend;
-        };
-        if sure && names.kind() == "identifier" {
-            let name = node_text(names, source).to_string();
-            if !found.insert(name.clone()) {
-                other.insert(name);
-            }
-        } else {
-            preorder(names, |i, _| {
-                if matches!(
-                    i.kind(),
-                    "identifier" | "shorthand_property_identifier_pattern"
-                ) {
-                    other.insert(node_text(i, source).to_string());
-                }
-                Visit::Descend
-            });
-            // What is in them was read just now.
-            if n.kind() == "formal_parameters" {
-                return Visit::Skip;
-            }
-        }
-        Visit::Descend
-    });
-    found.retain(|n| !other.contains(n));
-    found
 }
 
 /// `assert(true)`, `assert.ok(true, "msg")`, `assert.isTrue(true)`: the
