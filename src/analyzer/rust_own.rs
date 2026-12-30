@@ -48,7 +48,7 @@ pub(super) fn empty_checks(body: Node<'_>, source: &str, helpers: &FileHelpers) 
                 let f = part("function");
                 if let Some(f) = f
                     && helpers.is_library_assertion(text(f))
-                    && helpers.verdict(n).is_none()
+                    && helpers.verdict(n).is_none_or(|v| v.guess)
                 {
                     calls.push(n);
                 }

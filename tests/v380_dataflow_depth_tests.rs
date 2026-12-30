@@ -48,6 +48,7 @@ fn flow(lang: Language, path: &'static str, src: String) -> (usize, Vec<FindingK
                 rebound: Vec::new(),
                 by_keyword: Vec::new(),
                 unsure_output: Vec::new(),
+                unread_checks: Vec::new(),
                 loose_tags: Vec::new(),
                 unanalyzed: None,
             };

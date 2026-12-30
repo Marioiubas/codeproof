@@ -1014,12 +1014,25 @@ fn tasks_of<'t>(
 /// Helpers this file defines: non-test methods whose body asserts, and
 /// what the others call.
 pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
+    let mut usings = common::descendants(root);
+    // An alias brings in no attribute.
+    usings.retain(|n| n.kind() == "using_directive" && !node_text(*n, source).contains('='));
+    let uses = |library: &str| (usings.iter()).any(|n| node_text(*n, source).contains(library));
+    let has = |all: &[&str]| all.iter().any(|a| source.contains(a));
+    let facts = has(&[
+        "[Fact]", "[Fact(", "[Fact,", ", Fact]", "[Theory]", "[Theory(",
+    ]);
+    let tests = has(&["[Test]", "[Test,", "[Test("])
+        || has(&["[TestCase]", "[TestCase(", "[TestCaseSource"]);
     let mut h = FileHelpers {
         // The `using` may be global, in another file; `[Test]` and
-        // `[TestCase]` without one are NUnit's or TUnit's.
-        records_failures: source.contains("NUnit.Framework")
-            || (["[Test]", "[TestCase("].iter().any(|a| source.contains(a))
-                && !source.contains("TUnit")),
+        // `[TestCase]` without one are NUnit's or TUnit's, whichever the file
+        // speaks of.
+        records_failures: (uses("NUnit.Framework;")
+            || source.contains("[NUnit.Framework.")
+            || tests && !facts && !source.contains("TUnit"))
+            && !uses("Xunit")
+            && !uses("Microsoft.VisualStudio.TestTools"),
         ..FileHelpers::default()
     };
     let memo = ChainMemo::default();

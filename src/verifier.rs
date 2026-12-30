@@ -172,6 +172,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let unread_handlers = lines_of(&analyses, |a| &a.unread_handlers);
     let by_keyword = lines_of(&analyses, |a| &a.by_keyword);
     let unsure_output = lines_of(&analyses, |a| &a.unsure_output);
+    let unread_checks = lines_of(&analyses, |a| &a.unread_checks);
     let of = |a: &crate::model::FileAnalysis| {
         let of = a
             .rebound
@@ -472,6 +473,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             by_keyword,
             unsure_output,
             rebound,
+            unread_checks,
             loose,
             focuses,
             skips,
@@ -1377,6 +1379,7 @@ struct Beside<'a> {
     /// The tests that may not be what runs under their name, and the line that
     /// may give it another meaning.
     rebound: BTreeMap<(String, usize), usize>,
+    unread_checks: BTreeSet<(String, usize)>,
     /// The tags that bind to no test, by their files.
     loose: Vec<(String, crate::analyzer::LooseTag)>,
     root: &'a Path,
@@ -2209,6 +2212,12 @@ fn evaluate_single_requirement(
         if let Some(by) = beside.rebound.get(&(t.file.clone(), t.line)) {
             limitations.push(format!(
                 "{} ({}:{}) may not be the test that runs: line {by} may give its name another meaning, so a result under that name earns no more than the evidence level `traced`. Define it once, and bind its name nowhere else.",
+                t.name, t.file, t.line
+            ));
+        }
+        if beside.unread_checks.contains(&(t.file.clone(), t.line)) {
+            limitations.push(format!(
+                "{} ({}:{}) checks only by a call that may check nothing: what is named as an assertion was not found or not followed, or not every arm of a macro checks something. Assert in the test as well: `assert_eq!(price(2), 4)`.",
                 t.name, t.file, t.line
             ));
         }

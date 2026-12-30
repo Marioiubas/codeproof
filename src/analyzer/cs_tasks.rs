@@ -7,7 +7,9 @@
 //! `.GetAwaiter().GetResult()`) or handed to anything that may do so. It checks
 //! nothing where the value is dropped: as a statement, in `_ = …`, in a
 //! variable that nobody reads, in a `Task.WhenAll` that is dropped itself.
-//! `async void` gives nobody anything to wait for. A method that is not `async`
+//! `async void` gives nobody anything to wait for, and so does an `async`
+//! lambda that `ForEach` calls. NUnit's `Assert.ThrowsAsync`, `CatchAsync` and
+//! `DoesNotThrowAsync` wait themselves and give no task. A method that is not `async`
 //! and asserts outside of its lambdas fails where it is called, and is no such
 //! method. A local function or an
 //! `async` lambda in a variable is read in the same way: what it checks counts
@@ -21,8 +23,9 @@ use super::common::{Assertion, ChainMemo, Link};
 use super::csharp::{assertion_in, is_of_library};
 use super::inert::{Span, callee, short, span};
 use super::node_text;
+use crate::dataflow::helpers::FileHelpers;
 use crate::walk::preorder_with;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
 /// Before the name of an `async void` method in
@@ -55,8 +58,12 @@ pub(super) fn is_task(returns: &str) -> bool {
 }
 
 /// What to do about the first call in a body whose task is dropped.
-pub(super) fn advice(body: Node<'_>, source: &str, tasks: &BTreeSet<String>) -> Option<String> {
-    let first = (dropped(body, source, tasks).into_iter()).min_by_key(|d| d.at)?;
+pub(super) fn advice(body: Node<'_>, source: &str, helpers: &FileHelpers) -> Option<String> {
+    let first = (dropped(body, source, helpers).into_iter()).min_by_key(|d| d.at)?;
+    if first.name.is_empty() {
+        let why = "; nothing waits for its `async` lambda, so what fails in that is not seen: `await` it, in a `foreach` for each";
+        return Some(why.to_string());
+    }
     Some(format!(
         "; nothing waits for `{}(…)`, so what fails in it is not seen: {}`await` it",
         super::clip_chars(first.name, 80),
@@ -94,12 +101,21 @@ fn ignores(function: Node<'_>, source: &str) -> bool {
     function.kind() == "lambda_expression" && !words.any(|w| w == name)
 }
 
-/// What of a body gives a task, of `tasks` or of its own, that is dropped.
+/// `Assert.ThrowsAsync<…>`, in a file with NUnit's `Assert`.
+fn nunit_waits(callee: Option<Node<'_>>, name: &str, source: &str) -> bool {
+    let of = callee.and_then(|f| f.child_by_field_name("expression"));
+    let of = of.map_or("", |of| node_text(of, source).trim());
+    matches!(name, "ThrowsAsync" | "CatchAsync" | "DoesNotThrowAsync")
+        && of.rsplit(['.', ':']).next() == Some("Assert")
+}
+
+/// What of a body gives a task, of the project's or of its own, that is dropped.
 pub(super) fn dropped<'t>(
     body: Node<'t>,
     source: &'t str,
-    tasks: &BTreeSet<String>,
+    helpers: &FileHelpers,
 ) -> Vec<Dropped<'t>> {
+    let tasks = &helpers.coroutines;
     let part = |n: Node<'t>, field: &str| n.child_by_field_name(field);
     let named = |n: Node<'t>| {
         (n.kind() == "identifier")
@@ -220,10 +236,10 @@ pub(super) fn dropped<'t>(
             }
             // `rows.Select(r => CheckAsync(r))` gives what the lambda does.
             "lambda_expression" => {
-                if let To::Kept(name) = to
-                    && is_async(n)
-                {
-                    calls.push((of(n, name, false), to));
+                match to {
+                    To::Kept(name) if is_async(n) => calls.push((of(n, name, false), to)),
+                    To::Nowhere if is_async(n) => calls.push((of(n, "", true), to)),
+                    _ => {}
                 }
                 let body = part(n, "body").filter(|b| b.kind() != "block");
                 (To::Read, body.map(|b| (b.id(), to)).into_iter().collect())
@@ -282,6 +298,7 @@ pub(super) fn dropped<'t>(
                 } else if let To::Nowhere = to
                     && arrow == Some(n.id())
                     && name.ends_with("Async")
+                    && !(helpers.records_failures && nunit_waits(f, name, source))
                     && matches!(assertion_in(n, source, &memo), Assertion::Yes)
                 {
                     calls.push((of(n, whole, false), to));
@@ -305,8 +322,9 @@ pub(super) fn dropped<'t>(
                         (To::Read, To::Nowhere)
                     }
                     ("Select", true) => (to, to),
-                    // It drops what each call gives.
-                    ("ForEach", true) => (To::Read, To::Nowhere),
+                    // It drops what each call gives; one whose value is used
+                    // is the project's.
+                    ("ForEach", true) if matches!(to, To::Nowhere) => (To::Read, To::Nowhere),
                     ("Add" | "Enqueue" | "Push" | "AddRange", true) => match list {
                         Some(list) => (To::Nowhere, To::Kept(list)),
                         None => (To::Read, To::Read),

@@ -211,10 +211,13 @@ fn walk<'t>(
                 let property_result = attrs.iter().any(|a| attribute_checks(a, returns));
                 let mut assertions = usize::from(should_panic) + usize::from(property_result);
                 if let Some(body) = node.child_by_field_name("body") {
-                    let (all, in_test) =
+                    let (all, in_test, guessed) =
                         count_test_assertions_and_tautologies(body, source, file, &fn_name, h, out);
                     if all > 0 && assertions + in_test == 0 {
                         out.unwaited.push(node.start_position().row + 1);
+                    }
+                    if guessed && assertions == 0 {
+                        out.unread_checks.push(node.start_position().row + 1);
                     }
                     assertions += all;
                 }
@@ -415,7 +418,7 @@ fn walk_body_for_prod_issues<'t>(
 }
 
 /// The assertions of a test, and how many of them stand elsewhere than in a
-/// task that nothing visibly waits for.
+/// task that nothing visibly waits for. And whether all go by a name alone.
 fn count_test_assertions_and_tautologies(
     body: Node<'_>,
     source: &str,
@@ -423,7 +426,7 @@ fn count_test_assertions_and_tautologies(
     fn_name: &str,
     h: &FileHelpers,
     out: &mut FileAnalysis,
-) -> (usize, usize) {
+) -> (usize, usize, bool) {
     let (mut count, mut in_test) = (0, 0);
     let unwaited = super::unwaited::unwaited(body, source);
     let inert = super::inert::Inert::of(body, source, crate::dataflow::assertion::Family::Rust, h);
@@ -459,6 +462,7 @@ fn count_test_assertions_and_tautologies(
         arm: None,
         bodies: [None, None],
     };
+    let mut guessed = 0;
     crate::walk::preorder_with(body, top, |node, ctx| {
         let nested = ctx.nested
             || matches!(
@@ -479,6 +483,9 @@ fn count_test_assertions_and_tautologies(
             + usize::from(demands_an_error(node, source, &literals));
         let own = inert.credit(node, own);
         count += own;
+        if own > 0 && h.verdict(node).is_some_and(|v| v.guess) {
+            guessed += own;
+        }
         if !super::decl::encloses(&unwaited, node, false) {
             in_test += own;
         }
@@ -500,7 +507,7 @@ fn count_test_assertions_and_tautologies(
             bodies,
         })
     });
-    (count, in_test)
+    (count, in_test, count > 0 && guessed == count)
 }
 
 /// Fails a test that returns a `Result` where it stands: `return Err(…)`,
@@ -863,7 +870,7 @@ pub(crate) fn note_errors(h: &mut FileHelpers, root: Node<'_>, source: &str) {
 }
 
 /// Whether a function returns an error by what it finds.
-fn gives_errors(body: Node<'_>, source: &str, h: &FileHelpers) -> bool {
+pub(crate) fn gives_errors(body: Node<'_>, source: &str, h: &FileHelpers) -> bool {
     if !errors_in(body, source, h, &HashSet::new()).is_empty() {
         return true;
     }
@@ -1257,7 +1264,7 @@ pub(crate) fn attribute_checks(attr: &str, returns: bool) -> bool {
 
 /// A macro that keeps what it is given as tokens or text: an assertion in it
 /// is not run there.
-fn only_quotes(last: &str) -> bool {
+pub(crate) fn only_quotes(last: &str) -> bool {
     matches!(
         last,
         "quote" | "quote_spanned" | "parse_quote" | "stringify" | "concat" | "compile_error"
@@ -1301,18 +1308,22 @@ fn assertions_at(
         && let Some(macro_node) = node.child_by_field_name("macro")
     {
         let macro_name = node_text(macro_node, source);
-        let is_assert = matches!(
-            macro_name,
-            "assert"
-                | "assert_eq"
-                | "assert_ne"
-                | "debug_assert"
-                | "debug_assert_eq"
-                | "debug_assert_ne"
-        );
+        // `use checks::assert_eq;`: one of the project's may have that name.
+        let own = h.verdict(node);
+        let is_assert = own.as_ref().is_none_or(|v| v.guess)
+            && matches!(
+                macro_name,
+                "assert"
+                    | "assert_eq"
+                    | "assert_ne"
+                    | "debug_assert"
+                    | "debug_assert_eq"
+                    | "debug_assert_ne"
+            );
         // A path-qualified or library assertion macro (`insta::assert_snapshot!`,
         // `assert_matches!`, `prop_assert_eq!`): its last segment says so.
         let last = macro_name.rsplit("::").next().unwrap_or(macro_name);
+        let drops = own.map_or_else(|| h.macros_dropping.contains(last), |v| v.drops);
         // googletest's `verify_that!` returns the outcome: dropped, it
         // checks nothing.
         let library_assert = (crate::dataflow::helpers::rust_assertion_macro(last)
@@ -1328,8 +1339,7 @@ fn assertions_at(
         // What a macro is given is tokens to the grammar: the branches of
         // `tokio::select!`, the body of `proptest!(|(c in 0..9)| {…})` and of
         // `insta::with_settings!({…}, {…})`.
-        if !is_assert && !library_assert && !only_quotes(last) && !h.macros_dropping.contains(last)
-        {
+        if !is_assert && !library_assert && !only_quotes(last) && !drops {
             let mut w = node.walk();
             for given in node
                 .named_children(&mut w)
