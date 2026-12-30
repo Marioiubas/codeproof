@@ -7,7 +7,7 @@
 //! passes or is not run, and each that is not fails. The cases of Java, Kotlin,
 //! C# and JavaScript are judged by what the languages say.
 
-use Want::{Doubted, Gone, Is, Quiet, Unread};
+use Want::{Doubted, Gone, Is, Quiet, Stored, Unread};
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::process::Command;
@@ -25,8 +25,8 @@ enum Want {
     /// No finding; its requirement says that a failure goes to a function that
     /// was not read.
     Unread,
-    /// No finding; its requirement says that a base class that was not read may
-    /// ask for the failure.
+    /// No finding; its requirement says that the test only stores its failure.
+    Stored,
     /// This finding, and none of another kind but [`BESIDES`].
     Is(&'static str),
 }
@@ -149,6 +149,7 @@ fn judge(files: Files<'_>, path: &str, head: &str, cases: &[Case<'_>]) {
         let notes: Vec<Want> = [
             ("may give its name another meaning", Doubted),
             ("hands a failure to a function that was not read", Unread),
+            ("only stores that it failed", Stored),
         ]
         .into_iter()
         .filter_map(|(text, want)| says(text).then_some(want))
@@ -433,6 +434,46 @@ class TestR:
                 "def deco(f):\n    def g(x):\n        return x\n    return g\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
             ),
             (
+                "deco_marks_by_a_name",
+                Quiet,
+                "def deco(f):\n    r = pytest.mark.slow(f)\n    return r\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "deco_wraps_by_a_name",
+                Quiet,
+                "def _w(f):\n    return lambda: f()\ndef deco(f):\n    w = _w(f)\n    return w\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "deco_drops_by_a_name",
+                Doubted,
+                "def _w(f):\n    return quick\ndef deco(f):\n    w = _w(f)\n    return w\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "deco_names_another",
+                Doubted,
+                "def deco(f):\n    r = pytest.mark.slow(f)\n    r = quick\n    return r\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "deco_replaces_it",
+                Doubted,
+                "def deco(f):\n    f = quick\n    return f\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "deco_runs_it",
+                Quiet,
+                "def go(f):\n    f()\ndef deco(f):\n    def w():\n        go(f)\n    return w\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "deco_runs_nothing",
+                Doubted,
+                "def go(f):\n    pass\ndef deco(f):\n    def w():\n        go(f)\n    return w\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "deco_prints_it",
+                Doubted,
+                "def deco(f):\n    def w():\n        print(f)\n    return w\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
                 "exec_in_a_function",
                 Quiet,
                 "def other():\n    exec('a = 1')",
@@ -461,6 +502,31 @@ class TestR:
                 "setattr_no_tests",
                 Quiet,
                 "class Config:\n    pass\nsetattr(Config, 'debug', True)",
+            ),
+            (
+                "setattr_others",
+                Quiet,
+                "for i in range(3):\n    setattr(TestR, 'test_gen_%d' % i, lambda self: None)\n    setattr(TestR, f'test_made_{i}', lambda self: None)",
+            ),
+            (
+                "setattr_begins_so",
+                Doubted,
+                "for i in range(3):\n    setattr(TestR, 'test_%s' % 'ab'[i], lambda self: None)",
+            ),
+            (
+                "setattr_any",
+                Doubted,
+                "for i in 'ab':\n    setattr(TestR, f'{i}', lambda self: None)",
+            ),
+            (
+                "setattr_no_test",
+                Doubted,
+                "setattr(TestR, '__test__', False)",
+            ),
+            (
+                "setattr_by_a_variable",
+                Doubted,
+                "for name in ['test_a']:\n    setattr(TestR, name, lambda self: None)",
             ),
             ("text", Quiet, "NAMES = ['test_refund']"),
             (
@@ -814,6 +880,14 @@ fn a_handler_that_only_logs_takes_the_assertion() {
                 "soft",
                 Quiet,
                 r#"try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error("x", e); softly.fail("x", e); }
+  }
+}
+"#,
+            ),
+            (
+                "chain",
+                Quiet,
+                r#"StringBuilder all = new StringBuilder(); try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error("x", e); all.append("x").append(e); } assertEquals("", all.toString());
   }
 }
 "#,
@@ -1316,9 +1390,9 @@ log = logging.getLogger(__name__)
 
 // Regressions of the fix above. A loop until the assertion holds, and a flag that
 // is only printed, had credit, as if the test failed there; what may end such a loop
-// is too much to read. And what a teardown asks for had none: a field, a variable of
-// the module or of the suite, or a counter there, that the handler sets. The controls
-// are the same with a check behind the loop, and with what nothing else asks for.
+// is too much to read. And what a teardown asks for had none: a variable of the suite,
+// a field or a counter there, that the handler sets. The controls are the same with a
+// check behind the loop, and with what nothing else asks for.
 // @req(CP-80)
 #[test]
 fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
@@ -1404,17 +1478,17 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
             ),
             (
                 "module_",
-                Quiet,
+                Stored,
                 "err = None\ndef teardown_module():\n    assert err is None\ndef test_x():\n    global err\n    try:\n        assert refund(5, 3) == 2\n    except AssertionError as e:\n        print(e)\n        err = e\n",
             ),
             (
                 "module_count",
-                Quiet,
+                Stored,
                 "bad = 0\ndef teardown_module():\n    assert bad == 0\ndef test_x():\n    global bad\n    try:\n        assert refund(5, 3) == 2\n    except AssertionError as e:\n        print(e)\n        bad += 1\n",
             ),
             (
                 "field",
-                Quiet,
+                Stored,
                 "class TestR:\n    def teardown_method(self):\n        assert not self.bad\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
             ),
             (
@@ -1454,7 +1528,7 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
             ),
             (
                 "field_logged",
-                EMPTY,
+                Stored,
                 "class TestR:\n    def teardown_method(self):\n        print(self.bad)\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
             ),
             (
@@ -1471,131 +1545,6 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
                 "field_of_unittest",
                 EMPTY,
                 "class TestR(unittest.TestCase):\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
-            ),
-            (
-                "hook_asserts",
-                Quiet,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def teardown_method(self):\n        assert not self.bad\n",
-            ),
-            (
-                "hook_of_unittest",
-                Quiet,
-                "class TestR(unittest.TestCase):\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def tearDown(self):\n        self.assertFalse(self.bad)\n",
-            ),
-            (
-                "hook_raises",
-                Quiet,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def teardown_method(self):\n        if self.bad:\n            raise ValueError('x')\n",
-            ),
-            (
-                "hook_fails",
-                Quiet,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def teardown_method(self):\n        try:\n            if self.bad:\n                pytest.fail('x')\n        finally:\n            del self.bad\n",
-            ),
-            (
-                "fixture",
-                Quiet,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    @pytest.fixture(autouse=True)\n    def ends(self):\n        self.bad = False\n        yield\n        assert not self.bad\n",
-            ),
-            (
-                "fixture_named",
-                Quiet,
-                "class TestR:\n    def test_x(self, ends):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    @pytest.fixture\n    def ends(self):\n        yield\n        assert not self.bad\n",
-            ),
-            (
-                "fixture_not_named",
-                EMPTY,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    @pytest.fixture\n    def ends(self):\n        yield\n        assert not self.bad\n",
-            ),
-            (
-                "fixture_before",
-                EMPTY,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    @pytest.fixture(autouse=True)\n    def begins(self):\n        assert not self.bad\n        yield\n",
-            ),
-            (
-                "cleanup",
-                Quiet,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def check(self):\n        self.assertFalse(self.bad)\n    def setUp(self):\n        self.addCleanup(self.check)\n",
-            ),
-            (
-                "cleanup_here",
-                Quiet,
-                "class TestR(unittest.TestCase):\n    def test_x(self):\n        self.addCleanup(lambda: self.assertFalse(self.bad))\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
-            ),
-            (
-                "cleanup_of_another",
-                EMPTY,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def check(self):\n        self.assertFalse(self.bad)\n    def test_y(self):\n        self.addCleanup(self.check)\n",
-            ),
-            (
-                "module_hook",
-                Quiet,
-                "bad = 0\ndef teardown_module():\n    assert bad == 0\ndef test_x():\n    global bad\n    try:\n        assert refund(5, 3) == 2\n    except AssertionError as e:\n        print(e)\n        bad += 1\n",
-            ),
-            (
-                "another_local",
-                EMPTY,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def test_y(self):\n        bad = refund(5, 3)\n        assert bad == 2\n",
-            ),
-            (
-                "another_text",
-                EMPTY,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def test_y(self):\n        assert str(refund(5, 3)) != 'bad'\n",
-            ),
-            (
-                "another_object",
-                EMPTY,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def test_y(self):\n        r = refund(5, 3)\n        assert r.bad == 2\n",
-            ),
-            (
-                "another_test",
-                EMPTY,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def test_y(self):\n        assert not self.bad\n",
-            ),
-            (
-                "counts_itself",
-                EMPTY,
-                "class TestR:\n    bad = 0\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = self.bad + 1\n    def test_y(self):\n        self.bad = self.bad + 1\n",
-            ),
-            (
-                "declared",
-                EMPTY,
-                "class TestR:\n    bad: bool\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
-            ),
-            (
-                "getter",
-                EMPTY,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def is_bad(self):\n        return self.bad\n",
-            ),
-            (
-                "hook_logs",
-                EMPTY,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def teardown_method(self):\n        if self.bad:\n            print('bad')\n        assert True\n",
-            ),
-            (
-                "hook_catches",
-                EMPTY,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def teardown_method(self):\n        try:\n            assert not self.bad\n        except AssertionError as e:\n            print(e)\n",
-            ),
-            (
-                "hook_resets",
-                EMPTY,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def teardown_method(self):\n        self.bad = False\n        assert not self.bad\n",
-            ),
-            (
-                "hook_of_its_own",
-                EMPTY,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def teardown_method(self):\n        bad = refund(5, 3)\n        assert bad == 2\n",
-            ),
-            (
-                "hook_of_another",
-                EMPTY,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\nclass TestQ:\n    def teardown_method(self):\n        assert not self.bad\n",
-            ),
-            (
-                "hook_of_the_class",
-                EMPTY,
-                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    @classmethod\n    def teardown_class(cls):\n        assert not cls.bad\n",
             ),
             (
                 "field_asked_there",
@@ -1651,17 +1600,17 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
             ),
             (
                 "outer_error",
-                Quiet,
+                Stored,
                 "let err;\ntest.afterEach(() => { assert.equal(err, undefined); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); err = e; } });\n",
             ),
             (
                 "outer_flag",
-                Quiet,
+                Stored,
                 "let failed = false;\ntest.afterEach(() => { assert.equal(failed, false); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); failed = true; } });\n",
             ),
             (
                 "outer_count",
-                Quiet,
+                Stored,
                 "let failures = 0;\ntest.afterEach(() => { assert.equal(failures, 0); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); failures++; } });\n",
             ),
             (
@@ -1686,12 +1635,12 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
             ),
             (
                 "outer_flag_thrown",
-                Quiet,
+                Stored,
                 "let failed = false;\ntest.after(() => { if (failed) throw new Error('x'); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); failed = true; } });\n",
             ),
             (
                 "outer_flag_of_a_state",
-                Quiet,
+                Stored,
                 "const state = {};\ntest.after(() => { assert.ok(!state.failed); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); state.failed = true; } });\n",
             ),
             (
@@ -1701,12 +1650,12 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
             ),
             (
                 "outer_flag_logged",
-                EMPTY,
+                Stored,
                 "let failed = false;\ntest.after(() => { if (failed) console.log('failed'); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); failed = true; } });\n",
             ),
             (
                 "outer_flag_hidden",
-                EMPTY,
+                Stored,
                 "let failed = false;\ntest.after(() => { const failed = other(); assert.ok(!failed); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); failed = true; } });\n",
             ),
             (
@@ -1734,32 +1683,32 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
         &[
             (
                 "field_error",
-                Quiet,
+                Stored,
                 "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); this.err = e; }\n  }\n  Throwable err;\n  @AfterEach void done() { assertNull(err); }\n}\n",
             ),
             (
                 "field_bare",
-                Quiet,
+                Stored,
                 "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); err = e; }\n  }\n  Throwable err;\n  @AfterEach void done() { assertNull(err); }\n}\n",
             ),
             (
                 "field_flag",
-                Quiet,
+                Stored,
                 "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); failed = true; }\n  }\n  boolean failed;\n  @AfterEach void done() { assertFalse(failed); }\n}\n",
             ),
             (
                 "field_count",
-                Quiet,
+                Stored,
                 "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); failures++; }\n  }\n  int failures;\n  @AfterEach void done() { assertEquals(0, failures); }\n}\n",
             ),
             (
                 "field_atomic",
-                Quiet,
+                Stored,
                 "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); bad.incrementAndGet(); }\n  }\n  AtomicInteger bad = new AtomicInteger();\n  @AfterEach void done() { assertEquals(0, bad.get()); }\n}\n",
             ),
             (
                 "field_this",
-                Quiet,
+                Stored,
                 "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); failed = true; }\n  }\n  boolean failed;\n  @AfterEach void done() { if (this.failed) { throw new IllegalStateException(); } }\n}\n",
             ),
             (
@@ -1774,7 +1723,7 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
             ),
             (
                 "field_of_a_result",
-                EMPTY,
+                Stored,
                 "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); failed = true; }\n  }\n  boolean failed;\n  @AfterEach void done() { assertFalse(result.failed); }\n}\n",
             ),
             (
@@ -1796,6 +1745,413 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
                 "own_atomic",
                 EMPTY,
                 "AtomicInteger bad = new AtomicInteger(); try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); bad.incrementAndGet(); }\n  }\n  \n}\n",
+            ),
+        ],
+    );
+}
+
+/// A Python test that stores its failure as `store` says and does no more, in a
+/// class with `hook`, whose lines stand at the level of the methods.
+fn storing(store: &str, hook: &str) -> String {
+    let hook: String = hook.lines().map(|l| format!("    {l}\n")).collect();
+    format!(
+        "import contextlib, logging, os, pytest, unittest\nfrom shop.calc import refund\nlog = logging.getLogger(__name__)\nclass TestR(unittest.TestCase):\n    failed, bad, err, errors = False, 0, None, []\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            {store}\n{hook}"
+    )
+}
+
+// A failure that was only stored had full credit where a hook seemed to fail by
+// it, and there is always one more form that does not: the check turned round, a
+// flag that is reset first, a hook that never runs, the name in a message, an
+// assertion that holds either way. What a hook does is not read any more: where it
+// names what is stored, itself or by a function of the file, the requirement is
+// `traced` at most, the honest ones among them too; where none does, nothing of the
+// test counts. The controls ask for it in the test, or raise it again.
+// @req(CP-80)
+#[test]
+fn a_failure_that_is_only_stored_never_earns_full_credit() {
+    let flag = "print(e); self.failed = True";
+    let logged = "log.error(e); self.failed = True";
+    let down = "def tearDown(self):\n    ";
+    let ask = "assert not self.failed";
+    let table: Vec<(&str, Want, &str, String)> = vec![
+        // The honest ones.
+        ("asserts", Stored, flag, format!("{down}{ask}")),
+        ("asserts_logged", Stored, logged, format!("{down}{ask}")),
+        (
+            "raises",
+            Stored,
+            "self.err = e",
+            format!("{down}if self.err: raise self.err"),
+        ),
+        (
+            "by_a_variable",
+            Stored,
+            "log.error(e); self.err = e",
+            format!("{down}err = self.err\n    if err: raise err"),
+        ),
+        (
+            "by_a_method",
+            Stored,
+            flag,
+            format!("{down}self.check()\ndef check(self):\n    {ask}"),
+        ),
+        (
+            "by_a_raising_method",
+            Stored,
+            "self.err = e",
+            format!("{down}self.err and self._raise()\ndef _raise(self): raise self.err"),
+        ),
+        (
+            "list",
+            Stored,
+            "self.errors.append(e)",
+            format!("{down}assert self.errors == []"),
+        ),
+        (
+            "list_of_failures",
+            Stored,
+            "self.failures.append(str(e))",
+            format!("{down}assert not self.failures"),
+        ),
+        (
+            "list_extended",
+            Stored,
+            "self.errors += [e]",
+            format!("{down}assert not self.errors"),
+        ),
+        (
+            "two_at_once",
+            Stored,
+            "self.err, self.bad = e, 1",
+            format!("{down}assert self.err is None"),
+        ),
+        (
+            "of_the_class",
+            Stored,
+            "type(self).failed = True",
+            "@classmethod\ndef tearDownClass(cls):\n    assert not cls.failed".into(),
+        ),
+        (
+            "fixture",
+            Stored,
+            flag,
+            format!("@pytest.fixture(autouse=True)\ndef chk(self):\n    yield\n    {ask}"),
+        ),
+        (
+            "finalizer",
+            Stored,
+            flag,
+            format!(
+                "@pytest.fixture(autouse=True)\ndef chk(self, request):\n    def fin():\n        {ask}\n    request.addfinalizer(fin)"
+            ),
+        ),
+        (
+            "cleanup",
+            Stored,
+            flag,
+            format!("def setUp(self):\n    self.addCleanup(self.chk)\ndef chk(self):\n    {ask}"),
+        ),
+        (
+            "cleanup_lambda",
+            Stored,
+            flag,
+            "def setUp(self):\n    self.addCleanup(lambda: self.assertFalse(self.failed))".into(),
+        ),
+        (
+            "cleanup_behind",
+            Stored,
+            "self.failed = True\n        self.addCleanup(lambda: print(self.failed))",
+            String::new(),
+        ),
+        // a) The check turned round, or something else that is done then.
+        (
+            "not_failed",
+            Stored,
+            flag,
+            format!("{down}if not self.failed: assert refund(0, 0) == 0"),
+        ),
+        (
+            "screenshot",
+            Stored,
+            flag,
+            format!(
+                "{down}if self.failed: self.save_failure_screenshot()\ndef save_failure_screenshot(self): pass"
+            ),
+        ),
+        (
+            "prints",
+            Stored,
+            logged,
+            format!("{down}if self.failed: print('test failed')"),
+        ),
+        (
+            "counts",
+            Stored,
+            flag,
+            format!("{down}if self.failed: self.stats.failures += 1"),
+        ),
+        (
+            "skips",
+            Stored,
+            flag,
+            format!("{down}if self.failed: pytest.skip('x')"),
+        ),
+        (
+            "other",
+            Stored,
+            flag,
+            format!("{down}assert self.failed or refund(0, 0) == 0"),
+        ),
+        // b) Reset, or caught.
+        (
+            "reset",
+            Stored,
+            flag,
+            format!("{down}self.failed = False\n    {ask}"),
+        ),
+        (
+            "reset_by_setattr",
+            Stored,
+            flag,
+            format!("{down}setattr(self, 'failed', False)\n    {ask}"),
+        ),
+        (
+            "suppressed",
+            Stored,
+            flag,
+            format!("{down}with contextlib.suppress(AssertionError):\n        {ask}"),
+        ),
+        (
+            "returns_first",
+            Stored,
+            flag,
+            format!("{down}return\n    {ask}"),
+        ),
+        // c) Never run.
+        (
+            "under_false",
+            Stored,
+            flag,
+            format!("if False:\n    def tearDown(self):\n        {ask}"),
+        ),
+        (
+            "replaced",
+            Stored,
+            flag,
+            format!("{down}{ask}\ndef tearDown(self):\n    pass"),
+        ),
+        (
+            "not_a_hook_here",
+            Stored,
+            flag,
+            format!("def teardown_method(self):\n    {ask}"),
+        ),
+        (
+            "of_a_nested_class",
+            Stored,
+            flag,
+            format!("class In:\n    def tearDown(self):\n        {ask}"),
+        ),
+        (
+            "fixture_unused",
+            Stored,
+            flag,
+            format!("@pytest.fixture\ndef chk(self):\n    yield\n    {ask}"),
+        ),
+        // d) Only in a message.
+        (
+            "message",
+            Stored,
+            flag,
+            format!("{down}assert refund(0, 0) == 0, self.failed"),
+        ),
+        // e) Holds either way.
+        (
+            "either",
+            Stored,
+            flag,
+            format!("{down}assert self.failed in (True, False)"),
+        ),
+        (
+            "itself",
+            Stored,
+            flag,
+            format!("{down}assert self.failed == self.failed"),
+        ),
+        ("or_true", Stored, flag, format!("{down}{ask} or True")),
+        (
+            "at_least_none",
+            Stored,
+            "print(e); self.bad += 1",
+            format!("{down}assert self.bad >= 0"),
+        ),
+        // f) Of something else.
+        (
+            "of_another_object",
+            Stored,
+            flag,
+            format!("{down}assert not self.page.failed"),
+        ),
+        // No hook names it.
+        ("no_hook", EMPTY, flag, String::new()),
+        ("no_hook_logged", EMPTY, logged, String::new()),
+        ("no_hook_error", EMPTY, "self.err = e", String::new()),
+        (
+            "no_hook_list",
+            EMPTY,
+            "log.error(e); self.errors.append(e)",
+            String::new(),
+        ),
+        (
+            "no_hook_failures",
+            EMPTY,
+            "self.failures.append(e)",
+            String::new(),
+        ),
+        (
+            "another_name",
+            EMPTY,
+            flag,
+            format!("{down}assert not self.has_failed"),
+        ),
+        (
+            "in_a_text",
+            EMPTY,
+            flag,
+            format!("{down}print('failed')  # failed"),
+        ),
+        (
+            "fixture_before",
+            EMPTY,
+            flag,
+            format!("@pytest.fixture(autouse=True)\ndef chk(self):\n    {ask}\n    yield"),
+        ),
+        (
+            "two_steps",
+            EMPTY,
+            flag,
+            format!("{down}self.a()\ndef a(self):\n    self.b()\ndef b(self):\n    {ask}"),
+        ),
+        (
+            "getter",
+            EMPTY,
+            flag,
+            "def is_failed(self):\n    return self.failed".into(),
+        ),
+        (
+            "another_test",
+            EMPTY,
+            flag,
+            format!("def test_y(self):\n    {ask}"),
+        ),
+        // The test itself asks for it.
+        (
+            "asked_here",
+            Quiet,
+            "self.failed = True\n        assert not self.failed",
+            format!("{down}{ask}"),
+        ),
+        (
+            "list_asked_here",
+            Quiet,
+            "self.errors.append(e)\n        assert not self.errors",
+            String::new(),
+        ),
+        (
+            "raised",
+            Quiet,
+            "self.failed = True; raise",
+            format!("{down}{ask}"),
+        ),
+        (
+            "handed_on",
+            Quiet,
+            "self.failed = True; self.report(e)",
+            format!("{down}{ask}"),
+        ),
+        (
+            "checks_more",
+            Quiet,
+            "self.failed = True\n        assert refund(6, 3) == 3",
+            format!("{down}{ask}"),
+        ),
+    ];
+    let texts: Vec<_> = table
+        .iter()
+        .map(|(name, want, store, hook)| (*name, *want, storing(store, hook)))
+        .collect();
+    let cases: Vec<Case<'_>> = texts.iter().map(|(n, w, t)| (*n, *w, t.as_str())).collect();
+    judge(PYTHON, "tests/test_{}.py", "", &cases);
+
+    let hook = format!("{down}{ask}");
+    for (name, store, more, level) in [
+        ("stored", flag, "", "traced"),
+        ("raised", "self.failed = True; raise", "", "tested"),
+        (
+            "beside another",
+            flag,
+            "    def test_y(self):\n        assert refund(6, 3) == 3\n",
+            "traced",
+        ),
+    ] {
+        let repo = Repo::new(PYTHON);
+        repo.write(
+            "tests/test_a.py",
+            &format!("{}{more}", storing(store, &hook)),
+        );
+        let ran = ["x", "y"].map(|t| format!("tests/test_a.py::TestR::test_{t} PASSED\n"));
+        repo.write(
+            "printed",
+            &format!("{}\n==== 2 passed in 0.01s ====\n", ran.concat()),
+        );
+        repo.write(
+            "codeproof.toml",
+            "[project]\nname = \"t\"\ntest_command = \"cat printed\"\n[[requirements]]\nid = \"R\"\ntitle = \"t\"\ntests = [\"tests/test_a.py\"]\n",
+        );
+        let report = repo.run(&["verify", ".", "--no-artifact", "--no-cache"]);
+        let of = &report["requirements"][0];
+        assert_eq!(of["evidence_level"], level, "{name}: {of:#}");
+    }
+
+    judge(
+        RUBY,
+        "test/{}_test.rb",
+        "require \"minitest/autorun\"\nrequire \"refund\"\nclass RefundTest < Minitest::Test\n  def test_x\n    assert_equal 2, refund(5, 3)\n  rescue Minitest::Assertion => e\n    ",
+        &[
+            (
+                "hook",
+                Stored,
+                "@err = e\n  end\n  def teardown\n    assert_nil @err\n  end\nend\n",
+            ),
+            (
+                "list",
+                Stored,
+                "@errors << e\n  end\n  def teardown\n    check\n  end\n  def check\n    assert_empty @errors\n  end\nend\n",
+            ),
+            ("no_hook", EMPTY, "@err = e\n  end\nend\n"),
+            ("no_hook_list", EMPTY, "@errors << e\n  end\nend\n"),
+            ("raised", Quiet, "@err = e\n    raise\n  end\nend\n"),
+        ],
+    );
+    judge(
+        NODE,
+        "test/{}.test.js",
+        NODE_HEAD,
+        &[
+            (
+                "given_by_name",
+                Stored,
+                "const errors = [];\nfunction chk() { assert.deepEqual(errors, []); }\ntest.after(chk);\ntest('x', async () => { try { assert.equal(await price(2), 4); } catch (e) { errors.push(e); } });\n",
+            ),
+            (
+                "of_a_promise",
+                Stored,
+                "let err;\ntest.after(() => { assert.ok(!err); });\ntest('x', async () => { await price(2).then((v) => { assert.equal(v, 4); }).catch((e) => { err = e; }); });\n",
+            ),
+            (
+                "list_no_hook",
+                EMPTY,
+                "const failures = [];\ntest('x', async () => { try { assert.equal(await price(2), 4); } catch (e) { failures.push(e); } });\n",
             ),
         ],
     );
@@ -1845,7 +2201,7 @@ fn a_test_that_may_be_replaced_earns_no_more_than_traced() {
             assert_eq!(of["status"], "inconclusive", "{of:#}");
             let why = of["reasons"].to_string();
             assert!(
-                why.contains("something else may run under the name"),
+                why.contains("a result of its test may not say that it holds"),
                 "{why}"
             );
             let report = config("[requirements.evidence]\nmin_level = \"traced\"\n");

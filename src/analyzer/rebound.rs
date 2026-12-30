@@ -15,7 +15,7 @@
 //! `globals()`, `setattr`, `class_eval`) has all its tests in doubt. Then there
 //! is no finding, and the test earns its requirement no more than `traced`.
 
-use super::inert::{Span, named, short, span, words};
+use super::inert::{Span, logs, named, short, span, words};
 use super::node_text;
 use crate::dataflow::assertion::{Family, truth};
 use crate::walk::preorder_with;
@@ -116,11 +116,24 @@ struct Reading<'s> {
     /// A line that may write any name, and not by a plain statement: it puts all
     /// tests in doubt.
     indirect: Option<usize>,
+    /// What the names begin with that `setattr` writes, and in which line.
+    begins: HashMap<&'s str, usize>,
 }
 
 fn part<'s>(n: Node<'_>, field: &str, source: &'s str) -> &'s str {
     let part = n.child_by_field_name(field);
     part.map_or("", |p| node_text(p, source))
+}
+
+/// What a name begins with that is written as `"test_%d" % i`.
+/// Not of `__test__`, by which a class has no tests.
+fn begins<'s>(name: Node<'_>, source: &'s str) -> Option<&'s str> {
+    let text = node_text(name, source).trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    let text = text.strip_prefix(['"', '\''])?;
+    let literal = matches!(name.kind(), "string" | "binary_operator");
+    let mut parts = text.split(['"', '\'', '%', '{', '\\']);
+    let begins = parts.next().filter(|_| literal);
+    begins.filter(|begins| !begins.starts_with("__"))
 }
 
 fn line(n: Node<'_>) -> usize {
@@ -205,10 +218,18 @@ impl<'s> Reading<'s> {
     fn wraps(&self, function: Node<'s>, makes: bool, deep: usize) -> bool {
         let source = self.source;
         let (mut given, mut wraps) = (HashSet::new(), false);
-        preorder_with(function, (false, false), |n, &(returned, inner)| {
+        preorder_with(function, (false, false), |n, &(used, inner)| {
             let field = |f| n.child_by_field_name(f);
             let first = field("body").or(n.named_child(0));
             let is_given = |n: Node<'_>| given.contains(node_text(n, source));
+            // `slow(f)`, unless that is of this file and drops it.
+            let hands_on = |call: Node<'s>| {
+                let part = |f| call.child_by_field_name(f);
+                let with = part("arguments").map(named).unwrap_or_default();
+                with.into_iter().any(is_given)
+                    && !logs(call, source)
+                    && part("function").is_some_and(|to| !self.drops_it(to, deep))
+            };
             let inner = inner || field("body").is_some() && n.id() != function.id();
             let gives = matches!(n.kind(), "return_statement" | "lambda");
             if n.kind().ends_with("parameters") && (makes || !inner) {
@@ -225,11 +246,23 @@ impl<'s> Reading<'s> {
                 wraps |= of
                     .is_some_and(|of| !self.known.contains(of) && !self.functions.contains_key(of));
                 wraps |= first.is_some_and(is_given);
-            } else if let (Some(to), Some(with)) = (field("function"), field("arguments")) {
-                let takes = returned && named(with).into_iter().any(is_given);
-                wraps |= is_given(to) || takes && !self.drops_it(to, deep);
+            } else if n.kind() == "assignment"
+                && let (Some(to), Some(value)) = (field("left"), field("right"))
+            {
+                // `f = slow(f)`: another name for the test.
+                let kept =
+                    is_given(to) && words(node_text(value, source)).any(|w| given.contains(w));
+                match kept || hands_on(value) {
+                    true => given.insert(node_text(to, source)),
+                    false => given.remove(node_text(to, source)),
+                };
+            } else if let Some(to) = field("function") {
+                wraps |= is_given(to) || used && hands_on(n);
             }
-            Some((returned || gives, inner))
+            // What the function that is made does with it, as `run(f)`.
+            let runs = inner && n.kind() == "expression_statement";
+            let runs = runs && first.is_some_and(|v| v.kind() == "call");
+            Some((used || gives || runs, inner))
         });
         wraps
     }
@@ -462,8 +495,13 @@ impl<'s> Reading<'s> {
                     }
                     _ => self.is_module(on, at) && words(CHANGES).any(|m| m == method),
                 };
-                if writes {
-                    self.writes(n, at);
+                let name = with.get(1).filter(|_| method.ends_with("attr"));
+                match name.and_then(|name| begins(*name, source)) {
+                    Some(begins) if writes && !self.blocks[at.block].never => {
+                        self.begins.entry(begins).or_insert(line(n));
+                    }
+                    None if writes => self.writes(n, at),
+                    _ => {}
                 }
             }
             "if_statement" | "while_statement" | "try_statement" | "match_statement"
@@ -633,8 +671,15 @@ impl<'s> Reading<'s> {
         for (d, by) in later {
             out.note(d, false, by, &alive);
         }
+        let mut known: Vec<&str> = self.known.iter().copied().collect();
+        known.sort_unstable();
+        let begins = self.begins.iter().filter(|(begins, _)| {
+            let first = known.partition_point(|name| name < *begins);
+            (known.get(first)).is_some_and(|name| name.starts_with(**begins))
+        });
+        let indirect = begins.map(|(_, by)| *by).chain(self.indirect).min();
         for d in alive.values().flatten() {
-            if let Some(by) = self.indirect {
+            if let Some(by) = indirect {
                 out.note(d, false, by, &alive);
             }
         }

@@ -2177,8 +2177,9 @@ fn evaluate_single_requirement(
         }
     }
 
-    // What takes the place of a test has its name in the results too. As for
-    // one that is skipped, the other tests do not speak for it.
+    // What takes the place of a test has its name in the results too, and one
+    // that only stores its failure passes. As for one that is skipped, the
+    // other tests do not speak for it.
     let rebound = |t: &&TestCase| beside.rebound.contains_key(&(t.file.clone(), t.line));
     let in_doubt = active_tests.iter().any(|t| rebound(t));
     per_test_confirmed &= !in_doubt;
@@ -2209,7 +2210,13 @@ fn evaluate_single_requirement(
                 t.name, t.file, t.line
             ));
         }
-        if let Some(by) = beside.rebound.get(&(t.file.clone(), t.line)) {
+        let by = beside.rebound.get(&(t.file.clone(), t.line));
+        if by == Some(&0) {
+            limitations.push(format!(
+                "{} ({}:{}) only stores that it failed, and leaves it to a hook that runs after the test. What the hook does with it is not judged, so a result of the test earns no more than the evidence level `traced`. Raise the error again in the test.",
+                t.name, t.file, t.line
+            ));
+        } else if let Some(by) = by {
             limitations.push(format!(
                 "{} ({}:{}) may not be the test that runs: line {by} may give its name another meaning, so a result under that name earns no more than the evidence level `traced`. Define it once, and bind its name nowhere else.",
                 t.name, t.file, t.line
@@ -2457,7 +2464,7 @@ fn evaluate_single_requirement(
                 _ if left_out_in_source => {
                     " (a test of it is skipped, commented out, or declared in a way CodeProof does not read, see the limitations: let it run, declare it with `test` or `it` itself, or take the requirement off it)"
                 }
-                _ if in_doubt => " (something else may run under the name of its test, see the limitations)",
+                _ if in_doubt => " (a result of its test may not say that it holds, see the limitations)",
                 EvidenceLevel::Confirmed => " (run with --mutate or add behavioural contracts)",
                 EvidenceLevel::Tested => " (use a runner output that names each test)",
                 _ => "",
