@@ -228,6 +228,9 @@ pub struct FileHelpers {
     /// and only loops over. Per file, like `foreign`.
     #[serde(default)]
     pub empty_tables: BTreeSet<String>,
+    /// What this file asks for by name, read when a test needs it.
+    #[serde(skip)]
+    pub names: std::sync::OnceLock<crate::analyzer::stored::Names>,
     /// The constants of this file that hold `true` or `false`. Per file, like
     /// `foreign`.
     #[serde(default)]

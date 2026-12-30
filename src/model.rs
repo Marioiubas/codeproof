@@ -232,6 +232,10 @@ pub struct FileAnalysis {
     /// a failure to a function that was not read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread_handlers: Vec<usize>,
+    /// The lines of the tests that may not be what runs under their name, each
+    /// with the line that may give it another meaning.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rebound: Vec<(usize, usize)>,
     /// The lines of Java's tests whose every assertion is the keyword
     /// `assert`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
