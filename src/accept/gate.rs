@@ -1998,9 +1998,24 @@ pub fn bind_evidence(
         && scanned.git_dirty != Some(false)
         && scanned.uncommitted.as_ref().is_none_or(|u| !u.is_empty())
     {
-        let what = match &scanned.uncommitted {
-            Some(files) => format!(" ({})", files.join(", ").escape_debug()),
-            None => String::new(),
+        let top = root.as_ref().and_then(|root| repo_toplevel(root).ok());
+        let by_mode = top.map(|top| crate::git::mode_only_edits(&top));
+        let by_mode = by_mode.unwrap_or_default();
+        let name = |f: &String| match by_mode.contains(f) {
+            true => format!("{f} (mode only)"),
+            false => f.clone(),
+        };
+        let files = scanned.uncommitted.as_deref().unwrap_or_default();
+        let names: Vec<String> = files.iter().map(name).collect();
+        let what = match names.is_empty() {
+            true => String::new(),
+            false => format!(" ({})", names.join(", ").escape_debug()),
+        };
+        let mode = match names.iter().zip(files).any(|(name, f)| name != f) {
+            true => {
+                " (of one with `mode only`, the executable bit: `git update-index --chmod=+x <file>`, or `-x`)"
+            }
+            false => "",
         };
         let since = match (&root, &scanned.input_tree_digest) {
             _ if same_tree => {
@@ -2011,7 +2026,7 @@ pub fn bind_evidence(
             _ => "and they are not the same any more",
         };
         return Ok(Some(format!(
-            "{named} was made on a work tree with uncommitted changes{what}, {since}. Commit them, then verify and gate again. Have git ignore what only a run writes, and list generated code that stays out of the commit in [project].exclude"
+            "{named} was made on a work tree with uncommitted changes{what}, {since}. Commit them{mode}, then verify and gate again. What only a run writes: take it out of git (`git rm --cached <file>`) and have git ignore it, or name it in [project].results if it holds test results. List generated code that stays out of the commit in [project].exclude"
         )));
     }
     // Of a report that was made elsewhere, the commit is all that is known,

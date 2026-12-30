@@ -1106,6 +1106,16 @@ pub fn is_dirty(root: &Path) -> Option<bool> {
     dirty_submodules(&top).ok().map(|d| !d.is_empty())
 }
 
+/// The files of the work tree at `top` of which only the mode, that is the
+/// executable bit, differs from `HEAD`.
+pub(crate) fn mode_only_edits(top: &Path) -> HashSet<String> {
+    let args = ["diff", "--numstat", "-z", "--diff-filter=M", "--no-renames"];
+    let more = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"];
+    let lines = fields(hardened_git(top), &[&args[..], &more, &["HEAD"]].concat());
+    let none = |l: &String| l.strip_prefix("0\t0\t").map(String::from);
+    lines.unwrap_or_default().iter().filter_map(none).collect()
+}
+
 /// The top of the work tree that `root` lies in, and the path from there to
 /// `root`: empty, or with a `/` at the end.
 pub fn top_and_prefix(root: &Path) -> Option<(PathBuf, String)> {

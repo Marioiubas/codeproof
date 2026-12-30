@@ -1,8 +1,8 @@
 use crate::analyzer::expected::{self, Failure};
 use crate::analyzer::{Over, ScannedFile, analyze_repo};
 use crate::artifact::{
-    AUTHENTICITY_ED25519_SIGNED, build_artifact_manifest_with_isolation, compute_source_tree_hash,
-    seal_report, sign_report_ed25519, write_report_artifact,
+    AUTHENTICITY_ED25519_SIGNED, compute_source_tree_hash, seal_report, sign_report_ed25519,
+    write_report_artifact,
 };
 use crate::config::{CodeProofConfig, RequirementSpec};
 use crate::contracts::{ContractRunConfig, run_requirement_contracts};
@@ -222,9 +222,10 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     // Taken before the tests run, so it describes the inputs the evidence
     // was produced from.
     let inputs = crate::artifact::InputsBefore::read(&root).ok();
+    let edits = crate::artifact::EditsBefore::read(&root, resolved_config_path.as_deref());
     let ignored = opts
         .run_tests
-        .then(|| crate::analyzer::ignored_sources_note(&root));
+        .then(|| crate::analyzer::ignored_sources_note(&root, &config));
     let test_run = if opts.run_tests {
         let _span = crate::telemetry::span("verify.tests");
         run_baseline_tests(&root, &config, &policy)?
@@ -253,7 +254,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         .and_then(|c| c.runtime.map(|r| r.label().to_string()))
         .or_else(|| opts.container_runtime.clone());
     let container_img_label = policy.isolation.as_ref().map(|c| c.image.clone());
-    let mut manifest = build_artifact_manifest_with_isolation(
+    let mut manifest = crate::artifact::manifest_without_edits(
         &root,
         resolved_config_path.as_deref(),
         &source_tree_hash,
@@ -261,7 +262,14 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         container_rt_label.as_deref(),
         container_img_label.as_deref(),
     );
-    manifest.input_tree_digest = inputs.map(|i| i.digest(&root, &config.project.results));
+    let results = &config.project.results;
+    manifest.input_tree_digest = inputs.map(|i| i.digest(&root, results));
+    edits.add_to(
+        &mut manifest,
+        &root,
+        resolved_config_path.as_deref(),
+        results,
+    );
 
     let mut unmeasured = Vec::new();
     let loaded_coverage = if let Some(ref p) = opts.coverage_path {
