@@ -360,7 +360,7 @@ search     reports/search
 codeproof fleet report --repos repos.txt --format markdown
 ```
 
-- Each repository is summarised by its latest report.
+- Each repository is summarised by its latest report. Every file in the directory whose name ends in `.json`, in any case of letters, is read. A subdirectory is not: one that is not listed itself and has (one level down) a report that is not older than the latest is named, and the repository then counts as inconclusive (1.0.0-rc.14).
 - Which report is latest (0.34):
   - with `--log audit.jsonl`, the report that was the last to be cited by a decision in the transparency log for the first time (the log must verify). A later decision about an older report does not make that one the latest: after a release that failed, gating the report of the previous one again, for a rollback, leaves the repository at FAIL until there is a new report. A report no logged decision cites is listed but can never be latest;
   - with `--evidence-key KEY`, the report with the latest signed time among reports whose seal verifies against `KEY`. Unsigned reports are listed but can never be latest;
