@@ -370,6 +370,128 @@ fn what_was_edited_before_a_run_counts_although_the_run_undid_it() {
     }
 }
 
+// A pattern of `results` was enough to leave a file out that the run had
+// written: a source or a data file that the script repairs, which the commit
+// has broken. Only what was read as results is no input.
+// @req(CP-80)
+#[test]
+fn a_pattern_of_results_hides_no_source_and_no_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    project(&repo);
+    let p = policy(dir.path(), &["{software.verification,requirement.*}"]);
+    let run = std::fs::read_to_string(repo.join("run.sh")).unwrap();
+    let config = std::fs::read_to_string(repo.join("codeproof.toml")).unwrap();
+    let junit = "<testsuite tests=\"1\"><testcase classname=\"test_lib\" name=\"test_add\" time=\"1.$$\"/></testsuite>";
+    let xml = format!("cat > r.xml <<E\n{junit}\nE\n");
+    let repairs = "printf 'def add(a, b):\\n    return a + b\\n' > lib.py\n";
+    let data = "echo good > data.txt\n";
+    let source = format!("cat > lib.py <<E\n{junit}\nE\n");
+    // (`results`, what the script writes, the files that are named)
+    for (results, writes, named) in [
+        (r#""r.xml""#, &[&xml[..]][..], &[][..]),
+        (r#""**/*""#, &[&xml], &[]),
+        (r#""r.xml", "lib.py""#, &[&xml, repairs], &["lib.py"]),
+        (r#""r.xml", "data.txt""#, &[&xml, data], &["data.txt"]),
+        (r#""**/*""#, &[repairs, &xml, data], &["data.txt", "lib.py"]),
+        (r#""**/*""#, &[&source], &["lib.py"]),
+        (r#""*.txt""#, &[&xml], &["r.xml"]),
+    ] {
+        let script = format!("{}{run}", writes.concat());
+        write(&repo, "run.sh", &script);
+        let given = format!("name = \"p\"\nresults = [{results}]");
+        let given = config.replace("name = \"p\"", &given);
+        write(&repo, "codeproof.toml", &given);
+        write(&repo, "r.xml", "<testsuite/>\n");
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "c"]);
+        let (files, outcome, said) = judged(dir.path(), &repo, &p);
+        assert_eq!(files, named, "{given}{script}");
+        let accepted = outcome == Outcome::Accept;
+        assert_eq!(accepted, named.is_empty(), "{given}{script}{said}");
+        // What is edited after the run is an edit still, whatever the patterns
+        // say, unless it is a file of results.
+        for (rel, text, sound) in [
+            ("r.xml", junit, true),
+            ("r.xml", "none\n", false),
+            ("data.txt", "other\n", false),
+        ] {
+            if !accepted {
+                break;
+            }
+            write(&repo, rel, text);
+            let path = dir.path().join("r.json");
+            let mut r = load_any_report(&path).unwrap();
+            let mut i = signed("r.json", "x");
+            let unbound = bind_evidence(&path, &mut r, &mut i, Some(&repo)).unwrap();
+            assert_eq!(unbound, None, "{given}{rel}");
+            let holds = i.integrity == Integrity::Signed;
+            assert_eq!(holds, sound, "{given}{rel}: {:?}", i.note);
+        }
+        git(&repo, &["reset", "-q", "--hard"]);
+    }
+}
+
+// The report names the commit that is checked out when the run has ended. A
+// script that ends with `git checkout` of another one had it speak for that.
+// @req(CP-80)
+#[test]
+fn a_run_that_leaves_another_commit_speaks_for_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    project(&repo);
+    let run = std::fs::read_to_string(repo.join("run.sh")).unwrap();
+    git(&repo, &["branch", "broken"]);
+    git(&repo, &["checkout", "-q", "-b", "good"]);
+    write(&repo, "lib.py", "def add(a, b):\n    return a + b\n");
+    git(&repo, &["commit", "-q", "-a", "-m", "good"]);
+    let to = |branch: &str| format!("git checkout -q {branch}\n");
+    let commits = "git -c user.name=t -c user.email=t@example.com commit -q";
+    let same = format!("{commits} --allow-empty -m same\n");
+    let more = format!("echo y > unused.txt\n{commits} -a -m more\n");
+    // (what the script ends with, the files that are named)
+    for (end, named) in [
+        (String::new(), &[][..]),
+        (to("broken"), &["lib.py"]),
+        (to("broken") + &to("good"), &[]),
+        // Another branch and another commit, but not another tree.
+        ("git checkout -q -b other\n".to_string(), &[]),
+        (same, &[]),
+        (more, &["unused.txt"]),
+    ] {
+        git(&repo, &["checkout", "-q", "good"]);
+        write(&repo, ".git/run.sh", &(run.clone() + &end));
+        let config = std::fs::read_to_string(repo.join("codeproof.toml")).unwrap();
+        let config = config.replace("sh run.sh", "sh .git/run.sh");
+        write(&repo, "codeproof.toml", &config);
+        git(&repo, &["commit", "-q", "-a", "--allow-empty", "-m", "c"]);
+        git(&repo, &["branch", "-f", "broken"]);
+        git(&repo, &["checkout", "-q", "broken"]);
+        write(&repo, "lib.py", "def add(a, b):\n    return a - b\n");
+        git(&repo, &["commit", "-q", "-a", "-m", "broken"]);
+        git(&repo, &["checkout", "-q", "good"]);
+        let report = verify(&repo);
+        let m = &report.manifest;
+        assert_eq!(m.uncommitted.as_deref().unwrap(), named, "{end}");
+        assert_eq!(m.git_dirty, Some(!named.is_empty()), "{end}");
+        let told = report.limitations.iter().any(|l| l.contains("HEAD moved"));
+        assert_eq!(told, !named.is_empty(), "{:?}", report.limitations);
+        // Where the commit that it names is checked out anew.
+        let clone = dir.path().join("clone");
+        let text = serde_json::to_string(&report).unwrap();
+        let path = write(dir.path(), "r.json", &text);
+        git(dir.path(), &["clone", "-q", "repo", "clone"]);
+        let mut r = load_any_report(&path).unwrap();
+        assert_eq!(r.has_uncommitted(), told, "{end}");
+        let mut i = signed("r.json", "x");
+        let unbound = bind_evidence(&path, &mut r, &mut i, Some(&clone)).unwrap();
+        let reason = unbound.unwrap_or_default();
+        assert_eq!(reason.contains("HEAD moved while"), told, "{end}: {reason}");
+        assert_eq!(reason.is_empty(), !told, "{end}: {reason}");
+        std::fs::remove_dir_all(&clone).unwrap();
+    }
+}
+
 // `chmod +x` in a step before `verify` was refused, and `git diff` shows no
 // line of it: nothing said what was edited, or how to commit that.
 // @req(CP-80)
@@ -579,6 +701,24 @@ fn a_function_that_runs_sql_from_a_text_is_refused_by_its_name() {
         let told = why.contains("a parameter with parentheses") || why.contains("names `fsdir`");
         assert!(told, "{query}: {why}");
     }
+    // A vertical tab is space for SQLite after another one, and was a sign of
+    // its own here: `'fsdir'` was then the text of no table. (The character
+    // that is named, the query.)
+    for (named, query) in [
+        ("U+000B", "select data from \u{b}'fsdir' where path = 'a'"),
+        ("U+000B", "select sha1_query \u{b}('select 1')"),
+        ("U+000B", "select sha3_query \u{b}('select 1')"),
+        ("U+000B", "select 'a\u{b}b'"),
+        ("U+0000", "select 1 \u{0}"),
+        ("U+0001", "select \u{1} 1"),
+        ("U+001B", "select '\u{1b}[1m'"),
+        ("U+007F", "select 1 \u{7f}"),
+        ("U+0085", "select\u{85} 1"),
+    ] {
+        let (outcome, why) = run(query);
+        assert_eq!(outcome, Error, "{query:?}: {why}");
+        assert!(why.contains(named), "{query:?}: {why}");
+    }
     let shell = |sql: &str| {
         let mut c = Command::new("sqlite3");
         let o = c.arg(dir.path().join("a.db")).arg(sql).output();
@@ -602,10 +742,14 @@ fn a_function_that_runs_sql_from_a_text_is_refused_by_its_name() {
         "select id from search_query where $x is null and :a::b is null and ?1 is null",
         "select id from search_query where '$x(' <> \"last_query\" and @x is null",
         "select id from search_query where last_query not in ($x, ':x(', '#x(a)')or(?2)is null",
+        "\u{feff}select id from \u{feff}search_query",
+        "\u{b}select\tid\r\n\u{c}from\n\tsearch_query\r\n",
+        "select id from search_query where last_query <> 'é\t\u{a0}\u{200b}' || char(11)",
     ] {
         let (outcome, why) = run(query);
         // Without sqlite3 on this machine it is not asked.
-        let refused = why.contains("the query names") || why.contains("parentheses");
+        let refused = ["the query names", "parentheses", "U+"];
+        let refused = refused.iter().any(|r| why.contains(r));
         assert!(!refused, "{query}: {why}");
         assert!(!here || outcome == Passed, "{query}: {why}");
     }
@@ -979,6 +1123,24 @@ fn the_fleet_view_names_what_it_does_not_read() {
         let text = |r| serde_json::to_string(r).unwrap();
         write(&repo, "report.json", &text(&first));
         write(&repo, ".codeproof/report.json", &text(own));
+        let f = fleet::fleet_report(&list).unwrap();
+        let skipped = &f.repositories[0].skipped;
+        assert_eq!(skipped.len(), unread, "{skipped:?}");
+    }
+    // What `evidence --from` makes of the latest is the same evidence, and of
+    // a newer one it is not.
+    let from = dir.path().join("from.json");
+    for (of, unread) in [(&first, 0), (&second, 1)] {
+        write(dir.path(), "from.json", &serde_json::to_string(of).unwrap());
+        write(
+            &repo,
+            "report.json",
+            &serde_json::to_string(&first).unwrap(),
+        );
+        std::fs::remove_dir_all(repo.join(".codeproof")).unwrap();
+        let mut converted = load_any_report(&from).unwrap();
+        converted.seal(None).unwrap();
+        write(&repo, ".codeproof/e.json", &converted.to_json().unwrap());
         let f = fleet::fleet_report(&list).unwrap();
         let skipped = &f.repositories[0].skipped;
         assert_eq!(skipped.len(), unread, "{skipped:?}");
