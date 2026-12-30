@@ -59,6 +59,17 @@ impl ContractAdapter for SqliteContractAdapter {
             );
         }
 
+        if let Some(name) = odd_parameter(query) {
+            return error_result(
+                spec,
+                raw_db,
+                start,
+                &format!(
+                    "the query has a parameter with parentheses, `{name}`: SQLite reads all of it as one name, and a contract gives parameters no value. Write the value instead"
+                ),
+            );
+        }
+
         if let Some(name) = reaches_files(query) {
             return error_result(
                 spec,
@@ -372,6 +383,13 @@ fn reaches_files(query: &str) -> Option<&str> {
     None
 }
 
+/// The first parameter of `query` that goes on in parentheses, as Tcl writes
+/// an element of an array: `$x('), … -- '` hid what follows it.
+fn odd_parameter(query: &str) -> Option<&str> {
+    let is = |t: &&str| t.starts_with(['$', '@', ':', '#']) && t.contains('(');
+    tokens(query).into_iter().find(is)
+}
+
 /// Whether the parentheses that `tokens` begin with hold the columns of a
 /// table of a `WITH`: `last_query(id, sql) AS (SELECT …)`.
 fn defines_table(tokens: &[&str]) -> bool {
@@ -408,6 +426,11 @@ fn tokens(query: &str) -> Vec<&str> {
             '/' if comment => through(2, "*/"),
             '[' => through(1, "]"),
             '\'' | '"' | '`' => through(1, &rest[..1]),
+            '$' | '@' | ':' | '#' => parameter(rest, is_name),
+            // Of `?1from`, the number alone.
+            '?' => rest[1..]
+                .find(|c: char| !c.is_ascii_digit())
+                .map_or(rest.len(), |i| i + 1),
             _ if is_name(c) && !space => rest.find(|c| !is_name(c)).unwrap_or(rest.len()),
             _ => c.len_utf8(),
         };
@@ -417,6 +440,29 @@ fn tokens(query: &str) -> Vec<&str> {
         rest = &rest[len..];
     }
     out
+}
+
+/// The length of the parameter that `rest` begins with, as SQLite's tokenizer
+/// has it: a name, `::` in it, and once what stands in parentheses up to a
+/// space. Without a name it is the sign alone.
+fn parameter(rest: &str, is_name: impl Fn(char) -> bool) -> usize {
+    let mut at = 1;
+    let mut named = false;
+    while let Some(c) = rest[at..].chars().next() {
+        if is_name(c) {
+            named = true;
+            at += c.len_utf8();
+        } else if c == '(' && named {
+            let ends = |c: char| c == ')' || c == '\u{b}' || c.is_ascii_whitespace();
+            let end = rest[at + 1..].find(ends).map(|i| at + 1 + i);
+            return end.map_or(rest.len(), |i| i + usize::from(rest[i..].starts_with(')')));
+        } else if rest[at..].starts_with("::") {
+            at += 2;
+        } else {
+            break;
+        }
+    }
+    at
 }
 
 /// Whether no statement is left when the comments are taken away.
