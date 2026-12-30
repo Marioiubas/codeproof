@@ -3,7 +3,7 @@ use crate::contracts::{ContractAdapter, ContractRunConfig, check_json_fields};
 use crate::exec::redact_secrets;
 use crate::model::{ContractOutcome, ContractResult};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 use wait_timeout::ChildExt;
 
@@ -82,107 +82,36 @@ impl ContractAdapter for SqliteContractAdapter {
         }
         .clamp(100, 60_000);
 
-        let mut cmd = Command::new("sqlite3");
-        // -safe disables .shell/.system, ATTACH, load_extension and file I/O functions;
-        // not fsdir, zipfile and sha3_query (`reaches_files`).
-        // -init /dev/null and -batch keep sqlite3 from reading rc files or prompting.
-        cmd.arg("-safe")
-            .arg("-readonly")
-            .arg("-batch")
-            .arg("-bail")
-            .arg("-init")
-            .arg(if cfg!(windows) { "NUL" } else { "/dev/null" })
-            .arg("-json")
-            .arg("-cmd")
-            .arg(STORED_FILE_TABLES)
-            .arg(&db_path)
-            // Below a line break: one that starts with `-`, as a comment
-            // does, would be taken for an option.
-            .arg(format!("\n{query}"))
-            .current_dir(&cfg.root)
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Ok(path_env) = std::env::var("PATH") {
-            cmd.env("PATH", path_env);
-        }
-        // sqlite3.exe needs `SystemRoot` and friends once the environment is cleared.
-        #[cfg(windows)]
-        cmd.envs(crate::runner::windows_system_env(std::env::vars()));
-
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(err) => {
+        let failed = |status: ExitStatus, stderr: &str| ContractResult {
+            name: spec.name.clone(),
+            requirement_id: spec.requirement_id.clone(),
+            target: raw_db.to_string(),
+            outcome: ContractOutcome::Failed,
+            status_code: status.code().and_then(|c| u16::try_from(c).ok()),
+            duration_ms: start.elapsed().as_millis() as u64,
+            message: redact_secrets(&format!("sqlite3 failed: {stderr}")),
+        };
+        // Before the query, which may read such a file, and in a run of its
+        // own: with `-cmd`, sqlite3 3.52 to 3.54 leaves the query out and
+        // exits 0, and 3.53 goes on to the next text when one has failed.
+        match ask(&cfg.root, &db_path, STORED_FILE_TABLES, start, timeout_ms) {
+            Err(msg) => return error_result(spec, raw_db, start, &msg),
+            Ok((status, _, stderr)) if !status.success() => return failed(status, &stderr),
+            Ok((_, stdout, _)) if stdout.starts_with(&format!("[{{\"{FILE_TABLE}\":")) => {
                 return error_result(
                     spec,
                     raw_db,
                     start,
-                    &format!("Failed to launch sqlite3: {err}"),
+                    "the database has a virtual table that reads another file (CREATE VIRTUAL TABLE … USING zipfile): a contract may not ask it",
                 );
             }
+            Ok(_) => {}
+        }
+        let stdout = match ask(&cfg.root, &db_path, query, start, timeout_ms) {
+            Err(msg) => return error_result(spec, raw_db, start, &msg),
+            Ok((status, _, stderr)) if !status.success() => return failed(status, &stderr),
+            Ok((_, stdout, _)) => stdout,
         };
-
-        // Drain both pipes while waiting: a result larger than the pipe
-        // buffer would otherwise block sqlite3 and read as a timeout.
-        const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
-        let out_pipe = child.stdout.take();
-        let err_pipe = child.stderr.take();
-        let out_reader =
-            std::thread::spawn(move || crate::runner::read_bounded(out_pipe, MAX_RESULT_BYTES));
-        let err_reader =
-            std::thread::spawn(move || crate::runner::read_bounded(err_pipe, 64 * 1024));
-
-        let status = match child.wait_timeout(Duration::from_millis(timeout_ms)) {
-            Ok(Some(st)) => st,
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return error_result(
-                    spec,
-                    raw_db,
-                    start,
-                    &format!("SQLite query timed out after {timeout_ms} ms"),
-                );
-            }
-            Err(err) => {
-                return error_result(spec, raw_db, start, &format!("SQLite wait failed: {err}"));
-            }
-        };
-
-        let (stdout, out_truncated) = out_reader.join().unwrap_or_default();
-        let (stderr, _) = err_reader.join().unwrap_or_default();
-        if out_truncated {
-            return error_result(
-                spec,
-                raw_db,
-                start,
-                &format!("SQLite result exceeds {MAX_RESULT_BYTES} bytes; narrow the query"),
-            );
-        }
-        let stdout = stdout.trim().to_string();
-        let stderr = stderr.trim().to_string();
-        // Before anything of the query, which may have read such a file.
-        if stdout.starts_with(&format!("[{{\"{FILE_TABLE}\":")) {
-            return error_result(
-                spec,
-                raw_db,
-                start,
-                "the database has a virtual table that reads another file (CREATE VIRTUAL TABLE … USING zipfile): a contract may not ask it",
-            );
-        }
-
-        if !status.success() {
-            return ContractResult {
-                name: spec.name.clone(),
-                requirement_id: spec.requirement_id.clone(),
-                target: raw_db.to_string(),
-                outcome: ContractOutcome::Failed,
-                status_code: status.code().and_then(|c| u16::try_from(c).ok()),
-                duration_ms: start.elapsed().as_millis() as u64,
-                message: redact_secrets(&format!("sqlite3 failed: {stderr}")),
-            };
-        }
 
         let rows: Vec<serde_json::Value> = if stdout.is_empty() {
             Vec::new()
@@ -303,6 +232,75 @@ fn error_result(spec: &ContractSpec, target: &str, start: Instant, msg: &str) ->
         duration_ms: start.elapsed().as_millis() as u64,
         message: redact_secrets(msg),
     }
+}
+
+/// How sqlite3 ended, what it answered to `sql` on `db`, and what it said.
+fn ask(
+    root: &Path,
+    db: &Path,
+    sql: &str,
+    start: Instant,
+    timeout_ms: u64,
+) -> Result<(ExitStatus, String, String), String> {
+    let mut cmd = Command::new("sqlite3");
+    // -safe disables .shell/.system, ATTACH, load_extension and file I/O functions;
+    // not fsdir, zipfile and sha3_query (`reaches_files`).
+    // -init /dev/null and -batch keep sqlite3 from reading rc files or prompting.
+    cmd.arg("-safe")
+        .arg("-readonly")
+        .arg("-batch")
+        .arg("-bail")
+        .arg("-init")
+        .arg(if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .arg("-json")
+        .arg(db)
+        // Below a line break: one that starts with `-`, as a comment
+        // does, would be taken for an option.
+        .arg(format!("\n{sql}"))
+        .current_dir(root)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Ok(path_env) = std::env::var("PATH") {
+        cmd.env("PATH", path_env);
+    }
+    // sqlite3.exe needs `SystemRoot` and friends once the environment is cleared.
+    #[cfg(windows)]
+    cmd.envs(crate::runner::windows_system_env(std::env::vars()));
+
+    let left = Duration::from_millis(timeout_ms).saturating_sub(start.elapsed());
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| format!("Failed to launch sqlite3: {err}"))?;
+
+    // Drain both pipes while waiting: a result larger than the pipe
+    // buffer would otherwise block sqlite3 and read as a timeout.
+    const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
+    let out_pipe = child.stdout.take();
+    let err_pipe = child.stderr.take();
+    let out_reader =
+        std::thread::spawn(move || crate::runner::read_bounded(out_pipe, MAX_RESULT_BYTES));
+    let err_reader = std::thread::spawn(move || crate::runner::read_bounded(err_pipe, 64 * 1024));
+
+    let status = match child.wait_timeout(left) {
+        Ok(Some(st)) => st,
+        Ok(None) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("SQLite query timed out after {timeout_ms} ms"));
+        }
+        Err(err) => return Err(format!("SQLite wait failed: {err}")),
+    };
+
+    let (stdout, out_truncated) = out_reader.join().unwrap_or_default();
+    let (stderr, _) = err_reader.join().unwrap_or_default();
+    if out_truncated {
+        return Err(format!(
+            "SQLite result exceeds {MAX_RESULT_BYTES} bytes; narrow the query"
+        ));
+    }
+    Ok((status, stdout.trim().to_string(), stderr.trim().to_string()))
 }
 
 /// What `-safe` leaves of the shell's own functions and tables that reach

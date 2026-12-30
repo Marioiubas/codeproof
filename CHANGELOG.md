@@ -56,7 +56,7 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - **Python and Ruby:** a test that is replaced through another name of its class (`T = TestA; T.test_x = …`), a metaclass or `prepend` keeps its credit.
 - All others are in [docs/AUDIT_1.0_RC12.md](docs/AUDIT_1.0_RC12.md#known-limitations).
 
-Test suite growth: 731 to 1999 tests (+173.5%) in 115 binaries, almost all of it regression tests for the eleven audits and the reviews of their fixes.
+Test suite growth: 731 to 2000 tests (+173.6%) in 115 binaries, almost all of it regression tests for the eleven audits and the reviews of their fixes.
 
 ## [1.0.0-rc.12] - 2026-12-29
 

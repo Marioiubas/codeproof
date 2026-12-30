@@ -1066,6 +1066,53 @@ fn a_query_reads_no_file_but_its_database() {
     }
 }
 
+// sqlite3 3.52 to 3.54 leaves out a query that comes after `-cmd`, and 3.53
+// goes on to the next text when one has failed; both exit 0.
+// @req(CP-80)
+#[cfg(unix)]
+#[test]
+fn a_query_is_asked_when_the_question_before_it_is_answered() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let config = json!("select v from t");
+    write(
+        dir.path(),
+        "codeproof.toml",
+        &format!(
+            "[project]\nname = \"x\"\ntest_command = \"true\"\n\n[[contracts]]\nname = \"q\"\nrequirement_id = \"R-1\"\nkind = \"sqlite\"\ndb_path = \"a.db\"\nquery = {config}\nexpect_row_count = 1\n"
+        ),
+    );
+    write(dir.path(), "a.db", "");
+    // What it does with a question about file tables, and what is said then.
+    for (question, says) in [
+        ("", "[PASS] q"),
+        (
+            "echo 'no such column' >&2; failed=1",
+            "sqlite3 failed: no such column",
+        ),
+        ("echo '[{\"codeproof_file_table\":\"z\"}]'", "virtual table"),
+    ] {
+        let shell = write(
+            dir.path(),
+            "bin/sqlite3",
+            &format!(
+                "#!/bin/sh\nfailed=0\nfor a; do case $a in\n-cmd) exit 0;;\n*codeproof_file_table*) {question};;\n*'select v'*) echo '[{{\"v\":7}}]'; failed=0;;\nesac; done\nexit $failed\n"
+            ),
+        );
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+            .args(["verify", ".", "--run-contracts", "--no-artifact"])
+            .env("PATH", format!("{}/bin:{path}", dir.path().display()))
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(out.contains(says), "{question}: {out}");
+        assert_eq!(out.contains("[PASS] q"), question.is_empty(), "{out}");
+    }
+}
+
 // The name in an attestation is not signed, and was printed as if it were.
 // @req(CP-80)
 #[test]
