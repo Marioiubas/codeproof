@@ -1237,7 +1237,18 @@ fn eval_py_step<'t>(
     work: &mut Vec<Node<'t>>,
 ) -> ValueOrigin {
     match node.kind() {
-        "integer" | "float" | "string" | "true" | "false" | "none" => ValueOrigin::LocalPure,
+        // An f-string is made of what is put into it.
+        "string" => {
+            let mut w = node.walk();
+            let holes = node.named_children(&mut w);
+            let holes = holes.filter(|c| c.kind() == "interpolation");
+            work.extend(holes.filter_map(|h| {
+                h.child_by_field_name("expression")
+                    .or_else(|| h.named_child(0))
+            }));
+            ValueOrigin::LocalPure
+        }
+        "integer" | "float" | "true" | "false" | "none" => ValueOrigin::LocalPure,
         "identifier" => {
             let name = node_text(node, source).trim();
             if state.data_is_known.get() && state.data.contains(name) {
