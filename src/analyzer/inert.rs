@@ -68,6 +68,10 @@ pub(crate) struct Inert<'s> {
     unread: Vec<Span>,
     /// Code whose failure is only stored, in what a hook after the test names.
     kept: Vec<Span>,
+    /// Code whose failure is caught and goes no further.
+    caught: Vec<Span>,
+    /// Whether an assertion is in the code that is `kept`.
+    pub(super) stores: bool,
 }
 
 /// The names through which this test can fail.
@@ -1798,12 +1802,16 @@ struct Made<'t> {
     value: Span,
     /// Declared in the block it is in, and known only there.
     local: bool,
+    /// A field of something else: `self.err`.
+    field: bool,
 }
 
 /// Where something is stored: in `failed`, for `self.failed`.
 struct Store<'t> {
     at: usize,
     name: &'t str,
+    /// What it is a field of: `self`.
+    of: Option<&'t str>,
 }
 
 /// Code whose failure a handler receives, and drops if nothing it does says
@@ -1863,8 +1871,13 @@ impl Guarded<'_> {
             return true;
         }
         // `failed = true`, read once the `try` is over.
-        self.stores(f)
-            .any(|s| f.reads(s.name, end, usize::MAX).next().is_some())
+        let mut own = self.stores(f).filter(|s| s.of.is_none());
+        own.any(|s| self.reads_later(f, s))
+    }
+
+    /// Whether the test reads what the handler stored once the `try` is over.
+    fn reads_later(&self, f: &Found<'_>, s: &Store<'_>) -> bool {
+        f.reads(s.name, self.handler.1, usize::MAX).next().is_some()
     }
 
     /// What the handler stores something in.
@@ -1895,7 +1908,7 @@ impl Guarded<'_> {
                     return true;
                 }
                 // `self.error, self.place = e, "refund"`
-                for m in made {
+                for m in made.filter(|m| !m.field) {
                     let of = place(m.name, f.source);
                     if !seen.contains(&of) {
                         seen.push(of);
@@ -2194,7 +2207,7 @@ impl<'s> Inert<'s> {
         is
     }
 
-    fn read(
+    pub(super) fn read(
         body: Node<'s>,
         source: &'s str,
         family: Family,
@@ -2391,6 +2404,7 @@ impl<'s> Inert<'s> {
         let mut chains = HashMap::new();
         let mut unread = Vec::new();
         let mut kept = Vec::new();
+        let mut asserts = false;
         let dropped: Vec<Span> = f
             .guarded
             .iter()
@@ -2405,7 +2419,15 @@ impl<'s> Inert<'s> {
                 // It is not known which tests call a helper.
                 let asked = !in_helper
                     && (g.stores(&f)).any(|s| {
-                        super::stored::asked(&helpers.names, body, source, family, s.name)
+                        // Nor is it judged what the test does with a field.
+                        s.of.is_some() && g.reads_later(&f, s)
+                            || super::stored::asked(
+                                &helpers.names,
+                                body,
+                                source,
+                                family,
+                                (s.of, s.name),
+                            )
                     });
                 (g, asked)
             })
@@ -2440,6 +2462,8 @@ impl<'s> Inert<'s> {
                     parts.push((at + 1, end));
                 }
                 if asked {
+                    let first = f.reports.partition_point(|at| *at < code.0);
+                    asserts |= f.reports.get(first).is_some_and(|at| *at < code.1);
                     kept.append(&mut parts);
                 }
                 parts
@@ -2498,7 +2522,7 @@ impl<'s> Inert<'s> {
             ..
         } = f;
         let recovers: HashSet<usize> = recovers.into_iter().collect();
-        inert.extend(dropped);
+        inert.extend(&dropped);
         inert.extend(
             panics
                 .iter()
@@ -2545,6 +2569,8 @@ impl<'s> Inert<'s> {
             chains,
             unread: outermost(unread),
             kept: outermost(kept),
+            caught: outermost(dropped),
+            stores: asserts,
         }
     }
 
@@ -2614,8 +2640,9 @@ impl<'s> Inert<'s> {
         }
         let counts = !(self.covers(n) || self.needs_failure(n));
         super::reading::note_assertion(n, counts);
-        if counts {
-            let of = (n.start_position().row + 1, Self::is_of(&self.kept, n));
+        let stored = Self::is_of(&self.kept, n);
+        if counts || encloses(&self.caught, n, false) {
+            let of = (n.start_position().row + 1, counts.then_some(stored));
             super::stored::COUNTED.with_borrow_mut(|all| all.push(of));
         }
         if counts { count } else { 0 }
@@ -2904,6 +2931,7 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             name,
             value: span(value),
             local: true,
+            field: false,
         });
     }
     if let Some((to, value)) = given {
@@ -2922,16 +2950,20 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             let before = name.rsplit_once('.').filter(|(_, last)| {
                 callee(to).is_some() && words(ADDS).any(|w| w.eq_ignore_ascii_case(last))
             });
-            let name = last_part(before.map_or(name, |(on, _)| on));
+            let on = before.map_or(name, |(on, _)| on);
+            let name = last_part(on);
+            let of = words(on).next().filter(|_| on.contains('.'));
             f.targets.insert(place(name, source));
             f.stores.push(Store {
                 at: n.start_byte(),
                 name,
+                of,
             });
             f.made.extend(value.map(|value| Made {
                 name,
                 value: span(value),
                 local: false,
+                field: of.is_some(),
             }));
         }
     }

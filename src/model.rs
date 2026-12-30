@@ -234,7 +234,7 @@ pub struct FileAnalysis {
     pub unread_handlers: Vec<usize>,
     /// The lines of the tests that may not be what runs under their name, each
     /// with the line that may give it another meaning. With 0, of those that
-    /// only store that they fail, for a hook that runs after them.
+    /// only store that they fail.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rebound: Vec<(usize, usize)>,
     /// The lines of Java's tests whose every assertion is the keyword

@@ -166,6 +166,7 @@ fn judge(files: Files<'_>, path: &str, head: &str, cases: &[Case<'_>]) {
             Quiet => got.is_empty() && notes.is_empty(),
             Gone => gone && only("skipped_test") && notes.is_empty(),
             Is(kind) => only(kind),
+            Stored if got.contains(&"assertionless_test") => false,
             noted => got.iter().all(|k| BESIDES.contains(k)) && notes == [*noted],
         };
         if !is || of["matched_tests"].as_array().unwrap().is_empty() {
@@ -2157,6 +2158,228 @@ fn a_failure_that_is_only_stored_never_earns_full_credit() {
     );
 }
 
+// A field that stores the failure (`self.failed = True`) had full credit when the
+// test read it again for anything, be it a screenshot. What the test does with it is
+// judged no more than what a hook does: `traced` at most, the honest ones among them
+// too. The controls are an assertion about the field, which counts itself, and
+// variables of the test, which are read as before.
+// @req(CP-80)
+#[test]
+fn a_field_that_is_read_again_earns_no_more_than_a_hook_that_names_it() {
+    let field = "print(e); self.failed = True";
+    let own = "print(e); failed = True";
+    let error = "print(e); self.err = e";
+    let table = [
+        ("does_more", Stored, field, "if self.failed: self.shot()"),
+        ("assigns", Stored, field, "x = self.failed"),
+        ("deletes", Stored, field, "del self.failed"),
+        ("hands_on", Stored, field, "self.chk(self.failed)"),
+        (
+            "raises",
+            Stored,
+            field,
+            "if self.failed: raise ValueError()",
+        ),
+        ("the_error", Stored, error, "if self.err: raise self.err"),
+        ("the_error_only", Stored, error, "self.chk(self.err)"),
+        (
+            "list_",
+            Stored,
+            "self.errors.append(e)",
+            "if self.errors: raise self.errors[0]",
+        ),
+        (
+            "of_state",
+            Stored,
+            "print(e); state.failed = True",
+            "x = state.failed",
+        ),
+        ("prints", EMPTY, field, "print(self.failed)"),
+        ("another", EMPTY, field, "x = self.other"),
+        ("asserts", Quiet, field, "assert not self.failed"),
+        ("own_does_more", Quiet, own, "if failed: self.shot()"),
+        ("own_raises", Quiet, own, "if failed: raise ValueError()"),
+        ("own_error", Quiet, "print(e); err = e", "if err: raise err"),
+    ];
+    let texts = table.map(|(name, want, store, after)| {
+        let store = format!("{store}\n        {after}");
+        (name, want, storing(&store, "def shot(self): pass"))
+    });
+    let cases: Vec<Case<'_>> = texts.iter().map(|(n, w, t)| (*n, *w, t.as_str())).collect();
+    judge(PYTHON, "tests/test_{}.py", "", &cases);
+    let java = |store: &str, after: &str| {
+        format!(
+            "try {{ assertEquals(2, new PriceService().price(1)); }} catch (Throwable e) {{ log.error(\"x\", e); {store} }}\n    {after}\n  }}\n  boolean failed;\n  void shot() {{}}\n}}\n"
+        )
+    };
+    let field = java("this.failed = true;", "if (this.failed) { shot(); }");
+    let bare = java("failed = true;", "if (failed) { shot(); }");
+    judge(
+        JAVA,
+        "src/test/java/shop/{}Test.java",
+        JAVA_HEAD,
+        &[("OfThis", Stored, &field), ("Bare", Quiet, &bare)],
+    );
+    let node = |store: &str, after: &str| {
+        format!(
+            "let failed = false; const st = {{ failed: false }};\ntest('x', async () => {{ try {{ assert.equal(await price(2), 4); }} catch (e) {{ console.log(e); {store} }} {after} }});\n"
+        )
+    };
+    let field = node("st.failed = true;", "const x = st.failed;");
+    let bare = node("failed = true;", "if (failed) throw new Error('x');");
+    judge(
+        NODE,
+        "test/{}.test.js",
+        NODE_HEAD,
+        &[("field", Stored, &field), ("bare", Quiet, &bare)],
+    );
+}
+
+// Selenium's own pattern, `self.verify(2, total)` with a `tearDown` that asks for
+// what `verify` stores, was refused, as was a list that a fixture of `conftest.py`
+// gives. Both are in doubt now, as the same code in the test is. Refused as before:
+// a helper that no hook speaks for, one that asserts nothing, a call that never runs
+// or whose failure is dropped, and a fixture that this file defines without asking.
+// @req(CP-80)
+#[test]
+fn a_helper_that_stores_its_failure_for_a_hook_is_in_doubt() {
+    let head =
+        "import pytest, unittest\nfrom shop.calc import refund\nclass TestR(unittest.TestCase):\n";
+    let verify = "    def verify(self, a, b):\n        try: self.assertEqual(a, b)\n        except AssertionError as e: self.bad.append(str(e))\n";
+    let load = "    def verify(self, a, b):\n        try: self.open(a)\n        except OSError as e: self.bad.append(str(e))\n";
+    let asserts = "    def verify(self, a, b):\n        self.assertEqual(a, b)\n";
+    let down = "    def tearDown(self): self.assertEqual([], self.bad)\n";
+    let call = "self.verify(2, refund(5, 3))";
+    let table = [
+        ("selenium", Stored, call.to_string(), verify, down),
+        ("twice", Stored, format!("{call}; {call}"), verify, down),
+        ("no_hook", EMPTY, call.into(), verify, ""),
+        ("no_assertion", EMPTY, call.into(), load, down),
+        (
+            "another",
+            EMPTY,
+            "self.check(refund(5, 3))".into(),
+            verify,
+            down,
+        ),
+        ("not_called", EMPTY, "f = self.verify".into(), verify, down),
+        (
+            "behind_return",
+            EMPTY,
+            format!("return\n        {call}"),
+            verify,
+            down,
+        ),
+        (
+            "under_false",
+            EMPTY,
+            format!("if False: {call}"),
+            verify,
+            down,
+        ),
+        (
+            "dropped",
+            EMPTY,
+            format!("try: {call}\n        except Exception: pass"),
+            verify,
+            down,
+        ),
+        ("asserts", Quiet, call.into(), asserts, down),
+        (
+            "beside",
+            Quiet,
+            format!("{call}\n        assert refund(6, 3) == 3"),
+            verify,
+            down,
+        ),
+    ];
+    let texts = table.map(|(name, want, body, helper, hook)| {
+        let text =
+            format!("{head}    bad = []\n    def test_x(self):\n        {body}\n{helper}{hook}");
+        (name, want, text)
+    });
+    let mut cases: Vec<Case<'_>> = texts.iter().map(|(n, w, t)| (*n, *w, t.as_str())).collect();
+    let given = |given: &str, first: &str, store: &str| {
+        format!(
+            "import pytest\nfrom shop.calc import refund\n{given}def test_x({first}):\n    try:\n        assert refund(5, 3) == 2\n    except AssertionError as e:\n        {store}\n"
+        )
+    };
+    let append = "errors.append(e)";
+    let here = "@pytest.fixture\ndef errors():\n    return []\n";
+    let asks = "@pytest.fixture\ndef errors():\n    all = []\n    yield all\n    assert not all\n";
+    let given = [
+        ("given", Stored, given("", "tmp_path, errors", append)),
+        ("given_typed", Stored, given("", "errors: list", append)),
+        (
+            "given_state",
+            Stored,
+            given("", "state", "state.failed = True"),
+        ),
+        ("given_asks", Stored, given(asks, "errors", append)),
+        ("given_here", EMPTY, given(here, "errors", append)),
+        (
+            "not_given",
+            EMPTY,
+            given("errors = []\n", "tmp_path", append),
+        ),
+    ];
+    cases.extend(given.iter().map(|(n, w, t)| (*n, *w, t.as_str())));
+    judge(PYTHON, "tests/test_{}.py", "", &cases);
+
+    let java = |hook: &str| {
+        format!(
+            "verifyEq(2, new PriceService().price(1));\n  }}\n  StringBuffer bad = new StringBuffer();\n  void verifyEq(int a, int b) {{ try {{ assertEquals(a, b); }} catch (Error e) {{ bad.append(e.toString()); }} }}\n  {hook}\n}}\n"
+        )
+    };
+    let (hook, none) = (
+        java("@AfterEach void done() { assertEquals(\"\", bad.toString()); }"),
+        java(""),
+    );
+    judge(
+        JAVA,
+        "src/test/java/shop/{}Test.java",
+        JAVA_HEAD,
+        &[("Hook", Stored, &hook), ("NoHook", EMPTY, &none)],
+    );
+    // Only Python and Java are read so far.
+    judge(
+        RUBY,
+        "test/{}_test.rb",
+        "require \"minitest/autorun\"\nrequire \"refund\"\nclass RefundTest < Minitest::Test\n  def test_x\n",
+        &[(
+            "hook",
+            EMPTY,
+            "    verify 2, refund(5, 3)\n  end\n  def verify(a, b)\n    assert_equal a, b\n  rescue Minitest::Assertion => e\n    @bad << e\n  end\n  def teardown\n    assert_empty @bad\n  end\nend\n",
+        )],
+    );
+}
+
+// "Has no non-tautological assertions" does not say what is wrong with a test whose
+// assertion is there and whose failure is caught. It names the way out now; that of a
+// test without an assertion is as it was.
+// @req(CP-80)
+#[test]
+fn the_finding_of_a_lost_failure_names_the_way_out() {
+    let repo = Repo::new(PYTHON);
+    let path = "tests/test_a.py".to_string();
+    let lost = storing("self.failed = True", "def test_y(self):\n    refund(5, 3)");
+    repo.write(&path, &lost);
+    let report = repo.verify(&[path]);
+    let of = |name: &str| {
+        let mut all = report["findings"].as_array().unwrap().iter();
+        let found = all.find(|f| f["symbol"] == name && f["kind"] == "assertionless_test");
+        found.unwrap()["message"].as_str().unwrap().to_string()
+    };
+    assert_eq!(
+        of("test_x"),
+        "Test `test_x` has no non-tautological assertions: a failure there is caught and goes no further. Raise the error again where it is caught"
+    );
+    assert_eq!(
+        of("test_y"),
+        "Test `test_y` has no non-tautological assertions"
+    );
+}
+
 // A binding of a test's name that may or may not take place was only a limitation:
 // what runs instead has the same name in the results, so the requirement was
 // `tested`, and a strict gate accepted it. It is `traced` at most, and a second test
@@ -2822,6 +3045,19 @@ fn what_is_new_is_read_in_linear_time() {
             );
         }
         repo.write("tests/test_x.py", &all);
+    });
+    scales("helpers that store for a hook", 250, |repo, n| {
+        let mut all =
+            String::from("class TestA:\n    def teardown_method(self): print(self.bad)\n");
+        let mut calls = String::from("    def test_all(self):\n        return\n");
+        for i in 0..n {
+            let _ = writeln!(
+                all,
+                "    def verify{i}(self, a):\n        try:\n            assert refund(a)\n        except AssertionError as e:\n            self.bad = e\n    def test_{i}(self):\n        self.verify{i}({i})"
+            );
+            let _ = writeln!(calls, "        self.verify{i}({i})");
+        }
+        repo.write("tests/test_x.py", &format!("{all}{calls}"));
     });
     scales("mocks as handlers", 350, |repo, n| {
         let mut all = String::from("const { price } = require('../src/price');\n");
