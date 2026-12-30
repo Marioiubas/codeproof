@@ -98,6 +98,8 @@ pub struct Setup {
     /// The files that a requirement is about, of those whose directories could
     /// be there for tests by their names.
     products: BTreeSet<String>,
+    /// The Go files whose build condition is decided: whether the run has each.
+    go: BTreeMap<String, bool>,
 }
 
 const LARGEST: u64 = 1 << 20;
@@ -206,7 +208,20 @@ impl Setup {
         };
         let products = files.iter().filter(named).map(|f| f.rel_path.clone());
         self.products = products.collect();
+        let command = config.project.test_command.as_deref();
+        self.go = crate::observed_match::conditions(files, command);
         self
+    }
+
+    /// Whether the run has a Go file that is built under a condition.
+    pub fn is_built(&self, path: &str) -> Option<bool> {
+        self.go.get(path).copied()
+    }
+
+    /// The same of all, as a part of a key; empty where there is none.
+    pub fn built_key(&self) -> String {
+        let digest = || crate::analysis_cache::digest_debug(&self.go);
+        (!self.go.is_empty()).then(digest).unwrap_or_default()
     }
 
     /// Whether a requirement is about `file`, and not about what tests it.

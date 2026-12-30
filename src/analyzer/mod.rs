@@ -794,24 +794,38 @@ fn placeholder_lost_to_syntax_errors(root: Node<'_>, source: &str) -> Option<Str
     lost
 }
 
-/// Notes each test all of whose assertions only store that they fail, and says
-/// of one that has none where a failure is lost. `counted` are the assertions
-/// of the file, as [`stored::COUNTED`] has them.
+/// Notes each test all of whose assertions only store that they fail, or check
+/// something by one of two definitions and nothing by the other (`calls`), and
+/// says of one that has none where a failure is lost. `counted` are the
+/// assertions of the file, as [`stored::COUNTED`] has them.
 fn doubt_stored(
-    mut counted: Vec<(usize, Option<bool>)>,
+    mut counted: Vec<stored::Counted>,
+    calls: Option<&crate::dataflow::nearest::Verdicts>,
     analysis: &mut crate::model::FileAnalysis,
 ) {
+    let split = |span| calls?.get(span)?.split.as_ref();
     counted.sort_unstable();
     let mut caught = std::collections::HashSet::new();
     for t in &analysis.tests {
-        let first = counted.partition_point(|(line, _)| *line < t.line);
+        let first = counted.partition_point(|c| c.0 < t.line);
         let of = counted[first..].iter();
-        let of = of.take_while(|(line, _)| *line <= t.end_line);
-        let mut of = of.filter_map(|(_, stored)| *stored).peekable();
+        let of = of.take_while(|c| c.0 <= t.end_line);
+        let mut of = of.filter_map(|c| Some((c.1?, &c.2))).peekable();
         if of.peek().is_none() && first < counted.len() && counted[first].0 <= t.end_line {
             caught.insert(t.line);
-        } else if of.peek().is_some() && of.all(|stored| stored) {
-            analysis.rebound.push((t.line, 0));
+        } else if of.peek().is_some() {
+            let mut by = None;
+            // By none of these is it certain that the test can fail.
+            if of.all(|(stored, at)| {
+                let two = split(at);
+                by = by.or(two);
+                stored || two.is_some()
+            }) {
+                match by {
+                    Some(two) => analysis.split_checks.push((t.line, two.clone())),
+                    None => analysis.rebound.push((t.line, 0)),
+                }
+            }
         }
     }
     for f in &mut analysis.findings {
@@ -1972,6 +1986,7 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         unwaited: Vec::new(),
         unread_handlers: Vec::new(),
         rebound: Vec::new(),
+        split_checks: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
         unread_checks: Vec::new(),
@@ -2049,6 +2064,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         unwaited: Vec::new(),
         unread_handlers: Vec::new(),
         rebound: Vec::new(),
+        split_checks: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
         unread_checks: Vec::new(),
@@ -2204,7 +2220,7 @@ impl PackageIndex {
         let placed = tests_by_place(files);
         // `#[cfg(test)] mod support;`: its file is test code whatever its name.
         let declared = only_in_tests(files, &declared_test_modules(files));
-        let extracted = par_map(files, jobs, |f| {
+        let mut extracted = par_map(files, jobs, |f| {
             // Past the deadline the index is thrown away: stop parsing.
             if crate::deadline::expired() {
                 return None;
@@ -2288,6 +2304,24 @@ impl PackageIndex {
             let (scope, share) = harness.map_or((scope, share), |s| (s, Share::All));
             Some((scope, share, typed, h, classes, symbols, contribution))
         });
+        // C#: what a file has for all those beside and below it.
+        let mut globals: Vec<(&str, crate::index::Import)> = Vec::new();
+        for (f, item) in files.iter().zip(&extracted) {
+            let of = item.as_ref().and_then(|e| e.5.as_ref()).map(|s| &s.globals);
+            globals.extend(of.into_iter().flatten().map(|i| (&*f.rel_path, i.clone())));
+        }
+        globals.truncate(1024);
+        for (f, item) in files.iter().zip(&mut extracted) {
+            if let Some(s) = item.as_mut().and_then(|e| e.5.as_mut())
+                && f.language == Language::CSharp
+            {
+                let above = globals.iter().filter(|(from, _)| {
+                    let dir = from.rfind('/').map_or(0, |i| i + 1);
+                    *from != f.rel_path && f.rel_path.starts_with(&from[..dir])
+                });
+                s.imports.extend(above.map(|(_, i)| i.clone()));
+            }
+        }
         let read = files.iter().zip(&extracted);
         let unread = read.filter(|(_, e)| e.is_none());
         let unread = unread.map(|(f, _)| f.rel_path.clone()).collect();
@@ -2332,7 +2366,11 @@ impl PackageIndex {
             // Past the deadline the inputs may be partial: never stored.
             let key = (keyed && !crate::deadline::expired())
                 .then(|| crate::index::cache::index_key(&parts))
-                .map(|k| if mixed { format!("{k}-mixed") } else { k });
+                .map(|k| if mixed { format!("{k}-mixed") } else { k })
+                .map(|k| match setup.built_key() {
+                    built if built.is_empty() => k,
+                    built => format!("{k}-{built}"),
+                });
             match (cache, &key) {
                 (Some(c), Some(k)) => match crate::index::cache::load(c, k) {
                     Some(ix) => (ix, true),
@@ -2359,11 +2397,17 @@ impl PackageIndex {
         let mut calls: Vec<Calls<'_>> = Vec::new();
         let mut flows: BTreeMap<String, bool> = BTreeMap::new();
         let mut shapes = Vec::new();
+        // Go: what the run leaves out is seen by what it leaves out, alone.
+        let mut left_out: Vec<(String, FileHelpers)> = Vec::new();
         for (f, item) in files.iter().zip(extracted) {
             let Some((scope, share, typed, mut h, classes, mut file_syms, _)) = item else {
                 continue;
             };
-            let defs = std::mem::take(&mut h.defs);
+            let mut defs = std::mem::take(&mut h.defs);
+            let built = setup.is_built(&f.rel_path);
+            if built != Some(true) {
+                defs.on_some();
+            }
             let own = std::mem::take(&mut h.shapes);
             if !own.is_empty() {
                 shapes.push((f.rel_path.clone(), own));
@@ -2379,6 +2423,7 @@ impl PackageIndex {
                     } else {
                         scope.clone()
                     },
+                    built,
                     defs,
                     own: FileHelpers {
                         asserting: h.asserting.clone(),
@@ -2480,8 +2525,20 @@ impl PackageIndex {
                 if h.is_empty() {
                     continue;
                 }
-                scopes.entry(scope).or_default().extend(&h);
+                if built == Some(false) {
+                    left_out.push((scope, h));
+                } else {
+                    scopes.entry(scope).or_default().extend(&h);
+                }
             }
+        }
+        for (scope, h) in left_out {
+            let name = format!("{scope}{LEFT_OUT}");
+            if !scopes.contains_key(&name) {
+                let all = scopes.get(&scope).cloned().unwrap_or_default();
+                scopes.insert(name.clone(), all);
+            }
+            scopes.entry(name).or_default().extend(&h);
         }
         let started = std::time::Instant::now();
         let scopes: BTreeMap<String, Shared> = scopes
@@ -2489,7 +2546,8 @@ impl PackageIndex {
             .map(|(scope, h)| (scope, Shared::new(h)))
             .collect();
         if !reused && !crate::deadline::expired() {
-            symbols.verdicts = judge_calls(&calls, mixed, &scopes, &symbols, &symbols.test_code);
+            symbols.verdicts =
+                judge_calls(&mut calls, mixed, &scopes, &symbols, &symbols.test_code);
         }
         if let Some((cache, key, probes)) = unstored
             && !crate::deadline::expired()
@@ -2589,8 +2647,13 @@ impl PackageIndex {
         // Read once, if at all.
         let tokens = std::cell::OnceCell::new();
         let idents = || tokens.get_or_init(|| identifier_tokens(&file.source));
-        let shared = package_scope(file.language, &file.rel_path)
-            .and_then(|(scope, _)| self.scopes.get(&scope));
+        let shared = package_scope(file.language, &file.rel_path).and_then(|(scope, _)| match self
+            .setup
+            .is_built(&file.rel_path)
+        {
+            Some(false) => self.scopes.get(&format!("{scope}{LEFT_OUT}")),
+            _ => self.scopes.get(&scope),
+        });
         let mut out = shared.map(|s| s.seen_with(idents())).unwrap_or_default();
         let typed = typed_key(file.language);
         let void = typed.and_then(|k| self.typed_void.get(k));
@@ -2772,10 +2835,15 @@ impl PackageIndex {
     }
 }
 
+/// Ends the name of a scope with what the run of Go leaves out in it.
+const LEFT_OUT: &str = "!";
+
 /// What [`judge_calls`] needs of a file.
 struct Calls<'a> {
     path: &'a str,
     scope: String,
+    /// Go: what the condition it is built under comes to.
+    built: Option<bool>,
     defs: crate::dataflow::defs::Defs,
     own: crate::dataflow::helpers::FileHelpers,
     package: Option<String>,
@@ -2830,6 +2898,7 @@ fn as_nearest<'a>(
         group: c.scope.clone(),
         support: support.contains(c.path),
         modules: &index.rust,
+        built: c.built == Some(true),
     };
     calls.iter().map(file).collect()
 }
@@ -2861,7 +2930,11 @@ fn read_definitions<'a>(
                     Some((scope, _)) if !scope.is_empty() => scope,
                     _ => format!("!{dir}"),
                 },
-                defs: std::mem::take(&mut h.defs),
+                built: None,
+                defs: {
+                    h.defs.on_some();
+                    std::mem::take(&mut h.defs)
+                },
                 own: Default::default(),
                 package: symbols.package,
                 imports: Some(symbols.imports),
@@ -2872,8 +2945,31 @@ fn read_definitions<'a>(
     read.into_iter().flatten().collect()
 }
 
-/// What each call of each file does, by the function it names.
+/// What each call of each file does, by the function it names. No file sees a
+/// definition that the run leaves out, but those that it leaves out too: these
+/// are judged on their own, with all of their language.
 fn judge_calls(
+    calls: &mut [Calls<'_>],
+    mixed: bool,
+    scopes: &std::collections::BTreeMap<String, crate::dataflow::shared::Shared>,
+    index: &crate::index::SymbolIndex,
+    support: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeMap<String, crate::dataflow::nearest::Verdicts> {
+    let is_go = |c: &Calls<'_>| c.defs.family == Some(crate::dataflow::assertion::Family::Go);
+    calls.sort_by_key(|c| (is_go(c), c.built == Some(false)));
+    let go = calls.partition_point(|c| !is_go(c));
+    let run = calls.partition_point(|c| c.built != Some(false));
+    let mut out = judge(&calls[..run], mixed, scopes, index, support);
+    if run < calls.len() {
+        let all = judge(&calls[go..], mixed, scopes, index, support);
+        let left_out = calls[run..].iter().map(|c| c.path);
+        let left_out: std::collections::HashSet<&str> = left_out.collect();
+        out.extend(all.into_iter().filter(|(p, _)| left_out.contains(&**p)));
+    }
+    out
+}
+
+fn judge(
     calls: &[Calls<'_>],
     mixed: bool,
     scopes: &std::collections::BTreeMap<String, crate::dataflow::shared::Shared>,
@@ -2881,10 +2977,15 @@ fn judge_calls(
     support: &std::collections::BTreeSet<String>,
 ) -> std::collections::BTreeMap<String, crate::dataflow::nearest::Verdicts> {
     let files = as_nearest(calls, index, support);
+    let named = calls.iter().map(|c| match c.built {
+        Some(false) => format!("{}{LEFT_OUT}", c.scope),
+        _ => c.scope.clone(),
+    });
+    let named: Vec<String> = named.collect();
     let by_name = |i: usize, callee: &str| {
         let c = &calls[i];
         c.own.credits(
-            scopes.get(&c.scope).map(|s| s.all()),
+            scopes.get(&named[i]).map(|s| s.all()),
             index.bindings(c.path),
             callee,
         )
@@ -3113,7 +3214,8 @@ fn analyze_whole(
             );
         }
     }
-    doubt_stored(stored::COUNTED.replace(around), &mut analysis);
+    let calls = package.map(|p| &p.calls_to);
+    doubt_stored(stored::COUNTED.replace(around), calls, &mut analysis);
     stored::doubt_callers(root, source, language, &mut analysis);
     // What was read is still reported; what was lost makes the file partial.
     analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests)

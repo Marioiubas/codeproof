@@ -174,6 +174,9 @@ pub(super) fn rust_node<'t>(
                 s.inline_mods.insert(name);
                 return;
             }
+            if (attrs.iter()).any(|a| crate::language::rust_cfg_holds(a) == Some(false)) {
+                return;
+            }
             let path = attrs.iter().find_map(|a| {
                 let inner = a.trim_start_matches("#[").trim_end_matches(']').trim();
                 let rest = inner.strip_prefix("path")?.trim_start().strip_prefix('=')?;
@@ -390,6 +393,10 @@ pub(super) struct RustTree {
     ids: BTreeMap<String, String>,
     /// (module id, child name) → the child's module id, or why not.
     children: BTreeMap<(String, String), Result<String, &'static str>>,
+    /// (file, child name) → each file that a `mod` of that name may mean: more
+    /// than one where it is written twice, under conditions. `None` where one
+    /// of them is not known.
+    beneath: BTreeMap<(String, String), Option<Vec<String>>>,
     /// Library crate name → its root module id, `None` when two packages
     /// share the name.
     crates: BTreeMap<String, Option<String>>,
@@ -410,9 +417,9 @@ type Beside = BTreeMap<String, Option<String>>;
 /// Which files the `mod` declarations of each Rust file name.
 #[derive(Debug, Default)]
 pub(crate) struct RustFiles {
-    /// By file and by the name of the module; `None` where it is not known
-    /// which file that is.
-    pub children: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    /// By file and by the name of the module, all that it may be; `None` where
+    /// that is not known.
+    pub children: BTreeMap<String, BTreeMap<String, Option<Vec<String>>>>,
     /// The libraries of the repository, by the name of the crate.
     pub crates: BTreeMap<String, Option<String>>,
     /// The directory of each `Cargo.toml` → the dependencies it has by a
@@ -745,6 +752,13 @@ impl RustTree {
                         (false, false) => Err("module file missing (cfg-gated or generated)"),
                     }
                 };
+                let known = (t.beneath.entry((rel.clone(), m.name.clone())))
+                    .or_insert_with(|| Some(Vec::new()));
+                match (&found, known.as_mut()) {
+                    (Ok(file), Some(all)) if !all.contains(file) => all.push(file.clone()),
+                    (Err(_), _) => *known = None,
+                    _ => {}
+                }
                 let child = found.map(|file| match t.ids.get(&file) {
                     // Already reached from another root: the same module.
                     Some(existing) => existing.clone(),
@@ -762,7 +776,7 @@ impl RustTree {
     }
 
     /// The tree by files.
-    pub(super) fn files(&self, inputs: &[IndexInput<'_>]) -> RustFiles {
+    pub(super) fn files(&self) -> RustFiles {
         let of: BTreeMap<&str, &str> = self
             .ids
             .iter()
@@ -779,22 +793,9 @@ impl RustTree {
             let all = all.iter().map(|(name, at)| (name.clone(), top(at)));
             out.beside.insert(dir.clone(), all.collect());
         }
-        for input in inputs {
-            let Some(id) = self.ids.get(input.rel_path) else {
-                continue;
-            };
-            for m in &input.symbols.rust_mods {
-                let child = match self.child(id, &m.name) {
-                    Some(Ok(c)) => of.get(c.as_str()).map(|f| (*f).to_string()),
-                    _ => None,
-                };
-                let all = out.children.entry(input.rel_path.to_string()).or_default();
-                all.entry(m.name.clone())
-                    // Written twice, under conditions: which one is meant is
-                    // not known.
-                    .and_modify(|c| *c = None)
-                    .or_insert(child);
-            }
+        for ((file, name), child) in &self.beneath {
+            let all = out.children.entry(file.clone()).or_default();
+            all.insert(name.clone(), child.clone());
         }
         out
     }

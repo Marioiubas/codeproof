@@ -26,9 +26,11 @@ const GIVEN: &str = "after afterEach afterAll afterTest afterSpec teardown suite
 thread_local! {
     /// The assertions of the file that is read that count: the line of each,
     /// and whether its failure is only stored; and those that do not since it
-    /// is caught and goes no further.
-    pub(super) static COUNTED: RefCell<Vec<(usize, Option<bool>)>> = const { RefCell::new(Vec::new()) };
+    /// is caught and goes no further. With where each stands.
+    pub(super) static COUNTED: RefCell<Vec<Counted>> = const { RefCell::new(Vec::new()) };
 }
+
+pub(super) type Counted = (usize, Option<bool>, (u32, u32));
 
 /// Whether a call is given what runs after the test.
 pub(super) fn gives_hook(n: Node<'_>, source: &str) -> bool {

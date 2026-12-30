@@ -1014,7 +1014,8 @@ impl FileHelpers {
             }
         }
         self.lost = crate::analyzer::decl::outermost(std::mem::take(&mut self.lost));
-        let defs = std::mem::take(&mut self.defs);
+        let mut defs = std::mem::take(&mut self.defs);
+        defs.on_some();
         match package {
             Some(p) if p.indexed => {
                 self.calls_to = p.calls_to.clone();

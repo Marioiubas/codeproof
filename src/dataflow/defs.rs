@@ -115,6 +115,10 @@ pub struct Verdict {
     /// Rust: a macro that leaves out all it is given, assertions too.
     #[serde(default)]
     pub drops: bool,
+    /// All that it checks, it checks only if one definition of a name is meant
+    /// and not another: both, as the report says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -213,6 +217,14 @@ pub(crate) struct Def {
     /// Where the whole of it is written; `(0, 0)` for one without a body and
     /// for an alias.
     pub span: (u32, u32),
+    /// The line it starts on.
+    pub line: u32,
+    /// Java, Kotlin, C#: the types of its parameters, by which overloads are
+    /// told apart.
+    pub types: String,
+    /// C#: a call of it is left out unless this is defined
+    /// (`[Conditional("CHECKS")]`).
+    pub only_with: String,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -321,6 +333,11 @@ pub struct Defs {
     pub(crate) unnamed: Vec<u32>,
     /// Ruby: it includes a module in every example group.
     pub(crate) everywhere: bool,
+    /// C#: what it defines: `#define CHECKS`.
+    pub(crate) defines: BTreeSet<String>,
+    /// Go: it says under which condition it is built. [`Defs::on_some`] is for
+    /// who does not know that it is.
+    pub(crate) conditional: bool,
 }
 
 impl Defs {
@@ -490,6 +507,8 @@ struct Reader<'s> {
     pending: Vec<(usize, usize, &'s str)>,
     /// Objects that something else adds to: `Object.assign(page, …)`.
     blurred: BTreeSet<&'s str>,
+    /// Python: the block of the last `if TYPE_CHECKING:`.
+    never: Option<usize>,
     /// JavaScript: the scopes of constructors.
     constructors: BTreeSet<u32>,
     /// Up to where [`Defs::unread`] is filled.
@@ -712,6 +731,7 @@ impl Defs {
             body_of: BTreeMap::new(),
             pending: Vec::new(),
             blurred: BTreeSet::new(),
+            never: None,
             constructors: BTreeSet::new(),
             unread_to: 0,
             params: BTreeMap::new(),
@@ -782,8 +802,12 @@ impl Defs {
                 .take_while(|l| !l.starts_with("package "))
                 .any(|l| l.starts_with("//go:build") || l.starts_with("// +build"))
         };
-        if family == Family::Go && built() {
-            d.on_some();
+        d.conditional = family == Family::Go && built();
+        if family == Family::CSharp {
+            let all = source
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("#define "));
+            d.defines = all.map(|name| name.trim().to_string()).collect();
         }
         // Of what is handed over, functions: a variable is none of them.
         let functions: BTreeSet<String> = (d.scopes.iter())
@@ -808,8 +832,11 @@ impl Defs {
         d
     }
 
-    /// All of it is there on some systems only.
+    /// All of it may be there on some systems only.
     pub(crate) fn on_some(&mut self) {
+        if !self.conditional {
+            return;
+        }
         self.defs.iter_mut().for_each(|d| d.unsure = true);
         self.scopes.iter_mut().for_each(|s| s.unclear = true);
     }
@@ -817,6 +844,33 @@ impl Defs {
     pub(crate) fn is_empty(&self) -> bool {
         self.defs.is_empty() && self.scopes.iter().all(|s| s.types.is_empty())
     }
+}
+
+/// The types of parameters, as written: `Order,int`.
+fn types_of(params: Option<Node<'_>>, source: &str) -> String {
+    let mut out = String::new();
+    let mut w = params.map(|p| p.walk());
+    let all = params.zip(w.as_mut()).map(|(p, w)| p.named_children(w));
+    for p in all.into_iter().flatten().take(64) {
+        let own = p.child_by_field_name("type").map(|t| node_text(t, source));
+        let own = own.or_else(|| Some(node_text(p, source).split_once(':')?.1));
+        out.extend(
+            own.into_iter()
+                .flat_map(str::chars)
+                .filter(|c| !c.is_whitespace()),
+        );
+        out.push(',');
+    }
+    out
+}
+
+/// C#: what has to be defined for a call of this method to be compiled,
+/// `DEBUG` and `TRACE` apart, which a build for tests has.
+fn only_with(family: Family, notes: &[&str]) -> String {
+    let own = notes.iter().filter(|_| family == Family::CSharp);
+    let asked = own.filter_map(|t| t.split_once("Conditional(\"")?.1.split('"').next());
+    let mut asked = asked.filter(|on| !matches!(*on, "DEBUG" | "TRACE"));
+    asked.next().unwrap_or_default().to_string()
 }
 
 /// The arguments of a call, and one more for a lambda written after them.
@@ -905,8 +959,8 @@ impl<'s> Reader<'s> {
     fn told(&self, notes: &[&str]) -> (bool, bool) {
         let rust = self.family == Family::Rust;
         let under = |t: &str| {
-            let t = as_written(t);
-            t.starts_with("#[cfg_attr(") || t.starts_with("#[cfg(") && !t.starts_with("#[cfg(test)")
+            let conditional = as_written(t).starts_with("#[cfg");
+            conditional && crate::language::rust_cfg_holds(t) != Some(true)
         };
         let opaque = |t: &str| {
             // C#: `[Fact, Trait("a", "b")]`
@@ -922,6 +976,16 @@ impl<'s> Reader<'s> {
     /// every build but that of the tests.
     fn is_for_tests(&self, notes: &[&str]) -> bool {
         self.family == Family::Rust && notes.iter().any(|t| crate::language::rust_cfg_is_test(t))
+    }
+
+    /// Whether no build has what these are written on: `#[cfg(any())]`. A name
+    /// is then none of its. Miri takes a command of its own, and what stands in
+    /// for a slow check there says nothing of the tests.
+    fn is_never(&self, notes: &[&str]) -> bool {
+        let never = |t: &&str| {
+            crate::language::rust_cfg_holds(t) == Some(false) || as_written(t) == "#[cfg(miri)]"
+        };
+        self.family == Family::Rust && notes.iter().any(never)
     }
 
     /// The same for the attributes at the top of a file or a module:
@@ -1635,9 +1699,13 @@ impl<'s> Reader<'s> {
             opaque,
             for_tests: at.for_tests || self.is_for_tests(&notes),
             span: body.map_or((0, 0), |_| (n.start_byte() as u32, n.end_byte() as u32)),
+            line: n.start_position().row as u32 + 1,
+            only_with: only_with(self.family, &notes),
             ..Def::default()
         };
-        if let Some(name) = name.map(str::to_string) {
+        if self.is_never(&notes) {
+            self.d.defs.push(def);
+        } else if let Some(name) = name.map(str::to_string) {
             self.body_of.insert(inner, self.d.defs.len() as u32);
             if references::reads(self.family) {
                 let of = Some(self.d.defs.len() as u32);
@@ -1825,7 +1893,12 @@ impl<'s> Reader<'s> {
             }
             "if_statement" | "try_statement" | "match_statement" | "while_statement" => {
                 down.unsure = true;
+                // `if TYPE_CHECKING:` holds in no run.
+                if last_word(self.field(n, "condition")) == "TYPE_CHECKING" {
+                    self.never = n.child_by_field_name("consequence").map(|c| c.id());
+                }
             }
+            "block" if self.never == Some(n.id()) => return None,
             "global_statement" | "nonlocal_statement" => {
                 let mut w = n.walk();
                 let names = n.named_children(&mut w).map(|c| self.text(c).to_string());
@@ -2561,9 +2634,11 @@ impl<'s> Reader<'s> {
                         (least, least)
                     }
                 });
+                let types = types_of(n.child_by_field_name("parameters"), self.source);
                 if let Some(d) = self.last(inner) {
                     d.returns = returns;
                     d.takes = takes;
+                    d.types = types;
                 }
                 down.scope = inner;
             }
@@ -2718,8 +2793,10 @@ impl<'s> Reader<'s> {
                         body.strip_prefix('=').map(short).unwrap_or_default()
                     })
                     .unwrap_or_default();
+                let types = types_of(params, self.source);
                 if let Some(d) = self.last(inner) {
                     d.takes = takes;
+                    d.types = types;
                     d.gives = gives;
                     d.returns = returns;
                     d.extends = extends;
@@ -2882,9 +2959,11 @@ impl<'s> Reader<'s> {
                         takes = (takes.0.saturating_sub(1), ANY);
                     }
                 }
+                let types = types_of(params, self.source);
                 if let Some(d) = self.last(inner) {
                     d.returns = returns;
                     d.takes = takes;
+                    d.types = types;
                     d.extends = extends;
                 }
                 down.scope = inner;
@@ -3371,7 +3450,12 @@ impl<'s> Reader<'s> {
                 down.for_tests |= self.is_for_tests(&notes)
                     || n.child_by_field_name("body")
                         .is_some_and(|b| self.is_inside_for_tests(b));
-                down.scope = self.open(Kind::Module, self.field(n, "name"), at.scope, Vec::new());
+                let name = if self.is_never(&notes) {
+                    ""
+                } else {
+                    self.field(n, "name")
+                };
+                down.scope = self.open(Kind::Module, name, at.scope, Vec::new());
                 self.d.scopes[down.scope as usize].unclear = under;
             }
             "use_declaration" => {
@@ -3451,8 +3535,13 @@ impl<'s> Reader<'s> {
                     scope: at.scope,
                     takes: (0, ANY),
                     judged,
+                    line: n.start_position().row as u32 + 1,
                     ..Def::default()
                 };
+                if self.is_never(&notes) {
+                    self.d.defs.push(def);
+                    return None;
+                }
                 let name = self.field(n, "name");
                 let id = self.declare(at.scope, &format!("{name}!"), def);
                 // Known at the top of the crate, whatever module it is in.

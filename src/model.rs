@@ -237,6 +237,11 @@ pub struct FileAnalysis {
     /// only store that they fail.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rebound: Vec<(usize, usize)>,
+    /// The lines of the tests that check only by calls of which two definitions
+    /// may be meant, one that checks something and one that does not, each with
+    /// the two.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split_checks: Vec<(usize, String)>,
     /// The lines of Java's tests whose every assertion is the keyword
     /// `assert`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

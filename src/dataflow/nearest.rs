@@ -13,6 +13,14 @@
 //! runs: [`Engine::certain`] has the list of what that takes. A call this says
 //! nothing about is judged by the name alone, as
 //! [`super::helpers::FileHelpers`] does.
+//!
+//! Where several definitions may be the one that runs (two files that each
+//! open a module, two of opposite conditions, a `helpers.ts` beside a
+//! `helpers.js`) and one of them checks something while another does nothing,
+//! the call counts, and [`Verdict::split`] names both: a test that checks only
+//! through such calls earns no more than `traced`. A definition that no build
+//! has takes no part, and a call that C# leaves out unless something is defined
+//! (`[Conditional("CHECKS")]`) is in doubt by itself.
 
 use super::assertion::Family;
 use super::defs::{
@@ -69,6 +77,8 @@ pub(crate) struct File<'a> {
     pub support: bool,
     /// Rust: the module tree of the project.
     pub modules: &'a crate::index::rust_mod::RustFiles,
+    /// Go: it is certain that the run has it, whatever its name says.
+    pub built: bool,
 }
 
 type DefRef = (u32, u32);
@@ -84,6 +94,7 @@ type Members<'a> = Rc<ByName<'a>>;
 type ByName<'a> = HashMap<&'a str, Vec<(usize, Place, &'a [u32])>>;
 /// What was worked out before.
 type Known<K, V> = RefCell<HashMap<K, V>>;
+type ByScope<'a> = HashMap<(Option<u32>, &'a str), Vec<(usize, &'a Import)>>;
 /// Which of the functions of a name is meant, and whether another may be.
 type Pick = Option<(usize, bool)>;
 /// A set by where it is kept, and the type it was asked of.
@@ -94,7 +105,6 @@ struct Engine<'a> {
     by_path: HashMap<&'a str, u32>,
     /// Types by the files that share helpers, and by name alone.
     grouped: HashMap<(&'a str, &'a str), Vec<Place>>,
-type ByScope<'a> = HashMap<(Option<u32>, &'a str), Vec<(usize, &'a Import)>>;
     named: HashMap<&'a str, Vec<Place>>,
     /// Functions outside any type, by package (Kotlin), directory and clause
     /// (Go) or test tree (Ruby).
@@ -150,6 +160,8 @@ type ByScope<'a> = HashMap<(Option<u32>, &'a str), Vec<(usize, &'a Import)>>;
     commands: HashMap<&'a str, Set>,
     /// JavaScript: whether a file's checks are Playwright's.
     playwright: Known<u32, bool>,
+    /// Rust: see [`Engine::imports_by_scope`].
+    by_scope: Known<u32, Rc<ByScope<'a>>>,
     outsides: Known<(u32, Option<&'a str>, &'a str), Named>,
     /// Go: whether each file is built on some systems only.
     some: Vec<bool>,
@@ -160,8 +172,6 @@ type ByScope<'a> = HashMap<(Option<u32>, &'a str), Vec<(usize, &'a Import)>>;
     /// Rust: the macros that a crate exports, by its first file; what was found
     /// of a name; the names of all functions; and whether functions of the code
     /// under test are read: a macro there uses them, or a path says a library.
-    /// Rust: see [`Engine::imports_by_scope`].
-    by_scope: Known<u32, Rc<ByScope<'a>>>,
     exported_macros: HashMap<(u32, &'a str), Vec<DefRef>>,
     macros: Known<(Place, &'a str), macros::Lead<DefRef>>,
     functions: HashSet<&'a str>,
@@ -373,6 +383,7 @@ impl<'a> Engine<'a> {
             groups: RefCell::default(),
             commands: HashMap::new(),
             playwright: RefCell::default(),
+            by_scope: RefCell::default(),
             outsides: RefCell::default(),
         };
         let mut free: HashMap<(String, &str), Vec<DefRef>> = HashMap::new();
@@ -383,7 +394,6 @@ impl<'a> Engine<'a> {
         };
         for (i, f) in files.iter().enumerate() {
             let i = i as u32;
-            by_scope: RefCell::default(),
             e.by_path.insert(f.path, i);
             e.patched.extend(f.defs.patched.iter().map(String::as_str));
             e.remade.extend(f.defs.remade.iter().map(String::as_str));
@@ -419,7 +429,7 @@ impl<'a> Engine<'a> {
             }
             e.called.push(called);
             e.some
-                .push(f.defs.family == Some(Family::Go) && go_on_some(f.path));
+                .push(f.defs.family == Some(Family::Go) && !f.built && go_on_some(f.path));
             e.everywhere |= f.defs.everywhere;
             if f.path.rsplit('/').next() == Some("conftest.py") {
                 e.conftest.insert(directory(f.path), i);
@@ -539,7 +549,7 @@ impl<'a> Engine<'a> {
                 let Some(file) = e.by_path.get(file.as_str()) else {
                     continue;
                 };
-                for child in of.values().flatten() {
+                for child in of.values().flatten().flatten() {
                     if let Some(c) = e.by_path.get(child.as_str()) {
                         e.around.entry(*c).or_default().push(*file);
                     }
@@ -1015,6 +1025,35 @@ impl<'a> Engine<'a> {
         found
     }
 
+    /// C#: whether a call of `d` in `file` is left out unless the build defines
+    /// something that the file does not.
+    fn leaves_out(&self, file: u32, d: DefRef) -> bool {
+        let on = (d.0 != GROUP).then(|| &self.def(d).only_with);
+        on.is_some_and(|on| !on.is_empty() && !self.files[file as usize].defs.defines.contains(on))
+    }
+
+    /// The files that an import of functions names: in JavaScript also those
+    /// beside the first that differ from it by their ending alone, as which of
+    /// them is loaded is for the tool that runs the tests to say.
+    fn files_of(&self, file: u32, imp: &Import) -> Vec<u32> {
+        let mut found = self.imported_files(file, imp);
+        if let ([first], Some(deps)) = (&found[..], self.files[file as usize].deps)
+            && self.family(file) == Family::JavaScript
+            && imp.spec.starts_with('.')
+        {
+            let stem = |path: &'a str| path.rsplit_once('.').map(|(stem, _)| stem);
+            let of = stem(self.files[*first as usize].path);
+            let from = self.files[file as usize].path;
+            let all = super::ts::resolve_ts_specifier_candidates(from, &imp.spec);
+            let all = all.iter().filter(|c| deps.contains(*c));
+            let all = all.filter_map(|c| self.by_path.get(c.as_str()).copied());
+            let first = *first;
+            let beside = all.filter(|f| *f != first && stem(self.files[*f as usize].path) == of);
+            found.extend(beside.collect::<BTreeSet<u32>>());
+        }
+        found
+    }
+
     /// The functions a file has under a name for others.
     fn exported(&self, file: u32, name: &str) -> Set {
         let defs = self.files[file as usize].defs;
@@ -1051,7 +1090,7 @@ impl<'a> Engine<'a> {
     /// What `name` is in the files an import names: a function, or one of a
     /// type of theirs (`import static q.Checks.check`).
     fn through(&self, file: u32, imp: &'a Import, name: &'a str, hops: usize) -> Named {
-        let files = self.imported_files(file, imp);
+        let files = self.files_of(file, imp);
         if matches!(self.family(file), Family::Java | Family::CSharp) {
             let class = last_segment(&imp.spec);
             for f in &files {
@@ -1228,6 +1267,16 @@ impl<'a> Engine<'a> {
                     continue;
                 }
                 found.sure &= known;
+                // What another file of the tests writes at its top replaces
+                // it, if that is loaded.
+                if self.family(file) == Family::Ruby
+                    && let Some(key) = self.sharing(&self.files[file as usize])
+                    && let Some(all) = self.free.get(&(key, name))
+                    && !found.sure
+                    && all.len() > found.defs.len()
+                {
+                    found.defs = all.clone();
+                }
                 if !matches!(self.family(file), Family::Rust | Family::CSharp) {
                     return found;
                 }
@@ -1553,8 +1602,16 @@ impl<'a> Engine<'a> {
         });
         if let Some((i, twice)) = pick {
             let (_, p, defs) = all[i];
+            let mut found = self.takes(p.0, defs, args);
+            if twice {
+                let parts = all.iter().filter(|(_, o, _)| self.is_part(*o, p));
+                let parts = parts.take(NAMESAKES);
+                found = parts
+                    .flat_map(|(_, o, d)| self.takes(o.0, d, args).to_vec())
+                    .collect();
+            }
             return Named {
-                defs: self.takes(p.0, defs, args),
+                defs: found,
                 on: Some(t),
                 // What comes after a class is not looked at from its end.
                 sure: !twice && (self.has(of, name, p) || after.is_some() && self.clear(t, None)),
@@ -1583,15 +1640,17 @@ impl<'a> Engine<'a> {
                     continue;
                 }
                 let twice = all.iter().any(|(_, o, defs)| {
-                    o != p
-                        && self.same_type(*o, *p)
-                        && self.whole(*o) == self.whole(*p)
-                        && !self.takes(o.0, defs, args).is_empty()
+                    o != p && self.is_part(*o, *p) && !self.takes(o.0, defs, args).is_empty()
                 });
                 return Some((i, twice));
             }
         }
         None
+    }
+
+    /// Whether two are parts of one type.
+    fn is_part(&self, a: Place, b: Place) -> bool {
+        self.same_type(a, b) && self.whole(a) == self.whole(b)
     }
 
     fn same_type(&self, a: Place, b: Place) -> bool {
@@ -2187,15 +2246,19 @@ impl<'a> Engine<'a> {
             .filter(|t| self.scope(*t).kind == Kind::Module)
             .collect();
         if !inline.is_empty() {
-            return Some((inline.len() == 1).then_some(inline));
+            return Some(Some(inline));
         }
         if of.1 != 0 {
             return None;
         }
         let file = &self.files[of.0 as usize];
         if let Some(child) = file.modules.children.get(file.path)?.get(name) {
-            let child = child.as_deref().and_then(|c| self.by_path.get(c));
-            return Some(child.map(|c| vec![(*c, 0)]));
+            let place = |c: &String| Some((*self.by_path.get(c.as_str())?, 0));
+            return Some(
+                child
+                    .as_ref()
+                    .and_then(|all| all.iter().map(place).collect()),
+            );
         }
         None
     }
@@ -2225,6 +2288,7 @@ impl<'a> Engine<'a> {
         let hops = hops.checked_sub(1)?;
         self.left.set(self.left.get().checked_sub(1)?);
         let mut all: Option<Set> = None;
+        let mut sure = true;
         for m in modules {
             let mut found = self.within(*m, name).defs;
             // Imports are known by file.
@@ -2256,15 +2320,17 @@ impl<'a> Engine<'a> {
                     }
                 }
             }
-            if all.as_ref().is_some_and(|a| *a != found) {
-                return None;
+            // One of several modules of that name.
+            if let Some(a) = all.filter(|a| *a != found) {
+                sure = false;
+                found = a.iter().chain(found.iter()).copied().collect();
             }
             all = Some(found);
         }
         Some(Named {
             defs: all?,
             on: None,
-            sure: true,
+            sure,
         })
     }
 
@@ -2868,9 +2934,15 @@ struct Reached {
     fails: bool,
     /// It fails only by what it calls: nothing said it fails by itself.
     calls: Vec<usize>,
+    /// Of these, the ones that are certain to be called where the function is,
+    /// and those of which one is.
+    only: Vec<usize>,
+    either: Vec<Vec<usize>>,
     ways: Vec<usize>,
-    /// Assertions by their name.
-    named: Vec<usize>,
+    /// Assertions by their name; and whether one of several is meant.
+    named: Vec<(usize, bool)>,
+    /// It asserts by the name of what it calls, where several are meant.
+    by_name: bool,
     /// What it raises is caught.
     swallowed: bool,
     /// Something in it is not known: it calls what sounds like a check and is
@@ -2884,6 +2956,18 @@ struct Reached {
     /// at, so it asserts if as many do: all that do not hand on to another.
     needs: usize,
     again: bool,
+}
+
+impl Reached {
+    /// Notes what one call runs: all of it, or one of these; of one alone,
+    /// perhaps nothing.
+    fn runs(&mut self, all: &[usize], either: bool) {
+        self.calls.extend(all);
+        match either {
+            true => self.either.push(all.to_vec()),
+            false => self.only.extend(all),
+        }
+    }
 }
 
 /// What each call of each file comes to. `by_name` says, for a callee of a
@@ -2921,7 +3005,8 @@ pub(crate) fn verdicts<'a>(
     };
     // The file, what the call runs, whether that is certain, what it is given,
     // and whether it asserts whatever that does.
-    type Made<'a> = (usize, &'a Call, Vec<usize>, bool, Vec<usize>, bool);
+    // With that, whether it runs only one of them.
+    type Made<'a> = (usize, &'a Call, Vec<usize>, bool, Vec<usize>, bool, bool);
     let mut calls: Vec<Made> = Vec::new();
     // Rust: the macros that count by their name.
     let mut guesses: Vec<(usize, (u32, u32))> = Vec::new();
@@ -2985,6 +3070,7 @@ pub(crate) fn verdicts<'a>(
             }) = found
             {
                 let mut asserts = false;
+                let several = ran.len();
                 if gives && c.alone {
                     let all;
                     (ran, asserts, all) = e.before(ran, MOST_GIVEN, &mut again);
@@ -3002,9 +3088,11 @@ pub(crate) fn verdicts<'a>(
                         None => certain &= way_to_fail(h).is_none(),
                     }
                 }
+                let left_out = ran.first().is_some_and(|(d, _)| e.leaves_out(i as u32, *d));
+                let either = several > 1 && ran.len() == several || left_out;
                 let ran = ran.into_iter();
                 let ran = ran.map(|n| id_given(n, &handed, &mut nodes)).collect();
-                calls.push((i, c, ran, certain, given, asserts));
+                calls.push((i, c, ran, certain, given, asserts, either));
             }
             e.reads_tested.set(false);
         }
@@ -3040,6 +3128,7 @@ pub(crate) fn verdicts<'a>(
                 .collect();
             reached.push(Reached {
                 calls: any.clone(),
+                either: vec![any.clone()],
                 ways: any,
                 ..Reached::default()
             });
@@ -3062,6 +3151,7 @@ pub(crate) fn verdicts<'a>(
             reached.push(Reached {
                 needs: j.arms.iter().filter(|a| !a.again).count(),
                 calls: arms.clone(),
+                only: arms.clone(),
                 ways: arms,
                 ..Reached::default()
             });
@@ -3107,7 +3197,7 @@ pub(crate) fn verdicts<'a>(
                     if j.ways.is_some() {
                         r.ways.extend(&ran);
                     }
-                    r.calls.extend(ran);
+                    r.runs(&ran, ran.len() > 1);
                 }
                 false => r.hands.extend(ran),
             }
@@ -3140,6 +3230,8 @@ pub(crate) fn verdicts<'a>(
                     .any(|(_, _, own)| own.is_none() || handed)
             };
             let mut ran = e.bodies_given(from, callee, *args, &given, &mut again);
+            let several = ran.as_ref().map_or(0, |r| r.nodes.len());
+            let mut runs = Vec::new();
             if let Some(ran) = &mut ran {
                 // A helper that only calls a function of the code under test
                 // checks nothing by what that asserts of its own.
@@ -3185,19 +3277,25 @@ pub(crate) fn verdicts<'a>(
                     r.hands.push(n);
                     continue;
                 }
-                r.calls.push(n);
+                runs.push(n);
                 if way || plain {
                     r.ways.push(n);
                 }
                 if named && j.ways.is_some() {
-                    r.named.push(n);
+                    r.named.push((n, several > 1));
                 }
             }
+            let left_out = runs
+                .first()
+                .is_some_and(|n| e.leaves_out(d.0, nodes[*n].0.0));
+            let either = several > 1 && several == runs.len();
+            r.runs(&runs, either || left_out);
             if !certain {
                 // That another of its name checks something is a guess: it
                 // is no credit for what calls this, and nothing against it.
                 let guess = !named && by_name(d.0 as usize, callee);
-                r.asserts |= named;
+                r.asserts |= named && !either;
+                r.by_name |= named && either;
                 r.fails |= way || (plain && (named || guess));
                 r.open |= guess || (!named && way_to_fail(callee).is_some());
             }
@@ -3228,7 +3326,7 @@ pub(crate) fn verdicts<'a>(
         |r| (0, &r.ways),
         |n| !reached[n].swallowed,
     );
-    let checks = |r: &Reached| r.asserts || r.named.iter().any(|n| fails[*n]);
+    let checks = |r: &Reached| r.asserts || r.by_name || r.named.iter().any(|(n, _)| fails[*n]);
     let asserts = spread(&reached, checks, |r| (r.needs, &r.calls), |n| fails[n]);
     let any = |all: &Vec<usize>| all.iter().any(|n| asserts[*n]);
     let some = |r: &Reached| r.needs > 0 && any(&r.calls);
@@ -3238,15 +3336,90 @@ pub(crate) fn verdicts<'a>(
         r.leads = r.calls.iter().chain(&r.hands).copied().collect();
     }
     let open = spread(&reached, left, |r| (0, &r.leads), |_| true);
+    // Of several that may be meant, one that checks something and one that does
+    // nothing. Overloads are no two of one function.
+    let split = |all: &[usize]| {
+        if let [n] = *all {
+            return asserts[n].then_some((n, n));
+        }
+        let def = |n: usize| (nodes[n].0.0.0 != GROUP).then(|| e.def(nodes[n].0.0));
+        let unsure = |n: usize| {
+            let some = |d: &Def| d.unsure || e.some[nodes[n].0.0.0 as usize];
+            def(n).is_some_and(some)
+        };
+        let checks = || {
+            all.iter()
+                .copied()
+                .filter(|n| asserts[*n] && def(*n).is_some())
+        };
+        let by_types: HashMap<&str, usize> =
+            checks().map(|n| (&*e.def(nodes[n].0.0).types, n)).collect();
+        let doubtful = checks().find(|n| unsure(*n));
+        let nothing = all.iter().copied().filter(|n| !asserts[*n] && !open[*n]);
+        let mut pairs = nothing.filter_map(|n| {
+            let same = by_types.get(&*def(n)?.types).copied();
+            let any = || checks().next().filter(|_| unsure(n));
+            Some((same.or(doubtful).or_else(any)?, n))
+        });
+        pairs.next()
+    };
+    let splits: Vec<Option<(usize, usize)>> = (reached.iter())
+        .map(|r| r.either.iter().find_map(|all| split(all)))
+        .collect();
+    for r in &mut reached {
+        for all in std::mem::take(&mut r.either) {
+            if split(&all).is_none() {
+                r.only.extend(all);
+            }
+        }
+    }
+    let surely = |r: &Reached| r.asserts || r.named.iter().any(|(n, either)| !either && fails[*n]);
+    let firm = spread(&reached, surely, |r| (r.needs, &r.only), |n| fails[n]);
+    // Which two leave open whether `n` checks something.
+    let between = |mut n: usize| {
+        for _ in 0..DEEPEST {
+            if let Some(pair) = splits[n] {
+                return Some(pair);
+            }
+            let mut next = reached[n].calls.iter().copied();
+            n = next.find(|m| asserts[*m] && !firm[*m])?;
+        }
+        None
+    };
+    let told = |(does, not): (usize, usize)| {
+        let at = |n: usize| {
+            let (file, d) = nodes[n].0.0;
+            format!("{}:{}", files[file as usize].path, e.def((file, d)).line)
+        };
+        let (file, d) = nodes[does].0.0;
+        let name = e.called[file as usize][d as usize];
+        if does == not {
+            let on = &e.def((file, d)).only_with;
+            return format!(
+                "`{name}` ({}), and no build that does not define `{on}` has a call of that",
+                at(does)
+            );
+        }
+        format!(
+            "`{name}`, which checks something at {} and nothing at {}. Which of the two runs is not known",
+            at(does),
+            at(not)
+        )
+    };
     let mut out: Vec<Verdicts> = files.iter().map(|_| Verdicts::new()).collect();
-    for (file, c, found, certain, given, own) in calls {
+    for (file, c, found, certain, given, own, either) in calls {
         // A generator that nobody asks for a value runs nothing; and a test
         // of Playwright's is over before what it does not await.
         let left = c.alone
             && (e.family(file as u32) != Family::JavaScript || e.imports_playwright(file as u32));
         let runs = |n: &&usize| !(left && nodes[**n].0.0.0 != GROUP && e.def(nodes[**n].0.0).lazy);
+        let checks = || found.iter().copied().filter(|n| runs(&n) && asserts[*n]);
+        let pair = split(&found).filter(|_| either);
+        let sure = own || pair.is_none() && checks().any(|n| firm[n]);
+        let pair = pair.or_else(|| checks().next().and_then(between));
         let v = Verdict {
-            asserts: own || found.iter().filter(runs).any(|n| asserts[*n]),
+            split: pair.filter(|_| !sure).map(told),
+            asserts: own || checks().next().is_some(),
             fails: own || found.iter().filter(runs).any(|n| fails[*n]),
             test: found.iter().find_map(|n| test_at(nodes[*n].0.0)),
             drops: is_macro(file, c) && found.iter().all(|n| e.drops(nodes[*n].0.0)),
@@ -3277,6 +3450,7 @@ pub(crate) fn verdicts<'a>(
             let v = Verdict {
                 asserts: asserts[n],
                 fails: runs,
+                split: between(n).filter(|_| asserts[n] && !firm[n]).map(told),
                 ..Verdict::default()
             };
             out[file].insert(span, v);
@@ -3412,6 +3586,7 @@ pub(crate) fn alone(defs: &Defs, by_name: &dyn Fn(&str) -> bool) -> Verdicts {
         group: String::new(),
         support: true,
         modules: &none,
+        built: false,
     }];
     verdicts(&file, false, &|_, c| by_name(c))
         .pop()
