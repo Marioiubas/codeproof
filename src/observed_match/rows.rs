@@ -253,7 +253,7 @@ impl<'a, 't> Rows<'a, 't> {
                     && open.last().is_some_and(|&o| {
                         self.sign(o) == Some('{') && matches!(self.sign(i - 1), Some('{' | ','))
                     })
-                || (at..end).contains(&i) && self.is_read(i)
+                || (top || (at..end).contains(&i)) && self.is_read(i)
                 || top && self.is_exchanged(i, open.last().copied());
             let known = known && !self.values.is_inserted(name);
             self.lists.insert(name, list.filter(|_| known));

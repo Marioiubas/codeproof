@@ -292,7 +292,7 @@ A results file has to be written by the run: its time and its content are looked
 
 A run can pass because it executes no assertion. Its tests then earn no more than the evidence level `traced`, and `limitations` says how to run them:
 
-- **Python:** pytest prints `ASSERTIONS ARE NOT EXECUTED and FAILING TESTS WILL PASS` (`python -O` or `PYTHONOPTIMIZE` with `--assert=plain`). This holds for every Python test of the run.
+- **Python:** pytest prints `ASSERTIONS ARE NOT EXECUTED and FAILING TESTS WILL PASS` (`python -O` or `PYTHONOPTIMIZE` with `--assert=plain`). This holds for every Python test of the run. With `--disable-warnings` pytest does not print it, and nothing is seen.
 - **Rust:** a test whose only assertions are `debug_assert!`, `debug_assert_eq!` or `debug_assert_ne!`, in a build without debug assertions: `--release`, or `debug-assertions = false` for the profile in `Cargo.toml`, `.cargo/config.toml` or the command. The profile is the one that Cargo prints (``Finished `release` profile``), else the one that the command names. With debug assertions such a test counts, with a remark. A test with an `assert!` of its own is not concerned, and neither is one that checks through a function which only has a `debug_assert!`: that is not seen.
 
 ### A Go `TestMain` that hides a failure (`1.0.0-rc.14`)
