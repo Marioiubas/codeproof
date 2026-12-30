@@ -1260,6 +1260,7 @@ impl<'s> Reader<'s, '_> {
                 "exit",
                 "_exit",
                 "panic",
+                "unreachable",
                 "should",
                 "verify",
                 "flunk",
@@ -2723,10 +2724,20 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             .filter(|k| k.id() != c.id() && Some(k.id()) != other);
         f.inert.extend(dead.map(span));
     }
+    if r.family == Family::Rust
+        && let Some((code, error)) = super::caught::handled(n, source)
+    {
+        guard(span(code), n, r, f);
+        f.caught.extend(error.map(|e| e.start_byte()));
+        if let Some(g) = f.guarded.last_mut() {
+            let error = error.map(|e| node_text(e, source));
+            (g.handler.0, g.error, g.any) = (code.end_byte(), error, false);
+        }
+    }
     match kind {
         "return_statement" | "return" | "jump_expression" | "return_expression" => {
             f.returns.push(n.start_byte());
-            if at.nested && n.named_child_count() > 0 {
+            if (at.nested || r.family == Family::Rust) && n.named_child_count() > 0 {
                 f.results.push(n.start_byte());
             }
         }

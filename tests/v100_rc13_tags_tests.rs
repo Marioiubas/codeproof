@@ -916,6 +916,15 @@ mod told {
                 "(@go $g:ident, $($r:tt)*) => { let $g = $g; $crate::assert_left!($g, $($r)*) }; (@with $g:ident, $($r:tt)*) => { let $g = $g; $crate::assert_left!($($r)*) };",
                 "credited",
             ),
+            // By whatever name, that arm is given nothing.
+            (
+                "(@log) => { println!(\"x\") }; ($g:ident, $w:literal) => { let $g = $g; let _ = ($g == $w); $crate::assert_left!(@log) };",
+                "told",
+            ),
+            (
+                "(@log) => { println!(\"x\") }; ($g:ident) => { let $g = $g; $crate::assert_left!(@log) };",
+                "told",
+            ),
             // What it takes and does not hand on is lost there.
             (
                 "($g:expr, $w:expr) => { let g = $g; $crate::assert_left!(g, $w, \"left\") };",
@@ -947,6 +956,10 @@ mod told {
             ),
             (
                 "($g:expr) => { compile_error!(\"two values\") };",
+                "credited",
+            ),
+            (
+                "($g:expr) => { ::core::compile_error!(\"two values\") };",
                 "credited",
             ),
             (
@@ -992,6 +1005,72 @@ mod told {
                 .map(|(p, t)| (p, t.replace("@req(R1)\n\n", "@req(R1)\n")));
             assert_eq!(outcome(&of.collect()), want, "{own}");
         }
+    }
+
+    // @req(CP-80)
+    // A panic that was caught and only logged kept the credit of the assertion
+    // that made it, unless `let _ =` dropped it.
+    #[test]
+    fn a_panic_that_is_only_logged_is_dropped() {
+        let catch = "std::panic::catch_unwind(|| { assert_eq!(got, 300); })";
+        let join = "std::thread::spawn(move || { assert_eq!(got, 300); }).join()";
+        let mut wrong = Vec::new();
+        for (body, want) in [
+            ("if let Err(e) = RUN { eprintln!(\"{e:?}\"); }", "refused"),
+            ("if let Err(_) = RUN {}", "refused"),
+            (
+                "if let Err(e) = RUN { if let Some(s) = e.downcast_ref::<String>() { eprintln!(\"{s}\"); } }",
+                "refused",
+            ),
+            (
+                "match RUN { Ok(_) => println!(\"ok\"), Err(e) => log::error!(\"{e:?}\") }",
+                "refused",
+            ),
+            ("match RUN { Ok(_) => {} _ => () }", "refused"),
+            ("if RUN.is_err() { println!(\"left\"); }", "refused"),
+            ("let _ = RUN.map_err(|e| eprintln!(\"{e:?}\"));", "refused"),
+            ("RUN.unwrap_or_else(|_| ());", "refused"),
+            // What more is done with it may fail the test.
+            (
+                "if let Err(e) = RUN { eprintln!(\"x\"); std::panic::resume_unwind(e); }",
+                "credited",
+            ),
+            ("if let Err(e) = RUN { report(e); }", "credited"),
+            (
+                "if RUN.is_err() { return Err(\"left\".into()); }",
+                "credited",
+            ),
+            ("if RUN.is_err() { panic!(\"left\"); }", "credited"),
+            (
+                "match RUN { Ok(_) => {} Err(_) => unreachable!() }",
+                "credited",
+            ),
+            (
+                "let ok = match RUN { Ok(_) => true, Err(_) => false }; finish(ok);",
+                "credited",
+            ),
+            (
+                "RUN.map_err(|e| eprintln!(\"{e:?}\")).unwrap();",
+                "credited",
+            ),
+            ("let r = RUN; finish(r.is_ok());", "credited"),
+            (
+                "let mut bad = false; if RUN.is_err() { bad = true; } finish(bad);",
+                "credited",
+            ),
+            ("RUN.unwrap();", "credited"),
+        ] {
+            for run in [catch, join] {
+                let body = body.replace("RUN", run);
+                let of = workspace("", "", "// @req(R1)", &body).into_iter();
+                let of = of.map(|(p, t)| (p, t.replace("@req(R1)\n\n", "@req(R1)\n")));
+                let got = outcome(&of.collect());
+                if got != want {
+                    wrong.push(format!("{body}: want {want}, got {got}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     // @req(CP-80)

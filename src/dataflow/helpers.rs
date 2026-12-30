@@ -2725,7 +2725,7 @@ fn rust_expansion(arm: Node<'_>, of: &str, source: &str) -> Option<(String, bool
     let mut given = false;
     // Where the arguments of such a call begin, and where they end.
     let (mut calls, mut from, mut within) = (false, 0, 0);
-    let mut passed = BTreeSet::new();
+    let (mut passed, mut bound) = (BTreeSet::new(), BTreeSet::new());
     crate::walk::preorder(right, |n, _| {
         let text = node_text(n, source);
         let name = text.trim_start_matches('$');
@@ -2738,8 +2738,9 @@ fn rust_expansion(arm: Node<'_>, of: &str, source: &str) -> Option<(String, bool
             "metavariable" => {
                 given |= name != "crate";
                 // `let $x = $x.clone();`: what comes after has it by its name.
-                let bound = source[..n.start_byte()].trim_end().ends_with("let");
-                passed.extend((bound || n.start_byte() < within).then_some(text));
+                let named = source[..n.start_byte()].trim_end().ends_with("let");
+                bound.extend(named.then_some(text));
+                passed.extend((n.start_byte() < within).then_some(text));
                 let new = match kinds.get(text) {
                     _ if name == "crate" => name.to_string(),
                     Some(&"block") => format!("{{ {GIVEN}{name} }}"),
@@ -2771,7 +2772,11 @@ fn rust_expansion(arm: Node<'_>, of: &str, source: &str) -> Option<(String, bool
         at = to;
     }
     out += source.get(at..right.end_byte() - 1)?;
-    let all = kinds.keys().all(|k| passed.contains(k));
+    // `m!(@log)` is given nothing, by whatever name.
+    let all = kinds
+        .keys()
+        .all(|k| passed.contains(k) || bound.contains(k));
+    let all = all && (bound.is_empty() || !passed.is_empty());
     Some((out + "\n}", given, calls.then_some(all)))
 }
 
@@ -2799,9 +2804,11 @@ fn rust_macro(
         };
         // No call that compiles takes that one.
         let code = text.trim_start_matches("fn m()");
-        if (code.trim_start_matches(|c: char| c == '{' || c.is_whitespace()))
-            .starts_with("compile_error!")
-        {
+        let code = code.trim_start_matches(|c: char| "{:".contains(c) || c.is_whitespace());
+        let code = code
+            .trim_start_matches("core::")
+            .trim_start_matches("std::");
+        if code.starts_with("compile_error!") {
             continue;
         }
         let tree = (text.len() <= *left)
