@@ -12,6 +12,7 @@ use crate::listing::{
 };
 use crate::run_outcome::{By, tests_of};
 use crate::shell::{Chain, Command, Word, commands};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -56,15 +57,16 @@ pub(super) const MAX_BESIDE: usize = 2000;
 /// another, forty times, is more than any machine has.
 const MAX_MADE: usize = 1 << 20;
 
-/// What `command` starts in `root`.
-pub(super) fn starts_of(command: &str, root: &Path) -> Vec<Start> {
+/// What `command` starts in `root`, and the Makefiles that it gives `make`,
+/// each with the directory it runs in.
+pub(super) fn starts_of(command: &str, root: &Path) -> (Vec<Start>, Vec<(PathBuf, String)>) {
     let mut walk = Walk {
         root: root.to_path_buf(),
         args: Some(String::new()),
         ..Walk::default()
     };
     walk.text(command, false, Some(root.to_path_buf()), 0);
-    walk.starts
+    (walk.starts, walk.makefiles)
 }
 
 impl Start {
@@ -104,6 +106,7 @@ struct Walk {
     root: PathBuf,
     texts: usize,
     starts: Vec<Start>,
+    makefiles: Vec<(PathBuf, String)>,
     /// The packages of each workspace: their names and directories.
     packages: HashMap<PathBuf, Vec<(String, PathBuf)>>,
     /// The variables that the command sets for all that comes after. With two
@@ -145,6 +148,11 @@ const NO_TESTS: &[&str] = &[
     "ln", "tar", "curl", "wget", "wait", "kill", "umask", "ulimit", "pwd", "false", "dirname",
     "basename", "sort", "wc", "xmllint", "eslint", "ruff", "black", "mypy",
 ];
+
+/// Programs that run no test when they are to install or build something.
+const INSTALLS: &str = "npm npx pnpm yarn bun corepack pip pip3 pipx uv poetry pdm pipenv hatch \
+    conda mamba bundle gem cargo go dotnet composer brew apt apt-get rustup swift bazel docker \
+    podman helm playwright pre-commit tsc vite next nuxt astro ng webpack";
 
 impl Walk {
     fn unknown(&mut self) {
@@ -697,10 +705,12 @@ impl Walk {
                 return self.other(at);
             }
         }
-        if bare[1..]
-            .iter()
-            .any(|w| matches!(&*w.text, "--version" | "--help"))
-        {
+        // A script of the project is read, whatever it is called and given.
+        let script = at.as_ref().filter(|_| first.text.contains('/'));
+        let script = script.filter(|_| !is_installed(&first.text));
+        let script = script.is_some_and(|d| shell_script(&d.join(&first.text)).is_some());
+        let asks = |w: &Word| matches!(&*w.text, "--version" | "--help");
+        if !script && bare[1..].iter().any(asks) {
             return;
         }
         if let Some(by) = tests_of(bare) {
@@ -735,9 +745,14 @@ impl Walk {
                 ..start.unwrap_or(there)
             });
         }
+        let is_own = first.text.contains('/') && !is_plain_program(&first.text);
+        if script {
+            self.script(first, bare, at.clone(), depth);
+        }
         // A program that is not known names one that is: `docker compose run b
         // pytest` runs it in some place, and `poetry add pytest` does not.
         let is_quiet = crate::listing::QUIET.contains(&name) || NO_TESTS.contains(&name);
+        let is_quiet = is_quiet && !is_own;
         let of = |i: &usize| {
             tests_of(&bare[*i..]).is_some_and(|by| !super::outside::languages(by).is_empty())
         };
@@ -764,18 +779,14 @@ impl Walk {
         if name == "find" && bare.iter().any(|w| w.text.starts_with("-exec")) {
             return self.unknown();
         }
-        if is_quiet {
-            return;
-        }
-        // It can install something, and run nothing.
+        // A program that is known can install something, and run nothing.
         let next = bare.get(1).map_or("", |w| w.text.as_str());
-        if matches!(next, "install" | "ci" | "i" | "add" | "sync" | "build") {
-            return;
+        let installs = matches!(next, "install" | "ci" | "i" | "add" | "sync" | "build")
+            && INSTALLS.split(' ').any(|known| known == name)
+            && !is_own;
+        if !(is_quiet || script || installs) {
+            self.other(at);
         }
-        if first.text.contains('/') && !is_plain_program(&first.text) {
-            return self.script(first, bare, at, depth);
-        }
-        self.other(at);
     }
 
     /// Something that may start a runner where it is.
@@ -852,15 +863,7 @@ impl Walk {
     /// A script that a shell runs, which is given what stands behind it in `all`.
     fn script(&mut self, file: &Word, all: &[Word], here: Dir, depth: usize) {
         let path = here.as_ref().map(|h| h.join(&file.text));
-        let text = path.as_ref().and_then(|p| read(p));
-        let is_shell = |t: &String| {
-            let first = t.lines().next().unwrap_or_default();
-            !first.starts_with("#!") && file.text.ends_with("sh") || {
-                let program = first.rsplit(['/', ' ']).next().unwrap_or_default();
-                first.starts_with("#!") && matches!(program, "sh" | "bash" | "dash" | "zsh")
-            }
-        };
-        let Some(text) = text.filter(is_shell) else {
+        let Some(text) = path.as_deref().and_then(shell_script) else {
             return self.other(here);
         };
         // `cd "$(dirname "$0")/.."` goes to a place that is known.
@@ -910,26 +913,29 @@ impl Walk {
 
     /// The recipes of what `make` is to make.
     fn make(&mut self, words: &[Word], here: Dir, depth: usize) {
-        let (mut here, mut file, mut goals) = (here, None, Vec::new());
+        /// `-C ..`, `-sC..`, `--file=x`
+        static PLACE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            let place = "^(?:-[skeBiwrRSq]*|--)(C|directory|f|file|makefile)=?(.*)$";
+            regex::Regex::new(place).expect("a valid pattern")
+        });
+        let (mut here, mut files, mut goals) = (here, Vec::new(), Vec::new());
         let mut vars = BTreeMap::new();
-        let mut words = words.iter();
+        let mut words = words.iter().peekable();
         while let Some(w) = words.next() {
-            let value = |short: &str, long: &str| {
-                let attached = w.text.strip_prefix(short).filter(|v| !v.is_empty());
-                let long = w.text.strip_prefix(long).and_then(|v| v.strip_prefix('='));
-                long.or(attached.filter(|_| !w.text.starts_with("--")))
-                    .map(Word::new)
-            };
-            if matches!(w.text.as_str(), "-C" | "--directory") {
-                here = words.next().and_then(|to| go(here.as_ref()?, to));
-            } else if let Some(to) = value("-C", "--directory") {
-                here = here.and_then(|h| go(&h, &to));
-            } else if matches!(w.text.as_str(), "-f" | "--file" | "--makefile") {
-                file = words.next().map(|w| w.text.clone());
-            } else if let Some(of) = value("-f", "--file") {
-                file = Some(of.text);
-            } else if matches!(w.text.as_str(), "-n" | "--dry-run" | "--just-print") {
+            if let Some(c) = PLACE.captures(&w.text) {
+                let value = match &c[2] {
+                    "" => words.next().cloned(),
+                    value => Some(Word::new(value)),
+                };
+                match &c[1] {
+                    "C" | "directory" => here = value.and_then(|to| go(here.as_ref()?, &to)),
+                    _ => files.extend(value.map(|w| w.text)),
+                }
+            } else if matches!(&*w.text, "-n" | "--dry-run" | "--just-print") {
                 return;
+            } else if matches!(&*w.text, "-j" | "--jobs" | "-l" | "--load-average") {
+                // A number is a goal, too, but not here.
+                words.next_if(|n| n.text.parse::<f32>().is_ok());
             } else if let Some((name, value)) = setting(w) {
                 vars.insert(name.to_string(), value.to_string());
             } else if !w.text.starts_with('-') {
@@ -940,10 +946,15 @@ impl Walk {
             return self.unknown();
         };
         let names = ["GNUmakefile", "makefile", "Makefile"];
-        let text = match file {
-            Some(file) => read(&dir.join(file)),
-            None => names.iter().find_map(|n| read(&dir.join(n))),
-        };
+        let there = names.iter().find(|n| dir.join(n).is_file());
+        if files.is_empty() {
+            files.push(there.unwrap_or(&names[0]).to_string());
+        }
+        // Several are read as one.
+        let texts: Option<Vec<String>> = files.iter().map(|f| read(&dir.join(f))).collect();
+        let text = texts.map(|t| t.join("\n"));
+        let files = files.into_iter().map(|f| (dir.clone(), f));
+        self.makefiles.extend(files);
         self.texts += 1;
         if self.texts > MAX_TEXTS {
             return self.unknown();
@@ -1249,7 +1260,31 @@ fn is_sure(pipe: &crate::shell::Pipe, here: Option<&Path>) -> bool {
 
 /// A program that is installed: `/usr/bin/tool`, `.venv/bin/tool`.
 fn is_plain_program(word: &str) -> bool {
-    word.starts_with("/usr/") || word.starts_with("/bin/") || word.contains("/bin/")
+    is_installed(word) || word.contains("/bin/")
+}
+
+/// One that is no script of a project, whatever it is written in.
+fn is_installed(word: &str) -> bool {
+    word.starts_with("/usr/") || word.starts_with("/bin/") || word.contains("node_modules/")
+}
+
+/// The text of a file that a shell runs. A launcher that pip writes for a long
+/// path is Python behind its first two lines.
+pub(super) fn shell_script(path: &Path) -> Option<String> {
+    let text = read(path)?;
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or_default();
+    let is_shell = match first.strip_prefix("#!") {
+        // `#!/bin/bash -eu`, `#!/usr/bin/env -S bash -e`
+        Some(program) => program
+            .split(['/', ' '])
+            .any(|w| matches!(w.trim(), "sh" | "bash" | "dash" | "zsh" | "ash" | "ksh")),
+        None => path
+            .extension()
+            .is_some_and(|e| e.to_string_lossy().ends_with("sh")),
+    };
+    let is_python = lines.next().is_some_and(|l| l.starts_with("'''exec'"));
+    (is_shell && !is_python).then_some(text)
 }
 
 pub(super) fn read(path: &Path) -> Option<String> {
@@ -1259,6 +1294,20 @@ pub(super) fn read(path: &Path) -> Option<String> {
     }
     let raw = std::fs::read(path).ok()?;
     Some(String::from_utf8_lossy(&raw).into_owned())
+}
+
+/// With each line that ends in a `\` and the next one in one. `\\` is a
+/// character.
+pub(super) fn joined(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let slashes = line.len() - line.trim_end_matches('\\').len();
+        match slashes % 2 {
+            0 => out.extend([line, "\n"]),
+            _ => out.extend([&line[..line.len() - 1], " "]),
+        }
+    }
+    out
 }
 
 /// The directory that `cd to` leads to.
@@ -1369,7 +1418,7 @@ impl Makefile {
     /// `set` are the variables that the command gives it, and `env` those that
     /// were set before.
     fn read(text: &str, set: BTreeMap<String, String>, env: &BTreeMap<String, String>) -> Self {
-        let text = text.replace("\\\r\n", " ").replace("\\\n", " ");
+        let text = joined(text);
         let mut out = Self {
             vars: set.clone(),
             exported: set.clone(),
@@ -1450,6 +1499,10 @@ impl Makefile {
             };
             let rest = rest.trim_start_matches(':');
             let (needs, recipe) = rest.split_once(';').unwrap_or((rest, ""));
+            // `$(ALL): test-%: run-%` is taken for the rule of `test-%`.
+            let of_each = needs.split_once(':');
+            let of_each = of_each.filter(|(p, _)| p.contains('%') && !p.contains('$'));
+            let (targets, needs) = of_each.unwrap_or((targets, needs));
             for t in out.put_in(targets, ("", "")).split_whitespace() {
                 if out.first.is_none() && !t.starts_with('.') && !t.contains('%') {
                     out.first = Some(t.to_string());
@@ -1517,13 +1570,13 @@ impl Makefile {
             let name = start.find(|(_, c)| *c == close);
             let name = name.map(|(n, _)| &rest[1..=n]);
             let value = match name {
-                Some("MAKE") => Some("make"),
-                Some(name) => self.vars.get(name).map(String::as_str),
+                Some("MAKE") => Some(Cow::from("make")),
+                Some(name) => self.value(name, depth),
                 None => None,
             };
             match (name, value) {
                 (Some(name), Some(value)) if depth < 8 => {
-                    self.expand(value, (target, stem), depth + 1, out);
+                    self.expand(&value, (target, stem), depth + 1, out);
                     rest = &rest[name.len() + 2..];
                 }
                 // One that is not set. The shell can have it.
@@ -1538,6 +1591,29 @@ impl Makefile {
         if self.has(rest.len()) {
             out.push_str(rest);
         }
+    }
+
+    /// What a variable is, also `PKGS:%=test-%` and `PKGS:=.test`.
+    fn value(&self, name: &str, depth: usize) -> Option<Cow<'_, str>> {
+        let Some((of, how)) = name.split_once(':') else {
+            return self.vars.get(name).map(Cow::from);
+        };
+        let (from, to) = how.split_once('=').filter(|_| depth < 8)?;
+        let mut words = String::new();
+        self.expand(self.vars.get(of)?, ("", ""), depth + 1, &mut words);
+        let (before, after) = from.split_once('%').unwrap_or(("", from));
+        let made = words.split_whitespace().map(|w| {
+            let stem = w.strip_prefix(before).and_then(|w| w.strip_suffix(after));
+            match (stem, to.contains('%')) {
+                (Some(stem), true) => to.replacen('%', stem, 1),
+                (Some(stem), false) if !from.contains('%') => format!("{stem}{to}"),
+                (Some(_), false) => to.to_string(),
+                (None, _) => w.to_string(),
+            }
+        });
+        // A function in it stays as it is.
+        let is_plain = !words.contains('$') && self.has(words.len() + to.len() * 9);
+        is_plain.then(|| Cow::from(made.collect::<Vec<_>>().join(" ")))
     }
 
     /// The lines that are run for these goals, `None` if one is not there.

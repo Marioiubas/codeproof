@@ -26,14 +26,17 @@
 //! remark ([`Outside::may_be_elsewhere`]), and makes a path unclear that is
 //! there twice if the command names a place outside ([`Start::strays`]).
 
+use super::made::Made;
 use super::parts;
 use super::starts::{MAX_BESIDE, Start, starts_of};
 use crate::language::Language;
 use crate::model::ObservedTests;
+use crate::model::{TestCase, TestKind};
 use crate::run_outcome::By;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// Whose a result is, where that is certain.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +84,8 @@ pub(super) struct Outside {
     /// the top of the repository, and what the project lies in.
     tops: Vec<PathBuf>,
     starts: Vec<Start>,
+    /// What `make` can lead to, if it runs.
+    made: Option<Made>,
     /// The `rootdir` of each run of pytest that says so, as far as it is here.
     rootdirs: BTreeSet<PathBuf>,
     /// The results are from a file that the runner wrote.
@@ -98,6 +103,8 @@ pub(super) struct Outside {
     words: RefCell<HashMap<PathBuf, Option<BTreeSet<String>>>>,
     /// The modules and crates in each directory outside that Go or Cargo runs.
     names: RefCell<HashMap<PathBuf, Vec<String>>>,
+    /// The text of those that say what each of their tests is called.
+    texts: RefCell<HashMap<PathBuf, Option<String>>>,
     beside: OnceCell<Vec<PathBuf>>,
     /// Which of them have a directory of this path: few do, and a project has
     /// many files in each.
@@ -151,7 +158,10 @@ impl Outside {
         let Some(root) = root.and_then(|r| crate::paths::canonicalize(r).ok()) else {
             return Self::default();
         };
-        let mut starts = command.map_or_else(Vec::new, |c| starts_of(c, &root));
+        let command = command.unwrap_or_default();
+        let (mut starts, makefiles) = starts_of(command, &root);
+        let is_made = !makefiles.is_empty();
+        let made = is_made.then(|| Made::new(command, &root, makefiles));
         for s in &mut starts {
             let away = s.given.iter();
             let away = away.filter(|g| !g.starts_with(&root) && g.is_dir());
@@ -173,6 +183,7 @@ impl Outside {
             root: Some(root),
             tops,
             starts,
+            made,
             ..Self::default()
         }
     }
@@ -316,12 +327,69 @@ impl Outside {
         !is_here && (any || of.any(|s| !s.known && !s.open))
     }
 
-    /// Whether what is said of a test in `file` can be of one in a directory
-    /// beside the project, for all that the command says.
-    pub fn may_be_beside(&self, file: &str, lang: Language) -> bool {
+    /// Whether what is said of `test` can be of one in a directory beside the
+    /// project, for all that the command says.
+    pub fn may_be_beside(&self, test: &TestCase, lang: Language) -> bool {
+        // The header of pytest says where all of them were made.
+        let is_told = self.placed && !self.in_file && !self.rootdirs.is_empty();
         !matches!(lang, Language::Rust | Language::Go)
-            && self.is_unsure(lang)
-            && self.is_beside(file)
+            && match self.is_unsure(lang) {
+                true => self.is_beside(&test.file),
+                false => !(is_told && lang == Language::Python) && self.is_made(test, lang),
+            }
+    }
+
+    /// Whether `make` can lead to a directory beside the project that has such
+    /// a test in a file of that path.
+    fn is_made(&self, test: &TestCase, lang: Language) -> bool {
+        let (Some(root), Some(made)) = (&self.root, &self.made) else {
+            return false;
+        };
+        let is_one = |f: &PathBuf| {
+            let way = root.ancestors().find_map(|a| f.strip_prefix(a).ok());
+            let first = way.and_then(|w| w.components().next());
+            first.is_none_or(|n| made.can_lead_to(&n.as_os_str().to_string_lossy()))
+        };
+        let twins = self.twins(&test.file);
+        { twins.iter() }.any(|f| is_one(f) && self.has_like(f, test, lang))
+    }
+
+    /// Whether a file outside has a test that is called like `test`, or can
+    /// have one for all that is seen.
+    fn has_like(&self, file: &Path, test: &TestCase, lang: Language) -> bool {
+        /// Titles that are made, and tests that are written elsewhere.
+        static MADE: LazyLock<regex::Regex> = LazyLock::new(|| {
+            let made = [
+                r#"\$\{|#\{|\.each\b|\\['"`ux]|['"`]\s*\+|\+\s*['"`]"#,
+                r#"\b(?:test|it|describe|context|suite)(?:\.\w+)*\(\s*[^'"`\s)]"#,
+                r#"['"](?:\./|[^'"\s]*(?:/tests?/|spec|shared|common|helper|suite|contract))[^'"]*['"]"#,
+                r"\b(?:extends|include|include_examples|it_behaves_like|require_relative|define_method|eval)\b",
+                r"(?i)displayname|TestFactory|\bclass\s+\w+(?:\([^)]*\))?\s*:",
+            ];
+            regex::Regex::new(&made.join("|")).expect("a valid pattern")
+        });
+        if lang == Language::Python {
+            // A class can have it from another one.
+            let class = test.scope.last().into_iter();
+            let last = |n: &str| n.rsplit(['.', ':']).next().map(String::from);
+            let mut names = last(&test.name).into_iter().chain(class.cloned());
+            return names.any(|n| self.can_have(file, &n));
+        }
+        // Rails calls `test "refund it"` `test_refund_it`.
+        let plain = |s: &str| s.replace(' ', "_");
+        let is_in = |t: &String, n: &str| t.contains(plain(n).trim_start_matches("test_"));
+        let mut texts = self.texts.borrow_mut();
+        let text = texts.entry(file.to_path_buf()).or_insert_with(|| {
+            let text = super::starts::read(file);
+            text.filter(|t| !MADE.is_match(t)).map(|t| plain(&t))
+        });
+        let mut names = { std::iter::once(&test.name) }
+            .chain(&test.titles)
+            .chain(&test.reported_as);
+        test.kind == TestKind::Parameterised
+            || text
+                .as_ref()
+                .is_none_or(|t| names.any(|n| n.contains("${") || is_in(t, n)))
     }
 
     /// Whether a runner of `lang` is given what is put together when it runs,
@@ -599,7 +667,13 @@ impl Outside {
             }
         }
         if goes_up {
-            let there = lexical(root, path).filter(|f| f.is_file())?;
+            // A directory of a run that was removed since.
+            let gone = |f: &Path| {
+                self.rootdirs
+                    .iter()
+                    .any(|d| f.starts_with(d) && !d.exists())
+            };
+            let there = lexical(root, path).filter(|f| f.is_file() || gone(f))?;
             return (!there.starts_with(root)).then_some(Whose::Others);
         }
         if self.is_own(path) {

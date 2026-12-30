@@ -54,11 +54,17 @@ impl CommandExecution {
     }
 
     pub fn into_summary(self, command: &str) -> TestRunSummary {
-        self.into_summary_in(command, None)
+        self.into_summary_in(command, None, false)
     }
 
-    /// [`CommandExecution::into_summary`] of a command that ran in `root`.
-    pub fn into_summary_in(self, command: &str, root: Option<&Path>) -> TestRunSummary {
+    /// [`CommandExecution::into_summary`] of a command that ran in `root`, or on
+    /// a copy of it.
+    pub fn into_summary_in(
+        self,
+        command: &str,
+        root: Option<&Path>,
+        on_copy: bool,
+    ) -> TestRunSummary {
         let [stdout, stderr] = self.output();
         TestRunSummary {
             command: command.to_string(),
@@ -72,6 +78,7 @@ impl CommandExecution {
             stderr_tail: tail_lines(&redact_secrets(&self.stderr), 40),
             observed_tests: crate::observed::parse_plain(
                 root,
+                Some(if on_copy { "" } else { command }),
                 &whole_part(stdout, self.output_truncated),
                 &whole_part(stderr, self.output_truncated),
                 !self.output_truncated,

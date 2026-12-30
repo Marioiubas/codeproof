@@ -254,7 +254,7 @@ pub(crate) fn import_of_copy(
                     ));
                     complete = false;
                 }
-                let both = with_a_skip(&parsed.results);
+                let both = with_a_skip(&parsed);
                 // By class and place in this report.
                 let mut first: BTreeMap<(String, Vec<String>, Option<usize>), u32> =
                     BTreeMap::new();
@@ -315,8 +315,9 @@ pub(crate) fn import_of_copy(
                         let of = (format!("{at}::{}", key.name), suite);
                         *passes.entry(of).or_default() += 1;
                     }
-                    if both {
-                        *hints.both.entry(key.clone()).or_default() += 1;
+                    if let Some(depths) = both {
+                        let of = hints.both.entry(key.clone()).or_default();
+                        *of = (of.0 + 1, depths);
                     }
                     if is_placed {
                         *located.entry(key).or_default() += 1;
@@ -540,9 +541,11 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
             hints.passed_again.extend(b.hints.passed_again);
             hints.failed_in_files.extend(b.hints.failed_in_files);
             hints.flaky_in_files += b.hints.flaky_in_files;
-            for (key, n) in b.hints.both {
+            for (key, (n, depths)) in b.hints.both {
                 let most = hints.both.entry(key).or_default();
-                *most = n.max(*most);
+                // Without depths the doubt is one of its own, and stays.
+                let is_sure = most.0 > 0 && most.1.is_empty();
+                *most = (n.max(most.0), if is_sure { Vec::new() } else { depths });
             }
             for (key, n) in b.hints.passes {
                 let most = hints.passes.entry(key).or_default();
@@ -609,21 +612,35 @@ impl Reported {
 
 /// Which of a report's results have a name that was skipped and passed in one
 /// suite. A suite element is one run of that suite: two tasks that run a class
-/// write two, in one file or in two. Other formats have one run in a file.
-/// Where nothing is said of a file, class or suite, as node does of what is in
-/// no `describe`, a name can be in several files.
-fn with_a_skip(results: &[Reported]) -> Vec<bool> {
-    crate::observed_match::both(results.iter().map(|r| {
-        let of_suite = r.suite.filter(|&n| n > 0 || r.place != Place::default());
+/// write two, in one file or in two. Other formats have one run in a file, and
+/// so does node, whose suites of one title are two files' that it does not name.
+fn with_a_skip(p: &Parsed) -> Vec<Option<Vec<usize>>> {
+    let both = crate::observed_match::both(p.results.iter().map(|r| {
+        let nth = r.suite.filter(|_| !p.by_node).unwrap_or(0);
         // A method has its rows, which are told apart by what they are called.
         let method = r.shown.as_ref().map(|_| r.name.as_str());
         crate::observed_match::InRun {
-            at: of_suite.map(|n| (n, &r.place, method)),
+            at: (nth, &r.place, method),
             name: r.shown.as_deref().unwrap_or(&r.name),
             passed: r.outcome == Outcome::Passed,
             skipped: r.outcome == Outcome::Ignored,
         }
-    }))
+    }));
+    // Node lists a suite that was skipped like a test, without those in it.
+    let path = |r: &Reported| [&r.place.suites[..], std::slice::from_ref(&r.name)].concat();
+    let skipped = p.results.iter().filter(|r| r.outcome == Outcome::Ignored);
+    let whole = skipped.filter(|_| p.by_node);
+    let whole = whole.map(|r| (r.place.file.clone(), path(r))).collect();
+    let of = p.results.iter().zip(both);
+    let of = of.map(|(r, both)| {
+        (
+            r.outcome == Outcome::Passed,
+            r.place.file.as_str(),
+            path(r),
+            both,
+        )
+    });
+    crate::observed_match::in_doubt(of.collect(), &whole)
 }
 
 /// Where the format says that a test is.
@@ -718,7 +735,7 @@ pub(crate) fn on_console(text: &str) -> [Option<ObservedTests>; 2] {
             hints: ResultHints::default(),
         });
         out.complete &= p.contradiction.is_none() && p.short.is_none() && p.hides_skips.is_none();
-        let both = with_a_skip(&p.results);
+        let both = with_a_skip(&p);
         for (r, both) in p.results.into_iter().zip(both) {
             let (list, outcome) = match r.outcome {
                 Outcome::Passed => (&mut out.passed, "passed"),
@@ -730,8 +747,9 @@ pub(crate) fn on_console(text: &str) -> [Option<ObservedTests>; 2] {
             }
             let is_placed = r.place != Place::default();
             let key = r.located(outcome);
-            if both {
-                *out.hints.both.entry(key.clone()).or_default() += 1;
+            if let Some(depths) = both {
+                let of = out.hints.both.entry(key.clone()).or_default();
+                *of = (of.0 + 1, depths);
             }
             if is_placed {
                 out.located.push(key);

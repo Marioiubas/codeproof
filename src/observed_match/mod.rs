@@ -17,8 +17,9 @@
 //! - A title is a test's when no other call can have it ([`titles`]).
 //! - A test that the runner says was skipped did not pass because of a result
 //!   that says less about where it is from.
-//! - A name with a skip and a pass in one run of one suite credits nobody,
-//!   whatever the source says ([`both`]).
+//! - A name with a skip and a pass credits nobody, whatever the source and the
+//!   command say, unless the results tell the two apart: by a file, a class, a
+//!   package, the whole path of titles or a results file each ([`both`]).
 
 mod advice;
 mod classes;
@@ -30,6 +31,7 @@ mod go_build;
 mod identity;
 #[cfg(test)]
 mod letters;
+mod made;
 mod node_spec;
 mod outside;
 mod paths;
@@ -49,7 +51,8 @@ pub(crate) use advice::{
 };
 pub(crate) use finished::Finished;
 pub(crate) use go_build::is_for_one_platform;
-pub(crate) use places::reading;
+pub(crate) use made::runs_elsewhere;
+pub(crate) use places::{ask_once, files, reading};
 pub(crate) use skips::{CanSkip, Skipped, of as skipped_of, read as read_skips};
 
 use crate::analyzer::subtests::Focus;
@@ -82,26 +85,29 @@ struct Seen<'a> {
     of: Option<usize>,
     /// Known only by its subtests: it is not listed itself.
     as_suite: bool,
-    /// Its name was skipped and passed in one run of its suite: see [`both`].
-    both: bool,
+    /// Its name was skipped and passed in one place, or it is in a suite that
+    /// was skipped: see [`ResultHints::both`].
+    both: Option<&'a [usize]>,
 }
 
 /// A result as [`both`] needs it.
 pub(crate) struct InRun<'a, At> {
-    /// Its suite, in one run of it, where the results tell.
-    pub at: Option<At>,
+    /// All that the results say of where it is.
+    pub at: At,
     pub name: &'a str,
     pub passed: bool,
     pub skipped: bool,
 }
 
-/// For each result, whether its name has a skip and a pass in one run of one
-/// suite. A runner gives a test one of the two, so such a name is that of two
-/// tests, or of two cases, and what the source says of titles does not matter:
-/// neither result credits anybody.
+/// For each result, whether its name has a skip and a pass in one place. A
+/// runner gives a test one of the two, so such a name is that of two tests, or
+/// of two cases, and what the source or the command says of titles does not
+/// matter: neither result credits anybody.
 ///
-/// Two runs, as of two tasks or two commands, are two suites here: what one of
-/// them skipped the other can have run.
+/// Two runs, as of two tasks or two commands, are two suites here where the
+/// results say that they are two, as two reports do: what one of them skipped
+/// the other can have run. Where they do not, as in TAP, where a title has no
+/// file, all that is printed is one run.
 pub(crate) fn both<'a, At: Eq + std::hash::Hash>(
     results: impl Iterator<Item = InRun<'a, At>>,
 ) -> Vec<bool> {
@@ -110,13 +116,11 @@ pub(crate) fn both<'a, At: Eq + std::hash::Hash>(
     let mut all: Vec<(usize, &str, bool, bool)> = Vec::new();
     for r in results {
         let n = places.len();
-        // Of no known suite: a place of its own.
-        let at = r.at.map_or(usize::MAX, |at| *places.entry(at).or_insert(n));
-        let known = at != usize::MAX;
-        if r.skipped && known {
+        let at = *places.entry(r.at).or_insert(n);
+        if r.skipped {
             skipped.insert((at, one_name(r.name)), false);
         }
-        all.push((at, r.name, r.passed && known, r.skipped && known));
+        all.push((at, r.name, r.passed, r.skipped));
     }
     if skipped.is_empty() {
         return vec![false; all.len()];
@@ -139,6 +143,37 @@ pub(crate) fn both<'a, At: Eq + std::hash::Hash>(
         *out |= skip && skipped[&(at, one_name(name))];
     }
     out
+}
+
+/// Whether a directory beside the project has a file of a path, too.
+pub(crate) fn beside(root: Option<&Path>) -> impl Fn(&str) -> bool {
+    let outside = outside::Outside::of_command(root, None);
+    move |file| outside.is_beside(file)
+}
+
+/// The passes and skips that are in doubt. Of each result, it is given whether
+/// it passed, its file, its path (the suites and the name) and whether [`both`]
+/// has it. What passed below a path with a skip and a pass counts as that path
+/// does. `whole` are the paths of the suites that were skipped with all that is
+/// in them: of a pass below one, it says how many titles lead there.
+pub(crate) fn in_doubt(
+    results: Vec<(bool, &str, Vec<String>, bool)>,
+    whole: &HashSet<(String, Vec<String>)>,
+) -> Vec<Option<Vec<usize>>> {
+    let both = results.iter().filter(|r| r.3);
+    let both: HashSet<_> = both.map(|r| (r.1.to_string(), r.2.clone())).collect();
+    let is_any = !both.is_empty() || !whole.is_empty();
+    let of = results.into_iter().map(|(passed, file, path, is_both)| {
+        let above = 1..if is_any { path.len() } else { 1 };
+        let above = above.map(|n| (file.to_string(), path[..n].to_vec()));
+        if is_both || passed && above.clone().any(|p| both.contains(&p)) {
+            return Some(Vec::new());
+        }
+        let depths = above.filter(|p| whole.contains(p)).map(|p| p.1.len());
+        let depths: Vec<usize> = depths.collect();
+        (passed && !depths.is_empty()).then_some(depths)
+    });
+    of.collect()
 }
 
 /// `refunds()` and `refunds` are one name: Gradle writes the first for a
@@ -403,7 +438,8 @@ const NOT_DECLARED: &str = "no `mod` declaration that CodeProof can read leads t
 const OTHER_CRATE: &str = "several files of the project can have a test of this module path. Keep what cargo prints about each binary (`Running …`, on stderr) beside the results, or give the test a name of its own";
 const ONLY_AS_SUITE: &str = "the report shows it only as the suite of its subtests, which does not tell whether it was skipped or is marked `todo` itself. Use node's `tap` reporter";
 const A_SUITE: &str = "a suite of the project can have its title, and the result can be that of the suite. Give the test a title of its own";
-const SKIPPED_TOO: &str = "in one run of its suite the results have a skip and a pass under its name, and do not tell which of the two is its own. Give the test and the cases beside it names of their own";
+const SKIPPED_TOO: &str = "the results have a skip and a pass under its name, and do not tell which of the two is its own. Give the test and the cases beside it names of their own, or, if the other is of another file or project, use results that name the file of each test (`pytest -v` with its header, `--junitxml`, `go test -json`, a reporter that prints the file; of node, a results file for each run, `--test-reporter=junit --test-reporter-destination=a.xml`) and run each project's tests by a command of its own";
+const SUITE_SKIPPED: &str = "a suite with the titles that are around it was skipped as a whole, which does not say what is in it, and the source does not show that this test is not. Give one of the two suites a title of its own, or put the skip on each test in it";
 const OUTSIDE_FILE: &str = "the command runs tests outside of this project, too, and the path in its result can be that of a file there. Run the tests of this project by a command of their own that starts in its directory and is given no other one, with a results file of their own";
 const OUTSIDE_NAME: &str = "the command starts the runner outside of this project or gives it files that are none of its own, and its result names no file, so it can be that of a test there. Start the runner in the directory of this project, and give it only the tests of the project";
 const OTHER_FILE: &str = "its result names no file, and a test of another file can have its title";
@@ -483,7 +519,7 @@ pub(crate) fn calls_that_passed(
     let mut passed: HashMap<String, BTreeSet<(String, String)>> = HashMap::new();
     for r in &all_results(obs) {
         let name = plain(r.name);
-        if r.outcome != Outcome::Passed || r.both {
+        if r.outcome != Outcome::Passed || r.both.is_some() {
             let keys = keys(&name, &lengths);
             against.extend(keys.iter().map(str::to_string));
             continue;
@@ -590,7 +626,7 @@ pub(crate) fn ruby_tests_that_passed<'t>(
         return Vec::new();
     }
     for r in &all_results(obs) {
-        if r.outcome != Outcome::Passed || r.both {
+        if r.outcome != Outcome::Passed || r.both.is_some() {
             continue;
         }
         let whole = [r.suites, &[r.name.to_string()]].concat().join(" ");
@@ -670,6 +706,7 @@ fn match_listed(
     focuses: &[Focus],
     read_for: ReadFor,
 ) -> Matches {
+    let _asked = ask_once(root);
     let all = (tests, focuses, read_for);
     let (mut out, left_out) = match_all(root, command, obs, all, true);
     if left_out {
@@ -944,14 +981,12 @@ fn match_all(
     ) in fits.into_iter().enumerate()
     {
         let mut fit: Vec<usize> = fit.into_iter().collect();
-        if seen[r].both {
-            for t in fit {
-                own[t].weak.push(r);
-                own[t].against = Some(SKIPPED_TOO);
-            }
-            continue;
-        }
-        if let Some(why) = tree.doubt(&whose[r], &seen[r], &fit, tests, &langs) {
+        let doubt = seen[r].both.and_then(|depths| match depths {
+            [] => Some(SKIPPED_TOO),
+            _ => tree.in_a_skipped(&seen[r], depths),
+        });
+        let doubt = doubt.or_else(|| tree.doubt(&whose[r], &seen[r], &fit, tests, &langs));
+        if let Some(why) = doubt {
             for t in fit {
                 own[t].weak.push(r);
                 own[t].against = Some(why);
@@ -1150,7 +1185,7 @@ fn match_all(
         let told = own[*i].sure.iter().chain(&own[*i].heirs).any(of_own);
         !told
             && by_test[*i] == Observation::Passed
-            && langs[*i].is_some_and(|l| places.may_be_beside(&tests[*i].file, l))
+            && langs[*i].is_some_and(|l| places.may_be_beside(&tests[*i], l))
     };
     let beside = match for_skips {
         true => BTreeSet::new(),
@@ -1250,11 +1285,15 @@ fn has_place(r: &Seen<'_>, langs: &[Option<Language>]) -> bool {
 fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
     // A pass that another run has too, without a skip, is one all the same.
     let of_both = |r: &LocatedResult| {
-        let n = obs.hints.both.get(&LocatedResult {
+        if obs.hints.both.is_empty() {
+            return None;
+        }
+        let of = obs.hints.both.get(&LocatedResult {
             times: 1,
             ..r.clone()
         });
-        n.is_some_and(|&n| r.outcome != "passed" || n >= r.times.max(1))
+        let of = of.filter(|(n, _)| r.outcome != "passed" || *n >= r.times.max(1));
+        of.map(|(_, depths)| &depths[..])
     };
     let mut out = Vec::new();
     // Results that say where they are, and are in the lists of names too.
@@ -1276,16 +1315,15 @@ fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
             (n > with_place).then(|| (name, n - with_place))
         });
         out.extend(left.map(|(name, times)| {
-            let both = !obs.hints.both.is_empty()
-                && of_both(&LocatedResult {
-                    name: name.to_string(),
-                    file: String::new(),
-                    outcome: word.to_string(),
-                    within: Vec::new(),
-                    suites: Vec::new(),
-                    line: None,
-                    times: times as u32,
-                });
+            let both = of_both(&LocatedResult {
+                name: name.to_string(),
+                file: String::new(),
+                outcome: word.to_string(),
+                within: Vec::new(),
+                suites: Vec::new(),
+                line: None,
+                times: times as u32,
+            });
             // `tests/test_a.py::TestX::test_b[1]` names its file.
             let (file, name) = pytest_id(name).unwrap_or(("", name));
             Seen {
@@ -1316,7 +1354,7 @@ fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
         times: r.times.max(1) as usize,
         of: None,
         as_suite: false,
-        both: !obs.hints.both.is_empty() && of_both(r),
+        both: of_both(r),
     }));
     out
 }
@@ -1423,7 +1461,7 @@ fn tests_of_subtests<'a>(
                     times: 1,
                     of: only,
                     as_suite: true,
-                    both: false,
+                    both: None,
                 };
                 (only.is_some(), Some(seen))
             });
@@ -1783,22 +1821,30 @@ fn paths_around(seen: &[Seen<'_>]) -> HashSet<String> {
 /// Which passes are of a test whose every subtest was skipped: Go's
 /// `TestA/b` below `TestA`, and node's `b` within `a`.
 fn hollow_passes(seen: &[Seen<'_>]) -> Vec<bool> {
-    const SEP: char = subtests::SEP;
-    let paths: Vec<String> = seen.iter().map(subtests::path_of).collect();
-    let above = |p: &str| -> Vec<usize> { p.match_indices(SEP).map(|(i, _)| i).collect() };
+    let of = seen.iter().map(|r| {
+        let is_sure = r.outcome != Outcome::Ignored && r.both.is_none();
+        (subtests::path_of(r), is_sure)
+    });
+    hollow(&of.collect::<Vec<_>>(), subtests::SEP)
+}
+
+/// Of each path, which has its parts between `sep`, whether there are some
+/// below it and none of these did anything (`false`).
+pub(crate) fn hollow(results: &[(String, bool)], sep: char) -> Vec<bool> {
+    let above = |p: &str| -> Vec<usize> { p.match_indices(sep).map(|(i, _)| i).collect() };
     let mut has: BTreeSet<&str> = BTreeSet::new();
-    for p in &paths {
+    for (p, _) in results {
         has.extend(above(p).into_iter().map(|i| &p[..i]));
     }
     let mut live: BTreeSet<&str> = BTreeSet::new();
-    for (r, p) in seen.iter().zip(&paths) {
-        if r.outcome != Outcome::Ignored && !has.contains(p.as_str()) {
+    for (p, is_sure) in results {
+        if *is_sure && !has.contains(p.as_str()) {
             live.extend(above(p).into_iter().map(|i| &p[..i]));
         }
     }
-    paths
+    results
         .iter()
-        .map(|p| has.contains(p.as_str()) && !live.contains(p.as_str()))
+        .map(|(p, _)| has.contains(p.as_str()) && !live.contains(p.as_str()))
         .collect()
 }
 
@@ -2358,6 +2404,18 @@ impl<'a> Project<'a> {
         let is = |t: &TestCase| t.name == name || t.scope.iter().any(|s| s == name);
         let is_own = |f: &&str| path.ends_with(f) || Path::new(f).ends_with(path);
         self.tests.iter().any(is) || !Language::is_test_file(path) && !self.own.iter().any(is_own)
+    }
+
+    /// What speaks against a pass in suites of which some, `depths` titles from
+    /// the outermost, were skipped with all in them.
+    fn in_a_skipped(&self, r: &Seen<'_>, depths: &[usize]) -> Option<&'static str> {
+        // TAP has the suites as what a result is within.
+        let by_suites = r.within.is_empty() || r.within == ["test"];
+        let around = if by_suites { r.suites } else { r.within };
+        let around: Vec<String> = around.iter().map(|s| squeeze(s)).collect();
+        let hides = |n: &usize| self.titles()?.hides(&around[..*n], &squeeze(r.name));
+        let is = depths.iter().any(|n| hides(n).unwrap_or(true));
+        is.then_some(SUITE_SKIPPED)
     }
 
     fn titles(&self) -> Option<&titles::Titles> {
