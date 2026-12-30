@@ -22,6 +22,7 @@
 //!   package, the whole path of titles or a results file each ([`both`]).
 
 mod advice;
+mod beside;
 mod classes;
 mod crates;
 mod files;

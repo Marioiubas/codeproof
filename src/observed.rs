@@ -499,6 +499,9 @@ impl Found {
         // go test: a package's results come before the line that names it.
         let mut of_package: Vec<(String, Outcome)> = Vec::new();
         let mut ended = false;
+        // Those that have begun and not ended. One that starts its own binary
+        // has what that prints in it, with an end of its own.
+        let mut running: BTreeSet<&str> = BTreeSet::new();
         let mut modules: Option<Vec<(String, String)>> = None;
         // pytest: its `rootdir`, and whether it is that of the project.
         let mut from = RootDir::default();
@@ -529,8 +532,12 @@ impl Found {
             // What `go test -c` made ends in it, and names no package.
             ended |= matches!(line, "PASS" | "FAIL");
             if let Some(name) = go_start(line) {
-                if std::mem::take(&mut ended) && !name.contains('/') {
+                let is_top = !name.contains('/');
+                if std::mem::take(&mut ended) && is_top && running.is_empty() {
                     self.go_package(&[], "", std::mem::take(&mut of_package), true);
+                }
+                if is_top {
+                    running.insert(name);
                 }
                 started.insert(name);
             }
@@ -576,10 +583,12 @@ impl Found {
                 parse_go_test(line).or_else(|| glued_go_test(line, &started))
             {
                 of_package.push((name.to_string(), outcome));
+                running.remove(name);
                 ended = false;
             } else if let Some(package) = go_package(line).filter(|_| !of_package.is_empty()) {
                 let modules = modules.get_or_insert_with(|| go_modules(root));
                 started.clear();
+                running.clear();
                 self.go_package(modules, package, std::mem::take(&mut of_package), true);
             } else if let Some(dir) = line.strip_prefix("rootdir: ") {
                 let dir = dir.split(", ").next().unwrap_or(dir).trim();
