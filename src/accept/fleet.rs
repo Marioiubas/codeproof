@@ -41,7 +41,7 @@
 //! `inconclusive`: it was filed in the wrong place.
 
 use crate::accept::evidence::{
-    AcceptanceReport, CheckVerdict, Integrity, Subject, SubjectKind, load_report_checked,
+    AcceptanceReport, CheckVerdict, DigestOf, Integrity, Subject, SubjectKind, load_report_checked,
 };
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -302,10 +302,11 @@ fn entries(dir: &Path) -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
 }
 
 /// Digest of what a report says, and when: without its seal, and without the
-/// file it was read from, which is the last of its sources.
+/// files it was read from. One made with `evidence --from` names two, itself
+/// and the report that it says the same as.
 fn said(report: &AcceptanceReport) -> Option<String> {
     let mut bare = report.clone();
-    bare.sources.pop();
+    bare.sources.retain(|s| s.digest_of() != DigestOf::Report);
     bare.content_digest().ok()
 }
 
