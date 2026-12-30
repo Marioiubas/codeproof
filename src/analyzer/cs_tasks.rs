@@ -322,10 +322,9 @@ pub(super) fn dropped<'t>(
                         (To::Read, To::Nowhere)
                     }
                     ("Select", true) => (to, to),
-                    // It drops what each call gives; one that is awaited is
-                    // the project's.
-                    ("ForEach", true) if matches!(to, To::Awaited) => (To::Read, To::Read),
-                    ("ForEach", true) => (To::Read, To::Nowhere),
+                    // It drops what each call gives; one whose value is used
+                    // is the project's.
+                    ("ForEach", true) if matches!(to, To::Nowhere) => (To::Read, To::Nowhere),
                     ("Add" | "Enqueue" | "Push" | "AddRange", true) => match list {
                         Some(list) => (To::Nowhere, To::Kept(list)),
                         None => (To::Read, To::Read),

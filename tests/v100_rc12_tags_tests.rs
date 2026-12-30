@@ -779,12 +779,12 @@ fn an_assertion_of_a_path_dependency_is_what_it_does() {
             hollow,
             EMPTY,
         ),
-        // One that checks has the credit since 1.0.0-rc.13.
+        // What it does is not looked up over there: no credit, as before.
         (
             "assert_x",
             format!("[dev-dependencies]\nassert_x = {{ {path} }}\n"),
             real,
-            "",
+            EMPTY,
         ),
         // Control: one of the registry, by the workspace.
         (

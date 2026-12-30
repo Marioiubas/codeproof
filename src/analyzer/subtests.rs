@@ -1026,7 +1026,7 @@ pub(super) fn has_word(text: &str, word: &str) -> bool {
 }
 
 /// The table that a row is one of: the outermost list or map around it.
-pub(super) fn table_around<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
+fn table_around<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
     let mut table = None;
     let mut at = n.parent();
     while let Some(p) = at {
@@ -1078,7 +1078,7 @@ fn lists_what_it_is_given(args: Node<'_>, source: &str) -> bool {
 }
 
 /// The variable that holds a table.
-pub(super) fn table_name<'s>(table: Node<'_>, source: &'s str) -> Option<&'s str> {
+fn table_name<'s>(table: Node<'_>, source: &'s str) -> Option<&'s str> {
     let mut at = table.parent();
     while let Some(p) = at {
         // `List.of(…)` has a name of its own.

@@ -1,81 +1,58 @@
-//! Rust: where a path leads, and what a macro checks.
+//! Rust: where a path leads, and which macro a name stands for.
 //!
-//! The rule for macros is the one for functions: a name is resolved as the
-//! language does it, and what it leads to decides. A definition of the project
-//! is judged by its body, with all that calls, in whatever crate or module it
-//! stands. What leads to a crate outside the project keeps the credit of its
-//! name. Of what leads into the project and is not found there, and of a body
-//! that is not followed to its end, the report says that this is not known
-//! ([`Verdict::guess`]).
+//! A macro is looked up as the language does it: in the scopes around it and
+//! what `#[macro_use]` brings in there, by a path, and by the imports of the
+//! module it is in. One of the project's is then a helper like any other: what
+//! it expands to is judged as the body of a function is
+//! ([`crate::dataflow::helpers`]), with all that calls. What leads to a crate
+//! outside the project, or is the language's own, keeps the credit of its
+//! name. So does what leads into the project and is not found, and what may
+//! check something in a way that is not seen; the report then says that this
+//! is not known ([`Verdict::guess`]). Not looked at: which arm a call takes,
+//! and that a macro uses those of the file it is called in.
 
 use super::*;
-use crate::dataflow::helpers::rust_assertion_macro;
-use crate::index::rust_mod::INERT_MACROS;
+use crate::dataflow::helpers::{GIVEN, rust_assertion_macro};
+use crate::index::rust_mod::{INERT_MACROS, MACRO_USE};
 
 /// The other macros that every file has, besides the inert ones.
-const OF_STD: &[&str] = &[
-    "assert",
-    "assert_eq",
-    "assert_ne",
-    "debug_assert",
-    "debug_assert_eq",
-    "debug_assert_ne",
-    "panic",
-    "unreachable",
-    "todo",
-    "unimplemented",
-    "dbg",
-    "include",
-    "compile_error",
-    "thread_local",
-];
+const OF_STD: &str = "assert assert_eq assert_ne debug_assert debug_assert_eq debug_assert_ne \
+     panic unreachable todo unimplemented dbg include compile_error thread_local";
 
-/// Where a path of Rust's leads.
-pub(super) enum Lead {
-    In(Vec<Place>),
-    /// To a crate that is not the project's.
-    Out,
-    Unknown,
-}
-
-/// The definitions of the project that a name may stand for.
+/// Where a path leads, by modules, or a name, by definitions.
 #[derive(Clone)]
-pub(super) enum Means {
-    In(Vec<DefRef>),
+pub(super) enum Lead<T> {
+    In(Vec<T>),
+    /// To a crate that is not the project's, or to the language's own.
     Out,
     Unknown,
 }
 
-/// All that several imports or modules say together.
-fn together(all: impl Iterator<Item = Means>) -> Option<Means> {
-    all.reduce(|a, b| match (a, b) {
-        (Means::In(mut a), Means::In(b)) => {
-            a.extend(b);
-            a.sort_unstable();
-            a.dedup();
-            Means::In(a)
-        }
-        (Means::Out, Means::Out) => Means::Out,
-        _ => Means::Unknown,
-    })
-}
+type Means = Lead<DefRef>;
 
 /// More than a few of one name are not told apart: each of a thousand calls
 /// would have a list of a thousand.
-fn few(all: &[DefRef]) -> Means {
+fn few(all: impl Iterator<Item = DefRef>) -> Means {
+    let all: Vec<DefRef> = all.take(NAMESAKES + 1).collect();
     match all.len() <= NAMESAKES {
-        true => Means::In(all.to_vec()),
-        false => Means::Unknown,
+        true => Lead::In(all),
+        false => Lead::Unknown,
     }
 }
 
-fn few_of(file: u32, ids: &[u32]) -> Means {
-    let all = ids.iter().take(NAMESAKES + 1).map(|d| (file, *d));
-    few(&all.collect::<Vec<_>>())
-}
-
-fn is_std(name: &str) -> bool {
-    OF_STD.contains(&name) || INERT_MACROS.contains(&name)
+/// What several places say together: what is found in one is known.
+fn together<T: Ord>(all: impl Iterator<Item = Lead<T>>) -> Option<Lead<T>> {
+    all.reduce(|a, b| match (a, b) {
+        (Lead::In(mut a), Lead::In(b)) => {
+            a.extend(b);
+            a.sort_unstable();
+            a.dedup();
+            Lead::In(a)
+        }
+        (Lead::In(a), _) | (_, Lead::In(a)) => Lead::In(a),
+        (Lead::Out, Lead::Out) => Lead::Out,
+        _ => Lead::Unknown,
+    })
 }
 
 impl<'a> Engine<'a> {
@@ -86,7 +63,13 @@ impl<'a> Engine<'a> {
     /// before the dependency of that name. More than one where several test
     /// binaries have a `mod` for one file. `of` is the import whose own path
     /// this is, which it does not bind: `pub use itertools;`.
-    pub(super) fn lead(&self, at: Place, path: &str, hops: usize, of: Option<&'a Import>) -> Lead {
+    pub(super) fn lead(
+        &self,
+        at: Place,
+        path: &str,
+        hops: usize,
+        of: Option<&'a Import>,
+    ) -> Lead<Place> {
         let Some((hops, left)) = hops.checked_sub(1).zip(self.left.get().checked_sub(1)) else {
             return Lead::Unknown;
         };
@@ -166,18 +149,13 @@ impl<'a> Engine<'a> {
         name: &str,
         hops: usize,
         of: Option<&'a Import>,
-    ) -> Option<Lead> {
+    ) -> Option<Lead<Place>> {
         let imports = |name: &str| {
             let all = self.imports[file as usize].get(name);
             let all = all.into_iter().flatten().take(NAMESAKES);
             all.filter(move |i| !of.is_some_and(|of| std::ptr::eq(of, **i)))
         };
-        let named = imports(name).map(|i| self.lead((file, 0), &i.spec, hops, Some(i)));
-        let named = named.reduce(|a, b| match (a, b) {
-            (Lead::In(a), Lead::In(b)) if a == b => Lead::In(a),
-            (Lead::Out, Lead::Out) => Lead::Out,
-            _ => Lead::Unknown,
-        });
+        let named = together(imports(name).map(|i| self.lead((file, 0), &i.spec, hops, Some(i))));
         if named.is_some() {
             return named;
         }
@@ -203,13 +181,18 @@ impl<'a> Engine<'a> {
     /// The crate that a file calls `name`: a dependency by the `path` that its
     /// `Cargo.toml` gives, which can have another name there, or a library of
     /// the repository.
-    fn crate_of(&self, file: u32, name: &str) -> Lead {
+    fn crate_of(&self, file: u32, name: &str) -> Lead<Place> {
         let file = &self.files[file as usize];
         let mut dir = directory(file.path);
+        let std = matches!(name, "std" | "core" | "alloc");
         let beside = loop {
             match file.modules.beside.get(dir) {
                 Some(all) => break all.get(name),
-                None if dir.is_empty() => break None,
+                None if dir.is_empty() && (std || file.modules.crates.contains_key(name)) => {
+                    break None;
+                }
+                // No `Cargo.toml` that can be read says what is one.
+                None if dir.is_empty() => return Lead::Unknown,
                 None => dir = directory(dir),
             }
         };
@@ -221,67 +204,74 @@ impl<'a> Engine<'a> {
     }
 
     /// What `callee`, written with its `!`, may stand for at a place.
-    pub(super) fn macros(&self, at: Place, callee: &str) -> Means {
-        self.left.set(MOST_MODULES);
-        let name = callee.trim_end_matches('!');
-        if let Some((path, name)) = name.rsplit_once("::") {
-            return match self.lead(at, path, MODULES, None) {
-                Lead::In(of) => self.macro_in(&of, name, MODULES).unwrap_or(Means::Unknown),
-                Lead::Out => Means::Out,
-                Lead::Unknown => Means::Unknown,
-            };
-        }
-        // What is written around it comes before what is imported.
-        let own = self.outward(at);
-        let own = { own }.find_map(|s| Some((s.0, self.scope(s).names.get(callee)?)));
-        if let Some((file, ids)) = own {
-            return few_of(file, ids);
-        }
-        let key = (at.0, callee.to_string());
-        if let Some(known) = self.imported_macros.borrow().get(&key) {
+    pub(super) fn macros(&self, at: Place, callee: &'a str) -> Means {
+        if let Some(known) = self.macros.borrow().get(&(at, callee)) {
             return known.clone();
         }
-        let found = self.look_for_macro(at.0, name, callee);
-        self.imported_macros.borrow_mut().insert(key, found.clone());
+        self.left.set(MOST_MODULES);
+        let name = callee.trim_end_matches('!');
+        let found = match name.rsplit_once("::") {
+            Some((path, name)) => match self.lead(at, path, MODULES, None) {
+                Lead::In(of) => self.macro_in(&of, name, MODULES),
+                Lead::Out => Some(Lead::Out),
+                Lead::Unknown => None,
+            },
+            None => self.named_macro(at, name, MODULES).or_else(|| {
+                let std = OF_STD.split(' ').any(|of| of == name) || INERT_MACROS.contains(&name);
+                std.then_some(Lead::Out)
+            }),
+        };
+        let found = found.unwrap_or(Lead::Unknown);
+        (self.macros.borrow_mut()).insert((at, callee), found.clone());
         found
     }
 
-    fn look_for_macro(&self, file: u32, name: &str, callee: &str) -> Means {
-        let named = self.macro_by_import(file, name, MODULES);
-        if let Some(found) = named {
-            return found;
+    fn named_macro(&self, at: Place, name: &str, hops: usize) -> Option<Means> {
+        let hops = hops.checked_sub(1)?;
+        let callee = format!("{name}!");
+        if let Some(found) = self.outward(at).find_map(|s| self.own_macro(s, &callee)) {
+            return Some(found);
         }
-        // `#[macro_use] mod checks;`
-        let group = self.files[file as usize].group.as_str();
-        if let Some(all) = self.grouped_macros.get(&(group, callee)) {
-            // Most files do not see what one of them calls `assert_eq`.
-            return match is_std(name) {
-                true => Means::Unknown,
-                false => few(all),
-            };
-        }
-        // `#[macro_use] extern crate checks;`, at the top of the crate.
-        let mut out = is_std(name);
-        for root in self.roots(file) {
-            for i in &self.externs[root.0 as usize] {
-                match self.lead(root, &i.spec, MODULES, Some(i)) {
-                    Lead::In(of) => {
-                        if let Some(found) = self.macro_in(&of, name, MODULES) {
-                            return found;
-                        }
-                    }
-                    Lead::Out => out = true,
-                    Lead::Unknown => {}
+        // The files that have a `mod` for this one see theirs before that.
+        let (mut open, mut seen) = (vec![at.0], HashSet::from([at.0]));
+        let mut written = Vec::new();
+        while let Some(f) = open.pop().filter(|_| seen.len() <= NAMESAKES) {
+            match self.written((f, 0), &callee, hops) {
+                Some(found) => written.push(found),
+                None => {
+                    let around = self.around.get(&f).into_iter().flatten();
+                    open.extend(around.filter(|a| seen.insert(**a)));
                 }
             }
         }
-        let star = self.imports[file as usize].get("*").into_iter().flatten();
-        out |=
-            { star }.any(|i| matches!(self.lead((file, 0), &i.spec, MODULES, Some(i)), Lead::Out));
-        match out {
-            true => Means::Out,
-            false => Means::Unknown,
-        }
+        let imported = self.macro_by_import(at, name, hops);
+        together(written.into_iter().chain(imported))
+    }
+
+    fn own_macro(&self, at: Place, callee: &str) -> Option<Means> {
+        let ids = self.scope(at).names.get(callee)?;
+        Some(few(ids.iter().map(|d| (at.0, *d))))
+    }
+
+    /// The macro that is written in a module, or in one there with
+    /// `#[macro_use]`; of a crate with that, one it exports.
+    fn written(&self, at: Place, callee: &str, hops: usize) -> Option<Means> {
+        let hops = hops.checked_sub(1)?;
+        let used = self.imports[at.0 as usize].get(MACRO_USE);
+        let used = used.into_iter().flatten().take(NAMESAKES);
+        self.own_macro(at, callee).or_else(|| {
+            together(
+                used.filter_map(|i| match self.lead((at.0, 0), &i.spec, hops, Some(i)) {
+                    Lead::In(of) if i.spec.starts_with("self::") => {
+                        let all = of.into_iter().filter(|m| *m != at);
+                        together(all.filter_map(|m| self.written(m, callee, hops)))
+                    }
+                    Lead::In(of) => self.macro_in(&of, callee.trim_end_matches('!'), hops),
+                    Lead::Out => Some(Lead::Out),
+                    Lead::Unknown => None,
+                }),
+            )
+        })
     }
 
     /// The macro `name` of a module: `#[macro_export]` puts one at the top of
@@ -291,201 +281,73 @@ impl<'a> Engine<'a> {
         let own = |m: &Place| {
             let exported = self.exported_macros.get(&(m.0, callee.as_str()));
             if let Some(all) = exported.filter(|_| m.1 == 0) {
-                return Some(few(all));
+                return Some(few(all.iter().copied()));
             }
-            if let Some(ids) = self.scope(*m).names.get(&callee) {
-                return Some(few_of(m.0, ids));
-            }
-            self.macro_by_import(m.0, name, hops)
+            (self.own_macro(*m, &callee)).or_else(|| self.macro_by_import(*m, name, hops))
         };
         together(of.iter().filter_map(own))
     }
 
-    fn macro_by_import(&self, file: u32, name: &str, hops: usize) -> Option<Means> {
+    /// The macro that the `use` of a module brings in, or that of a function
+    /// in it: what those of another module of the file say is not known there.
+    fn macro_by_import(&self, at: Place, name: &str, hops: usize) -> Option<Means> {
         let (hops, left) = hops.checked_sub(1).zip(self.left.get().checked_sub(1))?;
         self.left.set(left);
-        let imports = |name: &str| self.imports[file as usize].get(name).into_iter().flatten();
-        let named = imports(name).take(NAMESAKES).filter_map(|i| {
+        let mut seen = Vec::new();
+        for s in self.outward(at) {
+            seen.push(s.1);
+            if self.scope(s).kind == Kind::Module {
+                break;
+            }
+        }
+        let uses = &self.files[at.0 as usize].defs.uses;
+        let imports = |name: &str| {
+            let all = self.imports[at.0 as usize].get(name).into_iter().flatten();
+            all.filter(|i| uses.get(&i.line).is_none_or(|s| seen.contains(s)))
+                .take(NAMESAKES)
+        };
+        let of = |i: &&'a Import, path: &str, name: &str| {
+            Some(match self.lead((at.0, 0), path, hops, Some(i)) {
+                Lead::In(mut of) => {
+                    of.retain(|m| *m != at || path.len() < i.spec.len());
+                    return self.macro_in(&of, name, hops);
+                }
+                Lead::Out => Lead::Out,
+                Lead::Unknown => return None,
+            })
+        };
+        let named = imports(name).filter_map(|i| {
             let ImportKind::Name(n) = &i.kind else {
                 return None;
             };
-            let Some((path, _)) = i.spec.rsplit_once("::") else {
+            let found = match i.spec.rsplit_once("::") {
+                Some((path, _)) => of(i, path, n),
                 // `pub(crate) use assert_paid;`, below its definition.
-                let group = self.files[file as usize].group.as_str();
-                let callee = format!("{n}!");
-                let all = self.grouped_macros.get(&(group, callee.as_str()));
-                return Some(all.map_or(Means::Unknown, |all| few(all)));
+                None => self.named_macro(at, n, hops),
             };
-            Some(match self.lead((file, 0), path, hops, Some(i)) {
-                Lead::In(of) => self.macro_in(&of, n, hops).unwrap_or(Means::Unknown),
-                Lead::Out => Means::Out,
-                Lead::Unknown => Means::Unknown,
-            })
+            Some(found.unwrap_or(Lead::Unknown))
         });
-        if let Some(found) = together(named) {
-            return Some(found);
-        }
-        let stars = imports("*").take(NAMESAKES).filter_map(|i| {
-            match self.lead((file, 0), &i.spec, hops, Some(i)) {
-                Lead::In(of) => {
-                    let of: Vec<Place> = of.into_iter().filter(|m| m.0 != file).collect();
-                    self.macro_in(&of, name, hops)
-                }
-                _ => None,
-            }
-        });
-        together(stars)
+        together(named).or_else(|| together(imports("*").filter_map(|i| of(i, &i.spec, name))))
     }
 
-    /// What a macro comes to, with all that it calls. That the code under test
-    /// can panic is no check of the test's: there only what is named as an
-    /// assertion counts, and what a macro so named calls in its own crate.
-    pub(super) fn expanded(&self, first: DefRef, named: bool) -> Verdict {
-        if let Some(known) = self.expansions.borrow().get(&(first, named)) {
-            return known.clone();
-        }
-        let tested = |d: DefRef| !self.files[d.0 as usize].support && !self.def(d).for_tests;
-        let home = (named && tested(first)).then(|| self.roots(first.0));
-        let counts = |d: &DefRef| {
-            !tested(*d)
-                || is_named(self.called[d.0 as usize][d.1 as usize])
-                || home.as_ref().is_some_and(|h| *h == self.roots(d.0))
-        };
-        let mut v = Verdict::default();
-        let mut seen = HashSet::from([first]);
-        let mut open = vec![first];
-        while let Some(d) = open.pop() {
-            let def = self.def(d);
-            let Some(j) = def.judged.as_ref().filter(|_| seen.len() <= NAMESAKES) else {
-                v.guess = true;
-                continue;
-            };
-            let ways = j.ways.as_ref();
-            v.asserts |= j.asserts;
-            v.fails |= ways.is_none_or(|w| w.contains(BY_ITSELF));
-            v.guess |= j.leaves || j.first.is_some() || !def.hands.is_empty();
-            let ways = ways.into_iter().flatten().filter(|w| *w != BY_ITSELF);
-            let calls = j.calls.iter().map(|(c, _)| c);
-            let all: BTreeSet<&String> = calls.chain(ways).chain(&j.named).collect();
-            let at = (d.0, def.scope);
-            let is_macro = self.called[d.0 as usize][d.1 as usize].ends_with('!');
-            for callee in all {
-                let found = match callee.ends_with('!') {
-                    true => self.macros(at, callee),
-                    false => self.function(at, callee, is_macro),
-                };
-                match found {
-                    Means::In(defs) => {
-                        let new = defs.into_iter().filter(counts);
-                        open.extend(new.filter(|d| seen.insert(*d)));
-                    }
-                    Means::Out => {
-                        v.asserts |= j.named.contains(callee);
-                        v.fails |= j.ways.as_ref().is_some_and(|w| w.contains(callee));
-                    }
-                    Means::Unknown => v.guess = true,
-                }
-            }
-        }
-        v.fails |= v.asserts;
-        v.guess &= !v.asserts;
-        self.expansions
-            .borrow_mut()
-            .insert((first, named), v.clone());
-        v
+    /// Whether a macro is one of the code under test that is not named as an
+    /// assertion: that it asserts as it goes is no check of the test's.
+    pub(super) fn is_tested_macro(&self, d: DefRef) -> bool {
+        self.is_product(d) && !is_named(self.called[d.0 as usize][d.1 as usize])
     }
 
-    /// Whether a macro is one of the code under test, in another file, and not
-    /// named as an assertion: that it asserts as it goes is no check of the
-    /// test's.
-    pub(super) fn is_tested_macro(&self, at: Place, d: DefRef) -> bool {
-        let name = self.called[d.0 as usize][d.1 as usize];
-        d.0 != at.0 && self.is_product(d) && !is_named(name)
-    }
-
-    /// The function that a macro, or what one calls, names.
-    fn function(&self, at: Place, callee: &'a str, by_macro: bool) -> Means {
-        let from = From { at, me: None };
-        let found = self.resolve(from, callee, ANY, STEPS * 2);
-        if !found.defs.is_empty() {
-            return Means::In(found.defs.to_vec());
+    /// Whether nothing is known of what a macro, or what one calls, names:
+    /// that is one of the project's that was not found, or what it was given.
+    pub(super) fn is_lost(&self, from: From, callee: &'a str) -> bool {
+        if callee.ends_with('!') {
+            return matches!(self.macros(from.at, callee), Lead::Unknown);
         }
-        // `Some(…)`, `Error::new(…)`, `rows.push(…)`
-        let ours = |name: &str| name.starts_with(|c: char| c.is_lowercase() || c == '_');
-        self.left.set(MOST_MODULES);
-        let unknown = match callee.rsplit_once("::") {
-            Some((path, _)) => match self.lead(at, path, MODULES, None) {
-                Lead::In(of) => {
-                    let name = last_segment(callee);
-                    // `pub use other::fail;`
-                    !of.iter().any(|m| {
-                        let named = self.imports[m.0 as usize].get(name);
-                        named.into_iter().flatten().any(|i| {
-                            matches!(self.lead((m.0, 0), &i.spec, MODULES, Some(i)), Lead::Out)
-                        })
-                    })
-                }
-                Lead::Out => false,
-                Lead::Unknown => path.starts_with("crate") || ours(path),
-            },
-            None => by_macro && !callee.contains('.') && ours(callee) && callee != "drop",
-        };
-        match unknown {
-            true => Means::Unknown,
-            false => Means::Out,
-        }
-    }
-
-    /// Whether a path to a function named as an assertion leads into a module
-    /// of the project that is not found: it may be called as a dependency is.
-    pub(super) fn is_lost(&self, at: Place, callee: &str) -> bool {
-        let Some((path, name)) = callee.rsplit_once("::") else {
-            return false;
-        };
-        self.left.set(MOST_MODULES);
-        self.family(at.0) == Family::Rust
-            && name.starts_with("assert_")
-            && path.starts_with(char::is_lowercase)
-            && !is_of_type(path)
-            && matches!(self.lead(at, path, MODULES, None), Lead::Unknown)
-    }
-
-    /// What a call of a macro comes to, if anything is known of it.
-    pub(super) fn expansion(&self, at: Place, callee: &str) -> Option<Verdict> {
-        let guess = Verdict {
-            asserts: true,
-            fails: true,
-            guess: true,
-            ..Verdict::default()
-        };
-        match self.macros(at, callee) {
-            Means::In(all) => {
-                let name = |d: &DefRef| self.called[d.0 as usize][d.1 as usize];
-                let named = is_named(callee) || all.iter().any(|d| is_named(name(d)));
-                if !named && all.iter().any(|d| self.is_tested_macro(at, *d)) {
-                    return None;
-                }
-                let mut v = Verdict {
-                    drops: (all.iter())
-                        .all(|d| self.def(*d).judged.as_ref().is_some_and(|j| j.drops)),
-                    ..Verdict::default()
-                };
-                for one in all.into_iter().map(|d| self.expanded(d, named)) {
-                    v.asserts |= one.asserts;
-                    v.fails |= one.fails;
-                    v.guess |= one.guess;
-                }
-                match v.guess && !v.asserts {
-                    true => named.then_some(guess),
-                    false => Some(Verdict { guess: false, ..v }),
-                }
-            }
-            // A file that is read on its own says nothing of the others.
-            Means::Unknown if is_named(callee) && !self.files[at.0 as usize].path.is_empty() => {
-                Some(guess)
-            }
-            _ => None,
-        }
+        let name = last_segment(callee);
+        let own = self.functions.contains(name)
+            || callee.starts_with("crate::") && name.starts_with(char::is_lowercase)
+            || name.starts_with(GIVEN)
+            || callee.starts_with(['(', '<']);
+        own && self.resolve(from, callee, ANY, STEPS * 2).defs.is_empty()
     }
 }
 

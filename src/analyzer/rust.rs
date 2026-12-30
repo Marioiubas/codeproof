@@ -870,7 +870,7 @@ pub(crate) fn note_errors(h: &mut FileHelpers, root: Node<'_>, source: &str) {
 }
 
 /// Whether a function returns an error by what it finds.
-fn gives_errors(body: Node<'_>, source: &str, h: &FileHelpers) -> bool {
+pub(crate) fn gives_errors(body: Node<'_>, source: &str, h: &FileHelpers) -> bool {
     if !errors_in(body, source, h, &HashSet::new()).is_empty() {
         return true;
     }
@@ -1264,7 +1264,7 @@ pub(crate) fn attribute_checks(attr: &str, returns: bool) -> bool {
 
 /// A macro that keeps what it is given as tokens or text: an assertion in it
 /// is not run there.
-fn only_quotes(last: &str) -> bool {
+pub(crate) fn only_quotes(last: &str) -> bool {
     matches!(
         last,
         "quote" | "quote_spanned" | "parse_quote" | "stringify" | "concat" | "compile_error"

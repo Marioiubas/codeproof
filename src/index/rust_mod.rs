@@ -116,6 +116,19 @@ fn compact(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+/// The name of the imports that bring in the macros of a module or a crate.
+pub(crate) const MACRO_USE: &str = "#[macro_use]";
+
+fn macros_of(spec: &str, attrs: &[String], n: Node<'_>) -> Option<Import> {
+    let used = attrs.iter().any(|a| a.contains("macro_use"));
+    used.then(|| Import {
+        local: MACRO_USE.into(),
+        spec: spec.into(),
+        kind: ImportKind::Module,
+        line: line_of(n),
+    })
+}
+
 /// Reads one node of a Rust file into `s`.
 pub(super) fn rust_node<'t>(
     n: Node<'t>,
@@ -154,11 +167,14 @@ pub(super) fn rust_node<'t>(
                 return;
             };
             let name = node_text(name, source).trim().to_string();
+            let attrs = preceding_attrs(n, fam, source);
+            let macros = macros_of(&format!("self::{name}"), &attrs, n);
+            s.imports.extend(macros);
             if n.child_by_field_name("body").is_some() {
                 s.inline_mods.insert(name);
                 return;
             }
-            let path = preceding_attrs(n, fam, source).iter().find_map(|a| {
+            let path = attrs.iter().find_map(|a| {
                 let inner = a.trim_start_matches("#[").trim_end_matches(']').trim();
                 let rest = inner.strip_prefix("path")?.trim_start().strip_prefix('=')?;
                 Some(super::unquote(rest))
@@ -176,14 +192,15 @@ pub(super) fn rust_node<'t>(
             let name = name.map_or("", |name| node_text(name, source).trim());
             let local = n.child_by_field_name("alias");
             let local = local.map_or(name, |a| node_text(a, source).trim());
-            if !name.is_empty() {
-                s.imports.push(Import {
-                    local: local.to_string(),
-                    spec: if name == "self" { "crate" } else { name }.to_string(),
-                    kind: ImportKind::Module,
-                    line: line_of(n),
-                });
-            }
+            let spec = if name == "self" { "crate" } else { name };
+            let attrs = preceding_attrs(n, fam, source);
+            s.imports.extend(macros_of(spec, &attrs, n));
+            s.imports.push(Import {
+                local: local.to_string(),
+                spec: spec.to_string(),
+                kind: ImportKind::Module,
+                line: line_of(n),
+            });
         }
         "use_declaration" => {
             if let Some(arg) = n.child_by_field_name("argument") {

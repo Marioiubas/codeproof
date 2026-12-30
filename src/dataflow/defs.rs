@@ -279,6 +279,8 @@ pub struct Defs {
     pub(crate) scopes: Vec<Scope>,
     pub(crate) defs: Vec<Def>,
     pub(crate) calls: Vec<Call>,
+    /// Rust: the scope of the `use` on each line.
+    pub(crate) uses: BTreeMap<usize, u32>,
     /// Go: functions that are named without calling them: where, in which
     /// scope, and what they are given to.
     pub(crate) values: Vec<((u32, u32), u32, Given)>,
@@ -3369,6 +3371,8 @@ impl<'s> Reader<'s> {
                 self.d.scopes[down.scope as usize].unclear = under;
             }
             "use_declaration" => {
+                let line = n.start_position().row + 1;
+                self.d.uses.insert(line, at.scope);
                 let text = as_written(self.field(n, "argument"));
                 let s = &mut self.d.scopes[at.scope as usize];
                 if text.starts_with("super::*")

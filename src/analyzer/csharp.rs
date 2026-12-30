@@ -1014,12 +1014,19 @@ fn tasks_of<'t>(
 /// Helpers this file defines: non-test methods whose body asserts, and
 /// what the others call.
 pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
+    let uses = |library: &str| {
+        let using = |l: &str| l.starts_with("using ") || l.starts_with("global using ");
+        (source.lines().map(str::trim_start)).any(|l| using(l) && l.contains(library))
+    };
     let mut h = FileHelpers {
         // The `using` may be global, in another file; `[Test]` and
         // `[TestCase]` without one are NUnit's or TUnit's.
-        records_failures: source.contains("NUnit.Framework")
+        records_failures: (uses("NUnit.Framework")
+            || source.contains("[NUnit.Framework.")
             || (["[Test]", "[TestCase("].iter().any(|a| source.contains(a))
-                && !source.contains("TUnit")),
+                && !source.contains("TUnit")))
+            && !uses("Xunit")
+            && !uses("Microsoft.VisualStudio.TestTools"),
         ..FileHelpers::default()
     };
     let memo = ChainMemo::default();

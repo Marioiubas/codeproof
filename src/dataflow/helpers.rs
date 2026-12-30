@@ -1118,11 +1118,17 @@ impl FileHelpers {
         bound: Option<&crate::index::FileBindings>,
         callee: &str,
     ) -> bool {
+        if let Some(name) = callee.strip_suffix('!') {
+            let mut all = [Some(self), package].into_iter().flatten();
+            return rust_assertion_macro(base_name(name)) && !all.any(|h| h.is_hollow_macro(name));
+        }
         if let Some(b) = bound {
             if b.shadowed.contains(callee) {
                 return false;
             }
-            if b.asserting.contains(callee) {
+            let of = callee.split_once("::").map_or("", |(of, _)| of);
+            let library = b.crates.contains(of) && base_name(callee).starts_with("assert_");
+            if library || b.asserting.contains(callee) {
                 return true;
             }
         }
@@ -2699,99 +2705,141 @@ fn rust_macro_ways(definition: Node<'_>, source: &str) -> (BTreeSet<String>, boo
     (ways, passes_on)
 }
 
-/// The same as [`Judged`], for the definition that a use of the macro names:
-/// what it calls is written out, `$crate::left(…)` as `crate::left`, and
-/// followed from there. It `leaves` something to say where it calls what it is
-/// given, or declares things of its own, which are not read.
-fn rust_macro(definition: Node<'_>, source: &str) -> Judged {
-    let mut j = Judged {
+/// The block that an arm of a macro expands to, as a function: each `$x` is a
+/// name, `$crate` is `crate`, and what a `$( … )*` repeats is there once. And
+/// whether any of it is given.
+fn rust_expansion(arm: Node<'_>, source: &str) -> Option<(String, bool)> {
+    let part = |n: Node<'_>, field| n.child_by_field_name(field).map(|p| node_text(p, source));
+    let right = arm.child_by_field_name("right")?;
+    let mut kinds: BTreeMap<&str, &str> = BTreeMap::new();
+    crate::walk::preorder(arm.child_by_field_name("left")?, |n, _| {
+        kinds.extend(part(n, "name").zip(part(n, "type")));
+        crate::walk::Visit::Descend
+    });
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut given = false;
+    crate::walk::preorder(right, |n, _| {
+        let text = node_text(n, source);
+        let name = text.trim_start_matches('$');
+        match n.kind() {
+            "metavariable" => {
+                given |= name != "crate";
+                let new = match kinds.get(text) {
+                    _ if name == "crate" => name.to_string(),
+                    Some(&"block") => format!("{{ {GIVEN}{name} }}"),
+                    Some(&"lifetime") => format!("'{name}"),
+                    Some(&"vis") => String::new(),
+                    _ => format!("{GIVEN}{name}"),
+                };
+                edits.push((n.start_byte(), n.end_byte(), new));
+            }
+            "token_repetition" => {
+                let mut w = n.walk();
+                let ends = |c: &Node<'_>| matches!(c.kind(), "(" | ")");
+                let ends: Vec<Node<'_>> = n.children(&mut w).filter(ends).collect();
+                if let [open, .., close] = ends[..] {
+                    edits.push((n.start_byte(), open.end_byte(), " ".into()));
+                    edits.push((close.start_byte(), n.end_byte(), " ".into()));
+                }
+            }
+            _ => {}
+        }
+        crate::walk::Visit::Descend
+    });
+    edits.sort();
+    let mut out = "fn m() {".to_string();
+    let mut at = right.start_byte() + 1;
+    for (from, to, new) in edits {
+        out += source.get(at..from)?;
+        out += &new;
+        at = to;
+    }
+    out += source.get(at..right.end_byte() - 1)?;
+    Some((out + "\n}", given))
+}
+
+/// What a macro does, by the code that judges a function: see
+/// [`rust_expansion`]. It `leaves` open what an arm does that is no code when
+/// it is read like that, and what the whole does where one arm can fail and
+/// another cannot: which of them a call takes is not looked at.
+fn rust_macro(
+    definition: Node<'_>,
+    source: &str,
+    own: &BTreeSet<&str>,
+    h: &FileHelpers,
+    settings: &FileHelpers,
+) -> Judged {
+    let mut all = Judged {
         drops: true,
         ..Judged::default()
     };
     let mut ways = BTreeSet::new();
+    let (mut some, mut none) = (false, false);
     let mut w = definition.walk();
-    let mut stack: Vec<Node<'_>> = definition
-        .named_children(&mut w)
-        .filter(|r| r.kind() == "macro_rule")
-        .filter_map(|r| r.child_by_field_name("right"))
-        .collect();
-    while let Some(tree) = stack.pop() {
-        let mut w = tree.walk();
-        // The path before a token, whether it is a method, and how deep in the
-        // types it is given (`left::<Vec<$t>>`) that token is.
-        let (mut path, mut method, mut types) = (String::new(), false, 0usize);
-        let mut returns = false;
-        for c in tree.children(&mut w) {
-            let text = node_text(c, source);
-            if types > 0 {
-                types += text.matches('<').count();
-                types = types.saturating_sub(text.matches('>').count());
-                continue;
-            }
-            let called = std::mem::take(&mut path);
-            match c.kind() {
-                "::" => path = called + "::",
-                "<" if called.ends_with("::") => {
-                    path = called.trim_end_matches(':').to_string();
-                    types = 1;
-                }
-                "." => method = true,
-                "return" => returns = true,
-                "fn" | "impl" | "trait" | "const" | "static" => j.leaves = true,
-                "!" if called.starts_with('$') || called == "macro_rules" => j.leaves = true,
-                "!" if !called.is_empty() => {
-                    let inert = crate::index::rust_mod::INERT_MACROS.contains(&called.as_str());
-                    let last = base_name(&called);
-                    let asserts = last.contains("assert")
-                        || last.starts_with("expect_")
-                        || matches!(last, "panic" | "unreachable");
-                    let called = format!("{called}!");
-                    if way_to_fail(&called).is_some() && !inert {
-                        ways.insert(called.clone());
-                    }
-                    if asserts {
-                        j.named.insert(called.clone());
-                    }
-                    j.calls.insert((called, super::defs::ANY));
-                }
-                "token_tree" | "token_repetition" => {
-                    stack.push(c);
-                    if called.is_empty() || !text.starts_with('(') {
-                    } else if called.starts_with('$') {
-                        j.leaves = true;
-                    } else if method && way_to_fail(&called).is_some()
-                        || returns && base_name(&called) == "Err"
-                    {
-                        ways.insert(BY_ITSELF.to_string());
-                    } else if !method {
-                        if way_to_fail(&called).is_some() {
-                            ways.insert(called.clone());
-                            j.named.insert(called.clone());
-                        }
-                        j.calls.insert((called, super::defs::ANY));
-                    }
-                    (method, returns) = (false, false);
-                }
-                "metavariable" if text == "$crate" => path = "crate".to_string(),
-                "metavariable" => {
-                    path = text.to_string();
-                    j.drops = false;
-                }
-                _ if text.starts_with(|c: char| c.is_alphabetic() || c == '_') => {
-                    path = match called.ends_with("::") {
-                        true => called + text,
-                        false => text.to_string(),
-                    };
-                    continue;
-                }
-                _ => (method, returns) = (false, false),
-            }
+    for arm in definition.named_children(&mut w) {
+        let Some((text, given)) = rust_expansion(arm, source) else {
+            continue;
+        };
+        all.drops &= !given;
+        let tree = crate::analyzer::parse_guarded(crate::language::Language::Rust, &text);
+        let tree = tree.ok().filter(|t| !t.root_node().has_error());
+        let f = tree.as_ref().and_then(|t| t.root_node().named_child(0));
+        let Some(body) = f.and_then(|f| f.child_by_field_name("body")) else {
+            all.leaves = true;
+            continue;
+        };
+        let family = super::assertion::Family::Rust;
+        let reach = crate::analyzer::inert::Reach::new(vec![body], &text, family, settings);
+        let mut found = rust_body(body, &text, own, &h.rust_libs, &|n| reach.counts(n));
+        let inert = |c: &str| {
+            let name = c.strip_suffix('!').map(base_name);
+            name.is_some_and(|n| crate::index::rust_mod::INERT_MACROS.contains(&n))
+        };
+        found.ways.retain(|c| !inert(c));
+        found.calls.retain(|(c, _)| !inert(c));
+        // `return Err(…)` ends the test, and `$e.unwrap()` asks what it is
+        // given. An error that is its value is the caller's to look at.
+        let error = crate::analyzer::rust::gives_errors(body, &text, h);
+        let fails = |c: &str| match base_name(c) {
+            "abort" | "exit" | "panic_any" | "resume_unwind" | "todo!" | "unimplemented!" => true,
+            "unwrap" | "expect" | "unwrap_err" | "expect_err" => c.contains(GIVEN),
+            _ => false,
+        };
+        let itself = found.asserts_itself
+            || error && text.contains("return")
+            || found.calls.iter().any(|(c, _)| fails(c));
+        all.asserts |= itself;
+        // A `fn` that it brings along and calls is no definition of the file.
+        let inner = text.split("fn ").filter_map(|t| t.split(['(', '<']).next());
+        let inner: BTreeSet<&str> = inner.skip(2).collect();
+        let calls_inner = found.calls.iter().any(|(c, _)| inner.contains(c.as_str()));
+        all.leaves |= calls_inner || error && !itself;
+        if itself {
+            ways.insert(BY_ITSELF.to_string());
         }
+        // `() => {}` ends what calls itself.
+        match itself || error || !found.ways.is_empty() || !found.calls.is_empty() {
+            true => some = true,
+            false => none |= node_text(arm, source).contains('$'),
+        }
+        ways.extend(found.ways);
+        all.named.extend(found.named);
+        all.calls.extend(found.calls);
     }
-    j.asserts = ways.contains(BY_ITSELF);
-    j.ways = Some(ways);
-    j
+    if some && none {
+        all = Judged {
+            leaves: true,
+            drops: all.drops,
+            ..Judged::default()
+        };
+        ways = BTreeSet::from([BY_ITSELF.to_string()]);
+    }
+    all.ways = Some(ways);
+    all
 }
+
+/// Before the name of what a macro is given, in what it expands to.
+pub(crate) const GIVEN: &str = "given_";
 
 /// What the body of a Rust function does: whether it asserts, how else it
 /// may fail, and which functions of this file named like assertions it
@@ -2849,8 +2897,13 @@ fn rust_body(
                     .insert((format!("{written}!"), super::defs::ANY));
                 found
                     .ways
-                    .extend(way_to_fail(&written).map(|_| format!("{base}!")));
+                    .extend(way_to_fail(&written).map(|_| format!("{written}!")));
             }
+        }
+        let quotes =
+            |m: Node<'_>| crate::analyzer::rust::only_quotes(base_name(node_text(m, source)));
+        if n.kind() == "macro_invocation" && named.is_some_and(quotes) {
+            continue;
         }
         if rust_asserts_at(n, source, own, libs) {
             if counts(n) && checks_something(n, source, family) {
@@ -3027,7 +3080,7 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     }) {
                         h.asserting_macros.insert(name.clone());
                     }
-                    judged.insert(n.start_byte(), rust_macro(n, source));
+                    judged.insert(n.start_byte(), rust_macro(n, source, &own, &h, &none));
                     h.note_ways(&format!("{name}!"), ways);
                 }
             }

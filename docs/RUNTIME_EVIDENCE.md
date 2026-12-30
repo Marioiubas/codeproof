@@ -90,7 +90,7 @@ A tag above the first row, with no other attribute above that, can be about the 
 
 A row that did not run at all (a filter, `#if`, `.filter(…)` on the list) is looked for, too (1.0.0-rc.11). When the results have as many cases of the table as it has rows, all ran. When they have fewer and name every other row, each by its values, number or name, and not this one, the requirement is not verified: the row did not run. When that is not certain, it keeps its credit with a remark. That is so for titles without the values, titles that are cut off or that a function makes, rows with equal values, a table with rows from elsewhere (`...more`, `[MemberData]` beside `[InlineData]`), and results of several shards or runs. Have the values in the title.
 
-In Go, a tag on a row with `skip: true` is not verified when each loop over that table begins with `if c.skip { continue }` (1.0.0-rc.13): without `t.Run`, no result tells that the row was left out. Read as such is only that form: one field, by any name, that the row itself sets to `true`, and a table of the same function. A condition with more in it (`c.skip && testing.Short()`) keeps the credit of the test. For pytest a tag on a row of `parametrize` binds to nothing, and the `limitations` say so also when another test has the requirement; put it above the decorator.
+In Go, a tag on a row that its loop leaves out (`if c.skip { continue }`) keeps the credit of the test: without `t.Run`, no result tells that the row did not run. Use `t.Run` with `t.Skip()`. For pytest a tag on a row of `parametrize` binds to nothing, and the `limitations` say so also when another test has the requirement; put it above the decorator.
 
 ### Colours (`1.0.0-rc.11`)
 

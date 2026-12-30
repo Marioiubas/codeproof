@@ -156,13 +156,13 @@ struct Engine<'a> {
     everywhere: bool,
     /// Rust: the files that have a `mod` for each file.
     around: HashMap<u32, Vec<u32>>,
-    /// Rust: the macros by the files that share helpers; those that a crate
-    /// exports, by its first file; and the `extern crate` of each file.
-    grouped_macros: HashMap<(&'a str, &'a str), Vec<DefRef>>,
+    /// Rust: the macros that a crate exports, by its first file; what was found
+    /// of a name; the names of all functions; and whether functions of the code
+    /// under test are read: a macro there uses them, or a path says a library.
     exported_macros: HashMap<(u32, &'a str), Vec<DefRef>>,
-    externs: Vec<Vec<&'a Import>>,
-    imported_macros: Known<(u32, String), macros::Means>,
-    expansions: Known<(DefRef, bool), Verdict>,
+    macros: Known<(Place, &'a str), macros::Lead<DefRef>>,
+    functions: HashSet<&'a str>,
+    reads_tested: Cell<bool>,
     /// How many more modules are looked at for the path that is asked about.
     left: Cell<usize>,
     /// For each scope of each file, see [`Engine::whole`].
@@ -356,11 +356,10 @@ impl<'a> Engine<'a> {
             some: Vec::with_capacity(files.len()),
             everywhere: false,
             around: HashMap::new(),
-            grouped_macros: HashMap::new(),
             exported_macros: HashMap::new(),
-            externs: Vec::with_capacity(files.len()),
-            imported_macros: RefCell::default(),
-            expansions: RefCell::default(),
+            macros: RefCell::default(),
+            functions: HashSet::new(),
+            reads_tested: Cell::new(false),
             left: Cell::new(0),
             wholes: Vec::with_capacity(files.len()),
             parts: HashMap::new(),
@@ -411,17 +410,9 @@ impl<'a> Engine<'a> {
                     }
                 }
             }
-            let is_macro = |d: &usize| called[*d].ends_with('!');
-            for d in (0..called.len()).filter(is_macro) {
-                let key = (f.group.as_str(), called[d]);
-                e.grouped_macros.entry(key).or_default().push((i, d as u32));
+            if f.defs.family == Some(Family::Rust) {
+                e.functions.extend(&called);
             }
-            let crates = (f.imports.iter())
-                .filter(|imp| imp.kind == ImportKind::Module && !imp.spec.contains("::"));
-            e.externs.push(match f.defs.family {
-                Some(Family::Rust) => crates.collect(),
-                _ => Vec::new(),
-            });
             e.called.push(called);
             e.some
                 .push(f.defs.family == Some(Family::Go) && go_on_some(f.path));
@@ -551,14 +542,10 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        for (i, f) in files.iter().enumerate() {
-            let exports = f.defs.exports.iter().filter(|(n, _)| n.ends_with('!'));
-            let mut exports = exports.peekable();
-            if exports.peek().is_none() {
-                continue;
-            }
+        let exports = |f: &File| f.defs.family == Some(Family::Rust) && !f.defs.exports.is_empty();
+        for (i, f) in files.iter().enumerate().filter(|(_, f)| exports(f)) {
             for root in e.roots(i as u32) {
-                for (name, ids) in exports.clone() {
+                for (name, ids) in &f.defs.exports {
                     let all = e.exported_macros.entry((root.0, name.as_str()));
                     all.or_default().extend(ids.iter().map(|d| (i as u32, *d)));
                 }
@@ -2632,12 +2619,9 @@ impl<'a> Engine<'a> {
         again: &mut usize,
     ) -> Option<Ran> {
         if callee.ends_with('!') && self.family(from.at.0) == Family::Rust {
-            let macros::Means::In(all) = self.macros(from.at, callee) else {
+            let macros::Lead::In(all) = self.macros(from.at, callee) else {
                 return None;
             };
-            if all.iter().any(|d| self.is_tested_macro(from.at, *d)) && !macros::is_named(callee) {
-                return None;
-            }
             return Some(Ran {
                 nodes: all.into_iter().map(|d| (d, None)).collect(),
                 certain: true,
@@ -2660,15 +2644,14 @@ impl<'a> Engine<'a> {
         Some(Ran { nodes, certain })
     }
 
+    /// Rust: whether it is a macro that leaves out what it is given.
+    fn drops(&self, d: DefRef) -> bool {
+        self.def(d).judged.as_ref().is_some_and(|j| j.drops)
+    }
+
     /// Whether a function is one of the code under test.
     fn is_product(&self, d: DefRef) -> bool {
-        // A crate of the repository that is made for tests, whatever it
-        // is called: `testkit::assert_paid(…)`.
-        let for_tests = || {
-            let name = self.called[d.0 as usize][d.1 as usize];
-            self.family(d.0) == Family::Rust && name.starts_with("assert_")
-        };
-        !self.files[d.0 as usize].support && !self.def(d).for_tests && !for_tests()
+        !self.files[d.0 as usize].support && !self.def(d).for_tests
     }
 
     /// One body that a call on `on` runs, if it was read, and whether it is
@@ -2684,7 +2667,7 @@ impl<'a> Engine<'a> {
         let def = self.def(d);
         let foreign = d.0 != from.at.0 && self.is_product(d);
         let judged = def.judged.as_ref()?;
-        if foreign && !judged.checks_if_given(given) {
+        if foreign && !self.reads_tested.get() && !judged.checks_if_given(given) {
             return None;
         }
         // A mocked module.
@@ -2904,17 +2887,21 @@ pub(crate) fn verdicts<'a>(
     by_name: &dyn Fn(usize, &str) -> bool,
 ) -> Vec<Verdicts> {
     let e = Engine::new(files, mixed);
+    let is_macro = |file: usize, c: &Call| {
+        files[file].defs.family == Some(Family::Rust) && c.callee.ends_with('!')
+    };
     let mut again = 0usize;
     // Every body that is reached, and its place in `nodes`.
     // Go: a function that is given the test's handle for a small interface is
-    // another than the same without it.
+    // another than the same without it. Rust: so is one that a macro runs.
     let mut ids: HashMap<(Node, bool), usize> = HashMap::new();
     let mut nodes: Vec<(Node, bool)> = Vec::new();
     let mut id_given = |n: Node, given: &dyn Fn(u8) -> bool, nodes: &mut Vec<(Node, bool)>| {
         // One that stands for many has no body of its own.
         let own = (n.0.0 != GROUP).then(|| e.def(n.0));
         let judged = own.and_then(|d| d.judged.as_ref());
-        let n = (n, judged.is_some_and(|j| j.checks_if_given(given)));
+        let handed = judged.is_some_and(|j| j.checks_if_given(given));
+        let n = (n, handed || e.reads_tested.get());
         *ids.entry(n).or_insert_with(|| {
             nodes.push(n);
             nodes.len() - 1
@@ -2928,8 +2915,8 @@ pub(crate) fn verdicts<'a>(
     // and whether it asserts whatever that does.
     type Made<'a> = (usize, &'a Call, Vec<usize>, bool, Vec<usize>, bool);
     let mut calls: Vec<Made> = Vec::new();
-    // What is known of a call already: Rust's macros.
-    let mut expansions: Vec<(usize, (u32, u32), Verdict)> = Vec::new();
+    // Rust: the macros that count by their name.
+    let mut guesses: Vec<(usize, (u32, u32))> = Vec::new();
     // Go: functions that are named without being called.
     let mut values: Vec<(usize, (u32, u32), usize, bool)> = Vec::new();
     // Functions that call what they were given, or something with no name.
@@ -2954,11 +2941,6 @@ pub(crate) fn verdicts<'a>(
                 at: (i as u32, c.scope),
                 me: None,
             };
-            if f.defs.family == Some(Family::Rust) && c.callee.ends_with('!') {
-                let v = e.expansion(from.at, &c.callee);
-                expansions.extend(v.map(|v| (i, c.span, v)));
-                continue;
-            }
             let gives = matches!(f.defs.family, Some(Family::Go | Family::Rust));
             if gives {
                 let only = drops.entry((from.at, &c.callee)).or_insert(true);
@@ -2969,14 +2951,20 @@ pub(crate) fn verdicts<'a>(
             if found.is_none() && f.defs.family == Some(Family::Python) {
                 found = e.entered(from, c);
             }
-            if found.is_none() && e.is_lost(from.at, &c.callee) && by_name(i, &c.callee) {
-                let v = Verdict {
-                    asserts: true,
-                    fails: true,
-                    guess: true,
-                    ..Verdict::default()
-                };
-                expansions.push((i, c.span, v));
+            let rust = f.defs.family == Some(Family::Rust);
+            let credited = || macros::is_named(&c.callee) && by_name(i, &c.callee);
+            if rust && found.is_none() && credited() {
+                // One of the project's in a module with a dependency's name.
+                e.reads_tested.set(true);
+                found = e.bodies_given(from, &c.callee, c.args, &handed, &mut again);
+                // A file that is read on its own says nothing of the others.
+                let lost = is_macro(i, c) && !f.path.is_empty() && e.is_lost(from, &c.callee);
+                guesses.extend(lost.then_some((i, c.span)));
+            }
+            if is_macro(i, c) {
+                // That the code under test can panic is no check of the test's.
+                let kept = |d: DefRef| d.0 == i as u32 || e.drops(d) || !e.is_tested_macro(d);
+                found = found.filter(|r| r.nodes.iter().all(|n| kept(n.0)));
             }
             if found.is_none() && c.scope != 0 && e.is_given(from, &c.callee) {
                 leave_open(c.scope);
@@ -3010,6 +2998,7 @@ pub(crate) fn verdicts<'a>(
                 let ran = ran.map(|n| id_given(n, &handed, &mut nodes)).collect();
                 calls.push((i, c, ran, certain, given, asserts));
             }
+            e.reads_tested.set(false);
         }
         let go = f.defs.family == Some(Family::Go);
         for (span, scope, given) in f.defs.values.iter().filter(|_| f.support) {
@@ -3035,6 +3024,7 @@ pub(crate) fn verdicts<'a>(
     while at < nodes.len() {
         let ((d, me), handed) = nodes[at];
         at += 1;
+        e.reads_tested.set(false);
         if d.0 == GROUP {
             let group = e.groups.borrow()[d.1 as usize].clone();
             let any: Vec<usize> = (group.iter())
@@ -3048,17 +3038,10 @@ pub(crate) fn verdicts<'a>(
             continue;
         }
         let def = e.def(d);
-        let name = e.called[d.0 as usize][d.1 as usize];
-        if name.ends_with('!') {
-            let v = e.expanded(d, macros::is_named(name));
-            reached.push(Reached {
-                asserts: v.asserts,
-                fails: v.fails || v.guess,
-                open: v.guess,
-                ..Reached::default()
-            });
-            continue;
-        }
+        let rust = e.family(d.0) == Family::Rust;
+        let expands = rust && e.called[d.0 as usize][d.1 as usize].ends_with('!');
+        let by_macro = rust && handed || expands && e.is_product(d);
+        e.reads_tested.set(by_macro);
         let Some(j) = &def.judged else {
             reached.push(Reached::default());
             continue;
@@ -3140,6 +3123,8 @@ pub(crate) fn verdicts<'a>(
                 // checks nothing by what that asserts of its own.
                 if def.for_tests && !e.files[d.0 as usize].support && !named {
                     ran.nodes.retain(|n| n.0.0 == GROUP || !e.is_product(n.0));
+                } else if rust && !by_macro && callee.ends_with('!') {
+                    ran.nodes.retain(|n| !e.is_tested_macro(n.0));
                 }
                 if drops.get(&(from.at, callee)) == Some(&true) {
                     let before = e.before(std::mem::take(&mut ran.nodes), MOST_GIVEN, &mut again);
@@ -3153,6 +3138,7 @@ pub(crate) fn verdicts<'a>(
                 (ran.as_ref()).is_some_and(|r| r.certain && !(spread && e.counts(&r.nodes)));
             // One of the project's, and not known which.
             r.open |= !certain && ran.is_some();
+            r.open |= (expands || by_macro) && ran.is_none() && e.is_lost(from, callee);
             for n in ran.into_iter().flat_map(|r| r.nodes) {
                 // A helper that runs a test is no check: it may do more.
                 if j.test.is_none() && test_at(n.0).is_some() {
@@ -3221,8 +3207,17 @@ pub(crate) fn verdicts<'a>(
             asserts: own || found.iter().filter(runs).any(|n| asserts[*n]),
             fails: own || found.iter().filter(runs).any(|n| fails[*n]),
             test: found.iter().find_map(|n| test_at(nodes[*n].0.0)),
-            ..Verdict::default()
+            drops: is_macro(file, c) && found.iter().all(|n| e.drops(nodes[*n].0.0)),
+            guess: false,
         };
+        // A macro that may check something in a way that is not seen.
+        if is_macro(file, c) && !v.asserts && (v.fails || found.iter().any(|n| open[*n])) {
+            let named = |d: DefRef| macros::is_named(e.called[d.0 as usize][d.1 as usize]);
+            if macros::is_named(&c.callee) || found.iter().any(|n| named(nodes[*n].0.0)) {
+                guesses.push((file, c.span));
+            }
+            continue;
+        }
         // Against a test only what is certain: its name decides.
         let known = certain
             && !found.iter().filter(runs).any(|n| open[*n])
@@ -3239,13 +3234,18 @@ pub(crate) fn verdicts<'a>(
             let v = Verdict {
                 asserts: asserts[n],
                 fails: runs,
-                test: None,
                 ..Verdict::default()
             };
             out[file].insert(span, v);
         }
     }
-    for (file, span, v) in expansions {
+    for (file, span) in guesses {
+        let v = Verdict {
+            asserts: true,
+            fails: true,
+            guess: true,
+            ..Verdict::default()
+        };
         out[file].insert(span, v);
     }
     out

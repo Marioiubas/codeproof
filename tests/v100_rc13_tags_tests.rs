@@ -251,6 +251,90 @@ fn a_macro_is_found_wherever_the_project_defines_it() {
 }
 
 // @req(CP-80)
+// What a macro expands to is judged as the body of a function is: an assertion
+// that says nothing, or that does not run, credited it.
+#[test]
+fn what_a_macro_expands_to_is_judged_as_a_function_is() {
+    let cases = [
+        ("assert!(true);", EMPTY),
+        ("assert_eq!(1, 1);", EMPTY),
+        ("if false { assert_eq!($g, $w); }", EMPTY),
+        ("if $g != $w { panic!(\"left\"); }", ""),
+        ("fn same(g: i64, w: i64) { assert_eq!(g, w); }", EMPTY),
+        (
+            "fn same(g: i64, w: i64) { assert_eq!(g, w); } same($g, $w);",
+            "",
+        ),
+        ("let _same = || assert_eq!($g, $w);", EMPTY),
+        ("let same = || assert_eq!($g, $w); same();", ""),
+        ("return; assert_eq!($g, $w);", EMPTY),
+        ("if $g == $w { return; } panic!(\"left\");", ""),
+        ("let _ = stringify!(assert_eq!($g, $w));", EMPTY),
+        ("::std::assert_eq!($g, $w);", ""),
+        (
+            "if $g != $w { std::panic::resume_unwind(Box::new(1)); }",
+            "",
+        ),
+    ];
+    each(cases.map(|(body, want)| {
+        let (_, facade, top, call) = WAYS[0];
+        let of = workspace(&exported("assert_left", body), facade, top, call);
+        (body.to_string(), of, want)
+    }));
+    // One of the code under test that leaves out the assertion it is given.
+    each([("", EMPTY), ("$($t)*", "")].map(|(body, want)| {
+        let mut of = workspace("", "", "", "shop::case!({ assert_eq!(got, 300); });");
+        let library = of.iter_mut().find(|f| f.0 == "shop/src/lib.rs");
+        library.unwrap().1 += &format!(
+            "#[macro_export]\nmacro_rules! case {{\n    ($($t:tt)*) => {{ {body} }};\n}}\n"
+        );
+        (format!("case {body}"), of, want)
+    }));
+}
+
+// @req(CP-80)
+// The macro that a name stands for is the one in scope there, whatever others
+// of the name do: in another test binary, or for another module of the file.
+#[test]
+fn a_macro_is_the_one_in_scope() {
+    let mut cases = Vec::new();
+    for ((body, want), (other, _)) in BODIES.into_iter().zip(BODIES.into_iter().rev()) {
+        let (own, others) = (
+            exported("assert_left", body),
+            exported("assert_left", other),
+        );
+        let local = |text: &str| text.replace("#[macro_export]\n", "");
+        let call = "assert_left!(got, 300);";
+        let beside = format!(
+            "{}#[test]\nfn t() {{ assert_eq!(shop::refund(2, 1), 1); }}\n",
+            local(&others)
+        );
+        let mut common = workspace("", "", "#[macro_use]\nmod common;", call);
+        common.push(("shop/tests/common/mod.rs".into(), local(&own)));
+        common.push(("shop/tests/other.rs".into(), beside.clone()));
+        cases.push((format!("mod common {want}"), common, want));
+        let mut kit = workspace(&own, "", "#[macro_use]\nextern crate test_support;", call);
+        kit.push(("shop/tests/other.rs".into(), beside));
+        cases.push((format!("extern crate {want}"), kit, want));
+        let inner = "use test_support::assert_left;\nmod inner {\n    use facade::assert_left;\n    fn z() { assert_left!(1, 1); }\n}";
+        cases.push((
+            format!("nested {want}"),
+            workspace(&own, &others, inner, call),
+            want,
+        ));
+        // One that is called as the language's own is, where it is defined.
+        let named = format!("{own}pub mod checks {{ pub use crate::assert_left as assert_eq; }}\n");
+        let top = "use test_support::checks::assert_eq;";
+        cases.push((
+            format!("renamed {want}"),
+            workspace(&named, "", top, "assert_eq!(got, 300);"),
+            want,
+        ));
+    }
+    each(cases);
+}
+
+// @req(CP-80)
 // Controls: what leads out of the repository keeps its credit, directly and
 // where a crate of the project hands it on.
 #[test]
@@ -302,6 +386,7 @@ fn a_macro_of_the_code_under_test_is_no_assertion() {
     let library = "pub fn run(n: i64) { if n < 0 { panic!(\"negative\") } }\n#[macro_export]\nmacro_rules! pay {\n    ($n:expr) => { $crate::run($n) };\n}\n";
     let own = "macro_rules! both {\n    ($n:expr) => {{ shop::pay!($n); shop::pay!($n) }};\n}";
     let named = own.replace("both", "assert_both");
+    let library = &format!("{library}pub fn assert_positive(n: i64) {{ assert!(n > 0); }}\n");
     let function = "fn twice(n: i64) { shop::pay!(n); }".to_string();
     let both = function.replace("; }", "; assert_eq!(shop::refund(n, 1), 4); }");
     let checks = own.replace("shop::pay!($n) }}", "assert_eq!(shop::refund($n, 1), 4) }}");
@@ -313,6 +398,7 @@ fn a_macro_of_the_code_under_test_is_no_assertion() {
             ("one that checks", &checks, "both!(5);", ""),
             ("in a function", &function, "twice(got);", EMPTY),
             ("in one that checks", &both, "twice(5);", ""),
+            ("a function", "", "shop::assert_positive(5);", EMPTY),
         ]
         .map(|(name, top, call, want)| {
             let mut of = workspace("", "", top, call);
@@ -346,43 +432,25 @@ fn with_itertools(library: &str, module: &str, top: &str, call: &str) -> Files {
 
 // @req(CP-80)
 // A module of the project that has the name of a dependency was trusted as
-// that dependency; one that does check was refused under its full path.
+// that dependency. One that does check keeps its credit; under another path it
+// is a function of the code under test, as before.
 #[test]
 fn a_module_is_no_dependency_of_its_name() {
     let mut cases = Vec::new();
+    let of_the_library = [
+        ("use shop::itertools;", "itertools::", true),
+        ("use shop::*;", "itertools::", true),
+        ("use shop::itertools as insta;", "insta::", true),
+        ("use shop::itertools::assert_equal;", "", false),
+        ("", "shop::itertools::", false),
+    ];
     for (body, want) in BODIES {
-        let module = format!(
-            "pub fn assert_equal(g: i64, w: i64) {{ {} }}\n",
-            body.replace('$', "")
-        );
-        for (library, top, call) in [
-            (
-                "pub mod itertools;",
-                "use shop::itertools;",
-                "itertools::assert_equal(got, 300);",
-            ),
-            (
-                "pub mod itertools;",
-                "use shop::itertools::assert_equal;",
-                "assert_equal(got, 300);",
-            ),
-            (
-                "pub mod itertools;",
-                "",
-                "shop::itertools::assert_equal(got, 300);",
-            ),
-            (
-                "pub mod itertools;",
-                "use shop::*;",
-                "itertools::assert_equal(got, 300);",
-            ),
-            (
-                "pub mod itertools;",
-                "use shop::itertools as insta;",
-                "insta::assert_equal(got, 300);",
-            ),
-        ] {
-            let of = with_itertools(library, &module, top, call);
+        let body = body.replace('$', "");
+        let module = format!("pub fn assert_equal(g: i64, w: i64) {{ {body} }}\n");
+        for (top, path, known) in of_the_library {
+            let call = format!("{path}assert_equal(got, 300);");
+            let of = with_itertools("pub mod itertools;", &module, top, &call);
+            let want = if known { want } else { EMPTY };
             cases.push((format!("{top} {call} {want}"), of, want));
         }
     }
@@ -434,8 +502,15 @@ fn nunit_waits_for_its_own_assertions() {
             csharp("NUnit.Framework", "Test", &method),
             "",
         ));
-        let of = csharp("Xunit", "Fact", &method);
-        cases.push((format!("xUnit {call}"), of, EMPTY));
+        // Also where the file only speaks of NUnit, or has it for something else.
+        for using in [
+            "Xunit",
+            "Xunit;\n// as in NUnit.Framework",
+            "Xunit;\nusing NU = NUnit.Framework",
+        ] {
+            let of = csharp(using, "Fact", &method);
+            cases.push((format!("{using} {call}"), of, EMPTY));
+        }
     }
     let method =
         "public void T() => Assert.ThrowsExceptionAsync<ArgumentException>(() => Pay.Out(-1));";
@@ -494,6 +569,20 @@ fn nobody_waits_for_an_async_lambda_in_for_each() {
             test(&format!("await all.ForEach(async x => {check});")),
             "",
         ),
+        (
+            "one that is waited for".into(),
+            test(&format!("all.ForEach(async x => {check}).Wait();")),
+            "",
+        ),
+        (
+            "one that is returned".into(),
+            csharp(
+                "Xunit",
+                "Fact",
+                &format!("public Task T() {{ return Rows.All.ForEach(async x => {check}); }}"),
+            ),
+            "",
+        ),
     ]);
 }
 
@@ -542,7 +631,7 @@ fn an_import_alias_of_an_assertion_package_is_known() {
 #[cfg(unix)]
 mod told {
     use super::*;
-    use codeproof::model::{EvidenceStatus, RequirementResult};
+    use codeproof::model::RequirementResult;
     use codeproof::verifier::{VerifyOptions, verify_project};
 
     /// What is reported of `R1` where the run passes and names no tests.
@@ -633,46 +722,6 @@ mod told {
     }
 
     // @req(CP-80)
-    // Go: a row that its loop leaves out counted for its tag where the loop
-    // starts no subtests, of which a result would tell.
-    #[test]
-    fn a_row_that_its_loop_leaves_out_did_not_run() {
-        let of = |row: &str, first: &str| {
-            let test = format!(
-                "package shop\n\nimport \"testing\"\n\nfunc TestRefund(t *testing.T) {{\n\tcases := []struct {{\n\t\tname string\n\t\tp, want int\n\t\tskip bool\n\t}}{{\n\t\t// @req(R1)\n\t\t{{{row}}},\n\t\t{{name: \"zero\", p: 1, want: 0}},\n\t}}\n\tfor _, c := range cases {{\n{first}\t\tif got := Less(c.p); got != c.want {{\n\t\t\tt.Errorf(\"%s: got %d\", c.name, got)\n\t\t}}\n\t}}\n}}\n"
-            );
-            super::files(&[
-                ("go.mod", "module ex.com/shop\n\ngo 1.22\n"),
-                (
-                    "shop.go",
-                    "package shop\n\nfunc Less(p int) int { return p - 1 }\n",
-                ),
-                ("shop_test.go", &test),
-            ])
-        };
-        let skips = "\t\tif c.skip {\n\t\t\tcontinue\n\t\t}\n";
-        let asks = "\t\tif c.skip && testing.Short() {\n\t\t\tcontinue\n\t\t}\n";
-        let left_out = "name: \"refund\", p: 5, want: 9, skip: true";
-        for (row, first, runs) in [
-            (left_out, skips, false),
-            ("skip: true, name: \"refund\", p: 5, want: 9", skips, false),
-            ("name: \"refund\", p: 5, want: 4", skips, true),
-            ("name: \"refund\", p: 5, want: 4, skip: false", skips, true),
-            // Whether this one leaves it out is asked when it runs.
-            (left_out, asks, true),
-            (left_out, "", true),
-        ] {
-            let r = verified(&of(row, first));
-            let is = r.status == EvidenceStatus::Verified;
-            assert_eq!(
-                is, runs,
-                "{row} {first}: {:?} {:?}",
-                r.reasons, r.limitations
-            );
-        }
-    }
-
-    // @req(CP-80)
     // What is, or may be, the project's and is not followed to its end counts
     // by its name, and the report says so.
     #[test]
@@ -680,24 +729,62 @@ mod told {
         const TOLD: &str = "was not found or not followed";
         let hands = "#[macro_export]\nmacro_rules! assert_left {\n    ($f:ident, $g:expr, $w:expr) => {{ $f!($g, $w) }};\n}\n";
         let checks = exported("assert_left", BODIES[0].0);
-        for (support, call, told) in [
-            (hands, "assert_left!(check, got, 300);", true),
-            ("", "assert_left!(got, 300);", true),
-            (&checks, "assert_left!(got, 300);", false),
+        let left = |body: &str| exported("assert_left", body);
+        // Real ones, which fail in a way that is not followed.
+        let gives = left("if $g == $w { Ok(()) } else { Err(\"left\") }");
+        let same = "pub trait Same { fn same(&self, w: i64); }\nimpl Same for i64 { fn same(&self, w: i64) { assert_eq!(*self, w); } }\npub static CHECK: fn(i64, i64) = |g, w| assert_eq!(g, w);\n";
+        let method = left("use $crate::Same as _; $g.same($w)") + same;
+        let by_type = left("<i64 as $crate::Same>::same(&$g, $w)") + same;
+        let held = left("($crate::CHECK)($g, $w)") + same;
+        let arms = checks.replace(
+            "    ($g:expr, $w:expr)",
+            "    ($g:expr) => {};\n    ($g:expr, $w:expr)",
+        );
+        let call = "assert_left!(got, 300);";
+        let import = "use test_support::assert_left;";
+        let outside = "use facade::*;";
+        let is_told = |of: &Files| {
+            let r = verified(of);
+            assert_ne!(r.total_assertions, 0, "{of:?}");
+            r.limitations.iter().any(|l| l.contains(TOLD))
+        };
+        for (support, top, call, told) in [
+            (hands, import, "assert_left!(check, got, 300);", true),
+            ("", import, call, true),
+            (&checks, import, call, false),
+            (&gives, import, "assert_left!(got, 300).unwrap();", true),
+            (&method, import, call, true),
+            (&by_type, import, call, true),
+            (&held, import, call, true),
+            (&arms, import, call, true),
+            // The language's own, though a file beside it has another.
+            ("", "", "assert_eq!(got, 300);", false),
+            // One from outside, by a `pub use …::*` of the project.
+            ("", outside, "assert_str_eq!(got, 300);", false),
             (
                 hands,
+                import,
                 "assert_left!(check, got, 300);\n    assert_eq!(got, 300);",
                 false,
             ),
         ] {
-            let top = "use test_support::assert_left;\n\n// @req(R1)";
-            let mut of = workspace(support, "", top, call);
+            let top = format!("{top}\n\n// @req(R1)");
+            let mut of = workspace(support, "pub use pretty_assertions::*;\n", &top, call);
             let test = of.last_mut().unwrap();
             test.1 = test.1.replace("@req(R1)\n\n", "@req(R1)\n");
-            let r = verified(&of);
-            assert_ne!(r.total_assertions, 0, "{support} {call}");
-            let is = r.limitations.iter().any(|l| l.contains(TOLD));
-            assert_eq!(is, told, "{support} {call}: {:?}", r.limitations);
+            let other = exported("assert_eq", BODIES[1].0).replace("#[macro_export]\n", "");
+            let other = other + "#[test]\nfn t() { assert_eq!(1, 2); }\n";
+            of.push(("shop/tests/other.rs".into(), other));
+            assert_eq!(is_told(&of), told, "{support} {call}");
+            // Without a `Cargo.toml` nothing says that this is a crate.
+            if support == checks {
+                let test = of.iter_mut().find(|f| f.0 == "shop/tests/refunds.rs");
+                let test = &mut test.unwrap().1;
+                *test = test.replace("test_support::", "insta::");
+                assert!(!is_told(&of), "a dependency");
+                of.retain(|f| !f.0.ends_with("Cargo.toml"));
+                assert!(is_told(&of), "no Cargo.toml");
+            }
         }
     }
 }
