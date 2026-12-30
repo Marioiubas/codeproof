@@ -7,7 +7,7 @@
 //! passes or is not run, and each that is not fails. The cases of Java, Kotlin,
 //! C# and JavaScript are judged by what the languages say.
 
-use Want::{Based, Doubted, Gone, Is, Quiet, Unread};
+use Want::{Doubted, Gone, Is, Quiet, Unread};
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::process::Command;
@@ -27,7 +27,6 @@ enum Want {
     Unread,
     /// No finding; its requirement says that a base class that was not read may
     /// ask for the failure.
-    Based,
     /// This finding, and none of another kind but [`BESIDES`].
     Is(&'static str),
 }
@@ -150,7 +149,6 @@ fn judge(files: Files<'_>, path: &str, head: &str, cases: &[Case<'_>]) {
         let notes: Vec<Want> = [
             ("may give its name another meaning", Doubted),
             ("hands a failure to a function that was not read", Unread),
-            ("if the base class, which was not read", Based),
         ]
         .into_iter()
         .filter_map(|(text, want)| says(text).then_some(want))
@@ -384,6 +382,86 @@ class TestR:
                 Quiet,
                 "def times(n):\n    def deco(f):\n        def g(*a):\n            return f(*a)\n        return g\n    return deco\n@times(3)\ndef test_more():\n    assert refund(5, 3) == 2",
             ),
+            (
+                "typed",
+                Quiet,
+                "import functools\ndef deco(f: Callable) -> Callable:\n    @functools.wraps(f)\n    def g(*a, **k):\n        return f(*a, **k)\n    return g\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "typed_drops",
+                Doubted,
+                "def deco(f: Callable) -> Callable:\n    return quick\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "optional",
+                Quiet,
+                "import functools\ndef deco(f=None, *, n=1):\n    if f is None:\n        return functools.partial(deco, n=n)\n    @functools.wraps(f)\n    def g(*a, **k):\n        return f(*a, **k)\n    return g\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "marks",
+                Quiet,
+                "def deco(f):\n    return pytest.mark.skipif(False, reason='x')(f)\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "partial_",
+                Quiet,
+                "def deco(f):\n    return functools.partial(f)\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "through_two",
+                Quiet,
+                "def calls(f):\n    return lambda: f()\ndef deco(f):\n    return calls(f)\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "through_one_that_drops",
+                Doubted,
+                "def drop(f):\n    return quick\ndef deco(f):\n    return drop(f)\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "makes_a_mark",
+                Quiet,
+                "def deco(n):\n    return pytest.mark.usefixtures(n)\n@deco('x')\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "makes_its_own",
+                Doubted,
+                "def drop(n):\n    return lambda f: quick\ndef deco(n):\n    return drop(n)\n@deco('x')\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "gives_another_back",
+                Doubted,
+                "def deco(f):\n    def g(x):\n        return x\n    return g\n@deco\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "exec_in_a_function",
+                Quiet,
+                "def other():\n    exec('a = 1')",
+            ),
+            (
+                "exec_global",
+                Doubted,
+                "def other():\n    exec('global test_refund; test_refund = 1')",
+            ),
+            (
+                "exec_made_up",
+                Doubted,
+                "def other():\n    exec('test_%s = 1' % 'refund', globals())",
+            ),
+            (
+                "locals_of_a_function",
+                Quiet,
+                "def other():\n    locals().update(a=1)\n    vars()['b'] = 2",
+            ),
+            (
+                "locals_of_the_module",
+                Doubted,
+                "locals().update(test_refund=quick)",
+            ),
+            (
+                "setattr_no_tests",
+                Quiet,
+                "class Config:\n    pass\nsetattr(Config, 'debug', True)",
+            ),
             ("text", Quiet, "NAMES = ['test_refund']"),
             (
                 "module_joined",
@@ -561,6 +639,36 @@ class TestCASE < Minitest::Test\n  def quick; end
                 "class_eval_",
                 Doubted,
                 "end\nTestCASE.class_eval do\n  def test_a; end\nend\nclass Other\nend\n",
+            ),
+            (
+                "eval_of_an_object",
+                Quiet,
+                "def test_b\n    o = Object.new\n    o.instance_eval { @total = 1 }\n    assert_equal 2, refund(5, 3)\n  end\nend\n",
+            ),
+            (
+                "eval_of_a_class",
+                Quiet,
+                "def test_b\n    k = Class.new\n    k.class_eval { attr_accessor :foo }\n    k.send(:define_method, :foo) { 1 }\n    assert_equal 2, refund(5, 3)\n  end\nend\n",
+            ),
+            (
+                "eval_of_a_singleton",
+                Quiet,
+                "def test_b\n    o = Object.new\n    o.singleton_class.class_eval { def a; end }\n    assert_equal 2, refund(5, 3)\n  end\nend\n",
+            ),
+            (
+                "eval_of_a_test",
+                Doubted,
+                "def test_b\n    k = TestCASE\n    k.class_eval { def test_a; end }\n    assert_equal 2, refund(5, 3)\n  end\nend\n",
+            ),
+            (
+                "eval_of_another_method",
+                Doubted,
+                "def other\n    k = Class.new\n  end\n  def change(k)\n    k.class_eval { def test_a; end }\n  end\nend\n",
+            ),
+            (
+                "eval_unread",
+                Doubted,
+                "def test_b\n    s = 'x'\n    eval(s)\n    assert_equal 2, refund(5, 3)\n  end\nend\n",
             ),
             (
                 "kept",
@@ -1351,18 +1459,143 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
             ),
             (
                 "field_by_text",
-                Quiet,
+                EMPTY,
                 "class TestR:\n    def teardown_method(self):\n        assert not getattr(self, \"bad\", False)\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
             ),
             (
                 "field_of_a_base",
-                Based,
+                EMPTY,
                 "class TestR(Base):\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
             ),
             (
                 "field_of_unittest",
                 EMPTY,
                 "class TestR(unittest.TestCase):\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
+            ),
+            (
+                "hook_asserts",
+                Quiet,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def teardown_method(self):\n        assert not self.bad\n",
+            ),
+            (
+                "hook_of_unittest",
+                Quiet,
+                "class TestR(unittest.TestCase):\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def tearDown(self):\n        self.assertFalse(self.bad)\n",
+            ),
+            (
+                "hook_raises",
+                Quiet,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def teardown_method(self):\n        if self.bad:\n            raise ValueError('x')\n",
+            ),
+            (
+                "hook_fails",
+                Quiet,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def teardown_method(self):\n        try:\n            if self.bad:\n                pytest.fail('x')\n        finally:\n            del self.bad\n",
+            ),
+            (
+                "fixture",
+                Quiet,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    @pytest.fixture(autouse=True)\n    def ends(self):\n        self.bad = False\n        yield\n        assert not self.bad\n",
+            ),
+            (
+                "fixture_named",
+                Quiet,
+                "class TestR:\n    def test_x(self, ends):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    @pytest.fixture\n    def ends(self):\n        yield\n        assert not self.bad\n",
+            ),
+            (
+                "fixture_not_named",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    @pytest.fixture\n    def ends(self):\n        yield\n        assert not self.bad\n",
+            ),
+            (
+                "fixture_before",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    @pytest.fixture(autouse=True)\n    def begins(self):\n        assert not self.bad\n        yield\n",
+            ),
+            (
+                "cleanup",
+                Quiet,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def check(self):\n        self.assertFalse(self.bad)\n    def setUp(self):\n        self.addCleanup(self.check)\n",
+            ),
+            (
+                "cleanup_here",
+                Quiet,
+                "class TestR(unittest.TestCase):\n    def test_x(self):\n        self.addCleanup(lambda: self.assertFalse(self.bad))\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
+            ),
+            (
+                "cleanup_of_another",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def check(self):\n        self.assertFalse(self.bad)\n    def test_y(self):\n        self.addCleanup(self.check)\n",
+            ),
+            (
+                "module_hook",
+                Quiet,
+                "bad = 0\ndef teardown_module():\n    assert bad == 0\ndef test_x():\n    global bad\n    try:\n        assert refund(5, 3) == 2\n    except AssertionError as e:\n        print(e)\n        bad += 1\n",
+            ),
+            (
+                "another_local",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def test_y(self):\n        bad = refund(5, 3)\n        assert bad == 2\n",
+            ),
+            (
+                "another_text",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def test_y(self):\n        assert str(refund(5, 3)) != 'bad'\n",
+            ),
+            (
+                "another_object",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def test_y(self):\n        r = refund(5, 3)\n        assert r.bad == 2\n",
+            ),
+            (
+                "another_test",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def test_y(self):\n        assert not self.bad\n",
+            ),
+            (
+                "counts_itself",
+                EMPTY,
+                "class TestR:\n    bad = 0\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = self.bad + 1\n    def test_y(self):\n        self.bad = self.bad + 1\n",
+            ),
+            (
+                "declared",
+                EMPTY,
+                "class TestR:\n    bad: bool\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
+            ),
+            (
+                "getter",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def is_bad(self):\n        return self.bad\n",
+            ),
+            (
+                "hook_logs",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def teardown_method(self):\n        if self.bad:\n            print('bad')\n        assert True\n",
+            ),
+            (
+                "hook_catches",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def teardown_method(self):\n        try:\n            assert not self.bad\n        except AssertionError as e:\n            print(e)\n",
+            ),
+            (
+                "hook_resets",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def teardown_method(self):\n        self.bad = False\n        assert not self.bad\n",
+            ),
+            (
+                "hook_of_its_own",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    def teardown_method(self):\n        bad = refund(5, 3)\n        assert bad == 2\n",
+            ),
+            (
+                "hook_of_another",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\nclass TestQ:\n    def teardown_method(self):\n        assert not self.bad\n",
+            ),
+            (
+                "hook_of_the_class",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n    @classmethod\n    def teardown_class(cls):\n        assert not cls.bad\n",
             ),
             (
                 "field_asked_there",
@@ -1452,6 +1685,31 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
                 "test('x', async () => { let ok = false; for (let i = 0; i < 3 && !ok; i++) { try { assert.strictEqual(await price(2), 4); ok = true; } catch (e) { console.log(e); } } assert.ok(ok); });\n",
             ),
             (
+                "outer_flag_thrown",
+                Quiet,
+                "let failed = false;\ntest.after(() => { if (failed) throw new Error('x'); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); failed = true; } });\n",
+            ),
+            (
+                "outer_flag_of_a_state",
+                Quiet,
+                "const state = {};\ntest.after(() => { assert.ok(!state.failed); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); state.failed = true; } });\n",
+            ),
+            (
+                "outer_flag_elsewhere",
+                EMPTY,
+                "let failed = false;\ntest.after(() => {});\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); failed = true; } });\ntest('y', async () => { const failed = await price(2); assert.equal(failed, 4); });\n",
+            ),
+            (
+                "outer_flag_logged",
+                EMPTY,
+                "let failed = false;\ntest.after(() => { if (failed) console.log('failed'); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); failed = true; } });\n",
+            ),
+            (
+                "outer_flag_hidden",
+                EMPTY,
+                "let failed = false;\ntest.after(() => { const failed = other(); assert.ok(!failed); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); failed = true; } });\n",
+            ),
+            (
                 "outer_count_unread",
                 EMPTY,
                 "let bad = 0;\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); bad++; } });\n",
@@ -1498,6 +1756,26 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
                 "field_atomic",
                 Quiet,
                 "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); bad.incrementAndGet(); }\n  }\n  AtomicInteger bad = new AtomicInteger();\n  @AfterEach void done() { assertEquals(0, bad.get()); }\n}\n",
+            ),
+            (
+                "field_this",
+                Quiet,
+                "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); failed = true; }\n  }\n  boolean failed;\n  @AfterEach void done() { if (this.failed) { throw new IllegalStateException(); } }\n}\n",
+            ),
+            (
+                "field_got",
+                EMPTY,
+                "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); failed = true; }\n  }\n  boolean failed;\n  boolean isFailed() { return failed; }\n}\n",
+            ),
+            (
+                "field_no_hook",
+                EMPTY,
+                "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); failed = true; }\n  }\n  boolean failed;\n  void done() { assertFalse(failed); }\n}\n",
+            ),
+            (
+                "field_of_a_result",
+                EMPTY,
+                "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); failed = true; }\n  }\n  boolean failed;\n  @AfterEach void done() { assertFalse(result.failed); }\n}\n",
             ),
             (
                 "field_flag_unread",
@@ -2175,6 +2453,16 @@ fn what_is_new_is_read_in_linear_time() {
             let _ = writeln!(
                 all,
                 "    def test_{i}(self):\n        try:\n            assert refund({i})\n        except AssertionError as e:\n            self.bad{i} = e"
+            );
+        }
+        repo.write("tests/test_x.py", &all);
+    });
+    scales("hooks that ask for a field", 300, |repo, n| {
+        let mut all = String::new();
+        for i in 0..n {
+            let _ = writeln!(
+                all,
+                "class TestA{i}:\n    def teardown_method(self):\n        assert not self.bad\n    def test_{i}(self):\n        try:\n            assert refund({i})\n        except AssertionError as e:\n            self.bad = True"
             );
         }
         repo.write("tests/test_x.py", &all);

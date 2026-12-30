@@ -240,10 +240,6 @@ pub struct FileAnalysis {
     /// `assert`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by_keyword: Vec<usize>,
-    /// The lines of the tests of which a failure is only stored in a field,
-    /// for a base class that was not read to ask for.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub by_base: Vec<usize>,
     /// The lines of Go's examples that print something of which it is not
     /// certain that the code gave it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

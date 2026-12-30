@@ -19,6 +19,7 @@ use super::inert::{Span, named, short, span, words};
 use super::node_text;
 use crate::dataflow::assertion::{Family, truth};
 use crate::walk::preorder_with;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -102,8 +103,13 @@ struct Reading<'s> {
     known: HashSet<&'s str>,
     /// Python: the functions of the file.
     functions: HashMap<&'s str, Node<'s>>,
-    /// Python: variables that hold the module or its names.
+    /// Whether they leave out what they are given, as they are or called.
+    dropping: RefCell<HashMap<(usize, bool), bool>>,
+    /// Python: variables that hold the module or its names. Ruby: those that
+    /// hold a new object or class.
     modules: HashSet<&'s str>,
+    /// Classes that hold a test.
+    tested: HashSet<usize>,
     /// Where names are read, and where they are bound.
     uses: HashMap<&'s str, Vec<usize>>,
     targets: HashSet<usize>,
@@ -119,22 +125,6 @@ fn part<'s>(n: Node<'_>, field: &str, source: &'s str) -> &'s str {
 
 fn line(n: Node<'_>) -> usize {
     n.start_position().row + 1
-}
-
-/// Whether a function, or one in it, calls or gives back the first thing that
-/// it is given.
-fn wraps(function: Node<'_>, source: &str) -> bool {
-    let (mut given, mut calls) = (HashSet::new(), false);
-    preorder_with(function, (), |n, ()| {
-        let first = n.named_child(0).map(|f| node_text(f, source));
-        match n.kind() {
-            "parameters" | "lambda_parameters" => given.extend(first),
-            "call" | "return_statement" => calls |= first.is_some_and(|f| given.contains(f)),
-            _ => {}
-        }
-        Some(())
-    });
-    calls
 }
 
 impl<'s> Reading<'s> {
@@ -188,8 +178,8 @@ impl<'s> Reading<'s> {
     }
 
     /// Whether `callee` is a function of this file that does not plainly call
-    /// what it is given.
-    fn drops_it(&self, callee: Node<'s>) -> bool {
+    /// what it is given; `deep` such functions are followed.
+    fn drops_it(&self, callee: Node<'s>, deep: usize) -> bool {
         // `@retry(3)`
         let made = callee.child_by_field_name("function");
         let callee = made.unwrap_or(callee);
@@ -198,13 +188,67 @@ impl<'s> Reading<'s> {
             "attribute" | "call" => None,
             _ => Some(callee),
         };
-        own.is_some_and(|f| f.end_byte() - f.start_byte() > 4096 || !wraps(f, self.source))
+        let Some(own) = own else { return false };
+        let key = (own.id(), made.is_some());
+        if let Some(known) = self.dropping.borrow().get(&key) {
+            return *known;
+        }
+        let small = deep > 0 && own.end_byte() - own.start_byte() <= 4096;
+        let drops = !small || !self.wraps(own, made.is_some(), deep - 1);
+        self.dropping.borrow_mut().insert(key, drops);
+        drops
     }
 
-    /// Whether `text` is the module, or the names in it.
-    fn is_module(&self, text: &str) -> bool {
+    /// Whether a function, or one in it, calls the first thing that it is
+    /// given, gives it back, or gives back what a call makes of it. One that
+    /// makes the decorator may leave that to another library.
+    fn wraps(&self, function: Node<'s>, makes: bool, deep: usize) -> bool {
+        let source = self.source;
+        let (mut given, mut wraps) = (HashSet::new(), false);
+        preorder_with(function, (false, false), |n, &(returned, inner)| {
+            let field = |f| n.child_by_field_name(f);
+            let first = field("body").or(n.named_child(0));
+            let is_given = |n: Node<'_>| given.contains(node_text(n, source));
+            let inner = inner || field("body").is_some() && n.id() != function.id();
+            let gives = matches!(n.kind(), "return_statement" | "lambda");
+            if n.kind().ends_with("parameters") && (makes || !inner) {
+                // `f: Callable = None`
+                let name = first.map(|p| {
+                    p.child_by_field_name("name")
+                        .or(p.named_child(0))
+                        .unwrap_or(p)
+                });
+                given.extend(name.map(|name| node_text(name, source)));
+            } else if gives {
+                let made = first.filter(|v| makes && !inner && v.kind() == "call");
+                let of = made.and_then(|v| words(node_text(v, source)).next());
+                wraps |= of
+                    .is_some_and(|of| !self.known.contains(of) && !self.functions.contains_key(of));
+                wraps |= first.is_some_and(is_given);
+            } else if let (Some(to), Some(with)) = (field("function"), field("arguments")) {
+                let takes = returned && named(with).into_iter().any(is_given);
+                wraps |= is_given(to) || takes && !self.drops_it(to, deep);
+            }
+            Some((returned || gives, inner))
+        });
+        wraps
+    }
+
+    /// Whether `code` is a text that names nothing of the file or the module.
+    fn is_plain(&self, code: Node<'_>) -> bool {
+        let text = node_text(code, self.source);
+        code.kind() == "string"
+            && text.starts_with(['"', '\''])
+            && !text.contains("global")
+            && !words(text).any(|w| w == "modules" || self.known.contains(w))
+    }
+
+    /// Whether `text` is the module, or the names in it. In a function,
+    /// `locals()` are its own.
+    fn is_module(&self, text: &str, at: &At) -> bool {
         let text = text.trim_end_matches(".__dict__");
-        matches!(text, "globals()" | "vars()" | "locals()")
+        text == "globals()"
+            || at.scope.is_some() && matches!(text, "vars()" | "locals()")
             || text.starts_with("sys.modules[") && text.ends_with(']')
             || self.modules.contains(text)
     }
@@ -235,7 +279,7 @@ impl<'s> Reading<'s> {
                     let far = at.scope.is_none() && self.classes.contains_key(&(0, &*of));
                     let known = self.known.contains(name);
                     if name == "__code__"
-                        || self.is_module(&of) && (known || name.is_empty())
+                        || self.is_module(&of, at) && (known || name.is_empty())
                         || far && known
                     {
                         self.writes(by, at);
@@ -261,7 +305,7 @@ impl<'s> Reading<'s> {
             let mut given = given.iter().take(MOST);
             let named_there = given.any(|a| short(*a, source) == Some(text));
             let callee = call.and_then(|v| v.child_by_field_name("function"));
-            let drops = named_there && callee.is_some_and(|f| self.drops_it(f));
+            let drops = named_there && callee.is_some_and(|f| self.drops_it(f, 8));
             self.binds.push(Bind {
                 scope,
                 name,
@@ -299,6 +343,9 @@ impl<'s> Reading<'s> {
             })
         });
         self.known.insert(name);
+        if name.to_ascii_lowercase().starts_with("test") {
+            self.tested.extend(class.into_iter().chain([scope]));
+        }
         if is_class && self.ruby {
             return class;
         }
@@ -332,7 +379,7 @@ impl<'s> Reading<'s> {
                     let known = "pytest mock patch unittest given settings hypothesis";
                     let of = words(text).next().unwrap_or("");
                     plain &= words(known).any(|k| k == of);
-                    drops |= d.named_child(0).is_some_and(|by| self.drops_it(by));
+                    drops |= d.named_child(0).is_some_and(|by| self.drops_it(by, 8));
                 }
                 at.decorated = Some((n.start_byte(), plain, drops));
                 return;
@@ -351,7 +398,7 @@ impl<'s> Reading<'s> {
                     let lambda = value.filter(|v| v.kind() == "lambda");
                     self.functions
                         .extend(lambda.map(|v| (node_text(left, source), v)));
-                    if self.is_module(part(n, "right", source)) {
+                    if self.is_module(part(n, "right", source), at) {
                         self.modules.insert(node_text(left, source));
                     }
                 }
@@ -366,7 +413,8 @@ impl<'s> Reading<'s> {
                 self.bind(to.unwrap_or(n), n, None, false, at);
                 self.branch(n, at.block);
                 // `g |= {"test_x": …}`
-                if n.kind() == "augmented_assignment" && self.is_module(part(n, "left", source)) {
+                if n.kind() == "augmented_assignment" && self.is_module(part(n, "left", source), at)
+                {
                     self.writes(n, at);
                 }
             }
@@ -398,14 +446,21 @@ impl<'s> Reading<'s> {
             "call" => {
                 let f = part(n, "function", source);
                 let (on, method) = f.rsplit_once('.').unwrap_or(("", f));
-                let given = field("arguments").map(named).unwrap_or_default();
-                let given = |i: usize| given.get(i).map_or("", |g| node_text(*g, source));
-                let class = self.classes.contains_key(&(0, given(0)));
+                let with = field("arguments").map(named).unwrap_or_default();
+                let given = |i: usize| with.get(i).map_or("", |g| node_text(*g, source));
+                let class = self.classes.get(&(0, given(0)));
+                let class = class.is_some_and(|c| self.tested.contains(c));
                 let writes = match method {
-                    // `exec(code, {})` has names of its own.
-                    "exec" => on.is_empty() && (given(1).is_empty() || self.is_module(given(1))),
-                    "setattr" | "delattr" => on.is_empty() && (class || self.is_module(given(0))),
-                    _ => self.is_module(on) && words(CHANGES).any(|m| m == method),
+                    // `exec(code, {})` has names of its own, and so has a function.
+                    "exec" if on.is_empty() => {
+                        let own =
+                            at.scope.is_none() && with.first().is_some_and(|c| self.is_plain(*c));
+                        !own && (given(1).is_empty() || self.is_module(given(1), at))
+                    }
+                    "setattr" | "delattr" => {
+                        on.is_empty() && (class || self.is_module(given(0), at))
+                    }
+                    _ => self.is_module(on, at) && words(CHANGES).any(|m| m == method),
                 };
                 if writes {
                     self.writes(n, at);
@@ -426,6 +481,7 @@ impl<'s> Reading<'s> {
             "method" => {
                 self.define(n, at);
                 at.scope = None;
+                self.modules.clear();
             }
             "singleton_method" | "singleton_class" | "lambda" => at.scope = None,
             // `describe "…" do`: a class of its own.
@@ -440,6 +496,13 @@ impl<'s> Reading<'s> {
                 }
             }
             "undef" => self.bind(n, n, None, true, at),
+            "assignment" => {
+                let new = field("right").is_some_and(|v| part(v, "method", source) == "new");
+                match new {
+                    true => self.modules.insert(part(n, "left", source)),
+                    false => self.modules.remove(part(n, "left", source)),
+                };
+            }
             "call" => {
                 let method = part(n, "method", source);
                 let given = field("arguments").map(named).unwrap_or_default();
@@ -480,7 +543,11 @@ impl<'s> Reading<'s> {
                 };
                 // `String.class_eval`: no class of this file.
                 let known = |r: Node<'_>| {
-                    r.kind() != "constant" || self.known.contains(node_text(r, source))
+                    let of = node_text(r, source).trim_end_matches(".singleton_class");
+                    match r.kind() {
+                        "constant" => self.known.contains(of),
+                        _ => !self.modules.contains(of),
+                    }
                 };
                 if writes && on.is_none_or(known) {
                     self.writes(n, at);

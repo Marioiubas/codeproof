@@ -1239,7 +1239,7 @@ impl<'s> Reader<'s, '_> {
             .trim_end_matches('!')
             .to_ascii_lowercase();
         let lower = text.to_ascii_lowercase();
-        ["assert", "fail", "expect", "reject"]
+        ["assert", "refute", "fail", "expect", "reject"]
             .iter()
             .any(|w| lower.contains(w))
             || [
@@ -1799,6 +1799,8 @@ struct Made<'t> {
 
 struct Store<'t> {
     at: usize,
+    /// As it is written: `self.failed`.
+    to: &'t str,
     name: &'t str,
     /// The body does not declare it (a field, a variable of the module or of
     /// the suite), so that others may ask for it once the body is through.
@@ -1861,10 +1863,11 @@ impl Guarded<'_> {
         if inside(&f.returns) && after(&f.reports) {
             return true;
         }
-        // `failed = true`, read once the `try` is over, or by a teardown.
+        // `failed = true`, read once the `try` is over, or by a teardown that
+        // fails by it.
         let i = f.stores.partition_point(|s| s.at < start);
         let mut set = f.stores[i..].iter().take_while(|s| s.at < end).take(64);
-        set.any(|s| f.reads(s.name, end, usize::MAX).next().is_some() || s.outside && asked(s))
+        set.any(|s| f.reads(s.name, end, usize::MAX).next().is_some() || asked(s))
     }
 
     /// Whether the handler gives the error, or what is made of it, to anything
@@ -2372,9 +2375,16 @@ impl<'s> Inert<'s> {
         let mut handled: Vec<(Span, Span)> = Vec::new();
         let mut chains = HashMap::new();
         let mut unread = Vec::new();
+        let fails = |n: Node<'_>| {
+            let of = callee(n).or((n.child_count() == 0).then_some(n));
+            let of = of.map_or("", |of| tail(of, source)).to_ascii_lowercase();
+            // `failed shouldBe false`
+            let should = n.kind() == "infix_expression" && node_text(n, source).contains(" should");
+            should || !of.contains("skip") && r.reports_failure(n)
+        };
         let asked = |s: &Store<'_>| {
-            let field = f.own.get(s.name) != Some(&false);
-            super::stored::asked(&helpers.names, body, source, s.name, field)
+            let to = (s.to, s.outside);
+            super::stored::asked(&helpers.names, body, source, to, family, &fails)
         };
         let dropped: Vec<Span> = f
             .guarded
@@ -3214,6 +3224,7 @@ fn store<'s>(n: Node<'s>, r: &Reader<'s, '_>, f: &mut Found<'s>) {
             .insert(super::stored::place(last_part(to), r.source));
         f.stores.push(Store {
             at: n.start_byte(),
+            to,
             name: last_part(to),
             outside: f.is_outside(root, to.contains(['.', '@', '$']), r.family),
         });

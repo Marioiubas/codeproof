@@ -1945,7 +1945,6 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         unread_handlers: Vec::new(),
         rebound: Vec::new(),
         by_keyword: Vec::new(),
-        by_base: Vec::new(),
         unsure_output: Vec::new(),
         loose_tags: Vec::new(),
         unanalyzed: Some(why),
@@ -2022,7 +2021,6 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         unread_handlers: Vec::new(),
         rebound: Vec::new(),
         by_keyword: Vec::new(),
-        by_base: Vec::new(),
         unsure_output: Vec::new(),
         loose_tags: Vec::new(),
         unanalyzed: None,
@@ -3000,7 +2998,6 @@ fn analyze_whole(
         unanalyzed: None,
         ..unanalysed(rel_path, language, is_test_file, String::new())
     };
-    stored::by_base();
 
     let root = tree.root_node();
     use crate::dataflow::helpers;
@@ -3113,14 +3110,6 @@ fn analyze_whole(
     if matches!(language, Language::Python | Language::Ruby) {
         let ruby = language == Language::Ruby;
         mark_replaced_tests(root, source, rel_path, ruby, &mut analysis);
-    }
-    let ends = |t: &crate::model::TestCase| (t.line, t.end_line);
-    let ends: std::collections::BTreeMap<_, _> = analysis.tests.iter().map(ends).collect();
-    for row in stored::by_base() {
-        let test = ends.range(..=row).next_back();
-        analysis
-            .by_base
-            .extend(test.filter(|t| row <= *t.1).map(|t| *t.0));
     }
     // A file read on its own knows only its own classes.
     let own;
