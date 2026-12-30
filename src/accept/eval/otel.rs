@@ -12,6 +12,16 @@
 //!   one, since some servers number every answer from zero. Numbers agree
 //!   by value (`5` and `5.0`). Google ADK's span over tool calls that ran
 //!   side by side is no call, if theirs are there.
+//! - **Which tool** a span calls may not be certain: only its kind says that
+//!   it is a call, or two attributes name different tools. Such a span is no
+//!   call. The run says so in `tool_calls_incomplete`, and the names it may
+//!   have are in `tool_calls_perhaps`: a contract that forbids one of them is
+//!   violated, and no other contract goes by them.
+//! - **Events and log records**, of whatever span, that show a call which is
+//!   not among those of the run leave the calls incomplete, too. A log record
+//!   that belongs to no trace does so for every run.
+//! - **A trace of one span** without a sign of an agent or a model, such as a
+//!   health check or a query, is no run. [`Converted::limits`] counts them.
 //! - **Arguments** that are not recorded, or are in a form that is not
 //!   understood, are never written as `{}`: the call gets `args_unread`
 //!   with the reason, which makes contracts about them inconclusive.
@@ -64,6 +74,8 @@ pub struct Converted {
     pub runs: Vec<Value>,
     pub spans: usize,
     pub notes: Vec<String>,
+    /// What was left out of the runs, which whoever counts them has to know.
+    pub limits: Vec<String>,
 }
 
 fn any_value(v: &Value) -> Value {
@@ -194,8 +206,10 @@ fn collect(
                         .map(|s| id(s, "message"))
                         .unwrap_or_default(),
                     attrs: attributes(sp.get("attributes")),
-                    events: list(&sp, &["events"])
+                    // A link has attributes, too, and no name.
+                    events: [list(&sp, &["events"]), list(&sp, &["links"])]
                         .iter()
+                        .flatten()
                         .map(|e| Event {
                             name: id(e, "name"),
                             attrs: attributes(e.get("attributes")),
@@ -317,6 +331,8 @@ struct Asked {
 struct Calls {
     calls: Vec<Call>,
     incomplete: Option<String>,
+    /// The names of spans that are calls of a tool which is not certain.
+    perhaps: Vec<String>,
 }
 
 /// The ids that stand for more than one call. TGI numbers the calls of
@@ -463,6 +479,26 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
         .chain(asked.iter().map(|a| &a.call))
         .map(|c| c.name.as_str())
         .collect();
+    let keys: HashSet<String> = (spans.iter().map(|(_, c)| c))
+        .chain(asked.iter().map(|a| &a.call))
+        .filter_map(Call::key)
+        .collect();
+    let made = spans.len() + asked.iter().filter(|a| a.done.is_none()).count();
+    // The spans over one that is a call.
+    let mut over: HashSet<&str> = HashSet::new();
+    for (i, _) in &spans {
+        let mut at = group[*i].parent.as_str();
+        while let Some(up) = tree.parent.get(at).filter(|_| over.insert(at)) {
+            at = up;
+        }
+    }
+    let unsure = |sp: &Span| {
+        let names = read::uncertain_tool(sp)?;
+        Some(format!(
+            "span {:?} calls a tool, and which one is not certain ({names:?}): record its name as `gen_ai.tool.name`",
+            sp.name
+        ))
+    };
     let incomplete = said
         .iter()
         .find_map(|s| s.unreadable.clone())
@@ -476,12 +512,13 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
             };
             said.iter().zip(group).find_map(|(s, sp)| {
                 let c = s.found.iter().find(|c| {
-                    !all()
+                    let same = c.key().is_some_and(|k| keys.contains(&k));
+                    !same && !all()
                         .chain(before.iter().flatten())
                         .any(|d| c.within(d) || d.within(c))
                 })?;
                 Some(format!(
-                    "span {:?} holds a call of {} in an attribute this importer does not know",
+                    "span {:?} holds a call of {} in an attribute or event this importer does not know, and no span or message has it",
                     sp.name, c.name
                 ))
             })
@@ -499,7 +536,9 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
             })
         })
         .or_else(|| unseen_merged(group, said, &spans))
-        .or_else(|| group.iter().find_map(|sp| unknown_call(sp, &known)))
+        .or_else(|| group.iter().find_map(unsure))
+        .or_else(|| group.iter().find_map(|sp| unknown_call(sp, &known, &over)))
+        .or_else(|| unknown_event(group, &known, made))
         .or_else(|| {
             unexplained_stop(&tree, said, &spans, &asked, &model).then(|| {
                 "the model stopped to have a tool called, but no span or message says which"
@@ -518,6 +557,11 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
     Calls {
         calls: out.into_iter().map(|(_, c)| c).collect(),
         incomplete,
+        perhaps: group
+            .iter()
+            .filter_map(read::uncertain_tool)
+            .flatten()
+            .collect(),
     }
 }
 
@@ -580,8 +624,9 @@ fn unexplained_stop(
     false
 }
 
-/// Why a span that is not read as a tool call may be one after all.
-fn unknown_call(sp: &Span, known: &HashSet<&str>) -> Option<String> {
+/// Why a span that is not read as a tool call may be one after all. `over`:
+/// the spans over one that is, which may go by the name of it.
+fn unknown_call(sp: &Span, known: &HashSet<&str>, over: &HashSet<&str>) -> Option<String> {
     if read::tool_call(sp, false).is_some() || read::is_merged(sp) {
         return None;
     }
@@ -598,21 +643,120 @@ fn unknown_call(sp: &Span, known: &HashSet<&str>) -> Option<String> {
             sp.name
         ));
     }
-    if marks_tools(sp) {
-        let (place, name) = read::unknown_tool(sp)?;
-        return (!known.contains(name.as_str())).then(|| {
-            format!(
-                "span {:?} names the tool {name} in {place}, which this importer does not know",
-                sp.name
-            )
-        });
-    }
-    hints_at_tool(sp).then(|| {
+    let hint = || {
         format!(
             "span {:?} may be a tool call, in a convention this importer does not know",
             sp.name
         )
+    };
+    let is_over = over.contains(sp.span_id.as_str());
+    if !marks_tools(sp) {
+        // LangGraph's `tools` is a step over the calls, by its kind.
+        let step = is_over && read::has_kind(sp) && !sp.attrs.keys().any(|k| names_tool(k));
+        let hints = hints_at_tool(sp) && !step;
+        return (hints || read::call_in_attributes(&sp.attrs)).then(hint);
+    }
+    let by_name = read::call_in_name(&sp.name);
+    let mut names = read::unknown_tools(sp);
+    names.retain(|(_, n)| !known.contains(n.as_str()));
+    let key = names.pop().map(|(k, n)| (format!("`{k}`"), n));
+    // A step of the program may be called `call_tools`, or `tool.loader`.
+    let step = read::has_kind(sp);
+    let own =
+        read::beside_word(&sp.name).filter(|n| !is_known(n, known) && (by_name.is_some() || !step));
+    if let Some((place, name)) = key.or(own.map(|n| ("its name".into(), n))) {
+        return Some(format!(
+            "span {:?} names the tool {name} in {place}, which this importer does not know",
+            sp.name
+        ));
+    }
+    let by_name = by_name.is_some_and(|n| n.is_empty()) && !step;
+    let shows = by_name || read::call_in_attributes(&sp.attrs);
+    let another = read::is_model(sp) || is_over;
+    (shows && !another).then(hint)
+}
+
+/// Whether what follows `tool_call` in a name is a tool that was called:
+/// `call_tool search`, `Tool call: mcp search`.
+fn is_known(name: &str, known: &HashSet<&str>) -> bool {
+    let last = name.split([' ', ':']).next_back();
+    known.contains(name) || last.is_some_and(|n| known.contains(n))
+}
+
+/// The first event that shows a call which is not among those of the run. One
+/// that does not name the tool is taken for one of the `made` calls, as long
+/// as there are no more events of its name than calls.
+fn unknown_event(group: &[Span], known: &HashSet<&str>, made: usize) -> Option<String> {
+    let mut nameless: HashMap<&str, usize> = HashMap::new();
+    for sp in group.iter().filter(|sp| !sp.events.is_empty()) {
+        let own = read::tool_call(sp, false).is_some();
+        for e in &sp.events {
+            let Some(names) = read::call_sign(e, false) else {
+                continue;
+            };
+            let of = nameless.entry(&e.name).or_default();
+            *of += usize::from(names.is_empty() && !own);
+            let which = match names.iter().find(|n| !is_known(n, known)) {
+                Some(n) => format!("of {n:?}"),
+                None if *of > made => "without a name".to_string(),
+                None => continue,
+            };
+            return Some(format!(
+                "event {:?} of span {:?} shows a tool call {which} that no span or message has: record each call as a span with `gen_ai.tool.name`",
+                e.name, sp.name
+            ));
+        }
+    }
+    None
+}
+
+/// Why no run is sure to have all its calls: a log record that belongs to no
+/// trace shows one that no run has.
+fn loose_call(logs: Vec<Event>, runs: &[(u128, String, Value)]) -> Option<String> {
+    let calls = runs.iter().flat_map(|(_, _, r)| r["tool_calls"].as_array());
+    let known: HashSet<&str> = calls.flatten().filter_map(|c| c["name"].as_str()).collect();
+    logs.into_iter().find_map(|e| {
+        let mut names = read::call_sign(&e, true);
+        let attrs = Value::Object(e.attrs.clone());
+        let name = e.name.clone();
+        let said = Read::of(&Span {
+            events: vec![e],
+            ..Span::default()
+        });
+        let plain = read::calls_in("log", &attrs).0;
+        let held = [said.calls, said.found, plain].concat();
+        if !held.is_empty() {
+            let held = held.into_iter().map(|c| c.name);
+            names.get_or_insert_default().extend(held);
+        }
+        let open = names.is_some_and(|n| n.is_empty() || n.iter().any(|n| !is_known(n, &known)));
+        (open || said.unreadable.is_some()).then(|| {
+            format!(
+                "log record {name:?} shows a tool call and belongs to no trace in this file, \
+                 so any run may have made it: record logs with the ids of the trace and the span"
+            )
+        })
     })
+}
+
+/// Whether a span says something of an agent or a model, or may have before
+/// it lost attributes.
+fn is_of_agent(sp: &Span) -> bool {
+    const WORDS: &str = "agent agents ai llm genai openai anthropic claude gemini model chat completion \
+        completions prompt assistant conversation codeproof run";
+    let says = |s: &String| read::words(s).iter().any(|w| read::is_one_of(w, WORDS));
+    let mut told = std::iter::once(&sp.name).chain(sp.attrs.keys());
+    let told = told.any(says) && !is_of_another(&sp.name, &sp.attrs, false);
+    let event = |e: &Event| {
+        marked(&e.attrs) || e.name.starts_with("gen_ai.") || read::call_sign(e, false).is_some()
+    };
+    let calls = read::tool_call(sp, false).is_some() || read::uncertain_tool(sp).is_some();
+    marks_tools(sp)
+        || hints_at_tool(sp)
+        || calls
+        || told
+        || sp.events.iter().any(event)
+        || lost_of(sp, false).is_some()
 }
 
 /// Whether a span that follows no convention for tool calls looks like one.
@@ -730,6 +874,7 @@ fn lost_of(sp: &Span, root: bool) -> Option<Lost> {
 fn unread_of(sp: &Span, said: &Read, steps_matter: bool) -> Option<Value> {
     let mut attributes = match read::tool_call(sp, false) {
         Some(call) => read::beside_call(sp, &call),
+        None if read::uncertain_tool(sp).is_some() => read::beside_call(sp, &Call::default()),
         None => said.unread.clone(),
     };
     if steps_matter {
@@ -779,34 +924,41 @@ pub fn convert(text: &str) -> Result<Converted> {
         spans: total,
         ..Default::default()
     };
-    let mut loose = 0usize;
+    let mut loose = Vec::new();
     let mut places: HashMap<(String, String), usize> = HashMap::new();
+    // Without a span a record is no part of a tool call.
+    let mut first: HashMap<String, usize> = HashMap::new();
     if !logs.is_empty() {
         for (trace_id, group) in &by_trace {
             for (i, s) in group.iter().enumerate() {
                 let place = (trace_id.clone(), s.span_id.clone());
                 places.entry(place).or_insert(i);
             }
+            let other = |s: &Span| read::tool_call(s, false).is_none();
+            first.insert(trace_id.clone(), group.iter().position(other).unwrap_or(0));
         }
     }
     for (trace_id, span_id, event) in logs {
         let of = by_trace.get_mut(&trace_id).and_then(|group| {
+            let other = first.get(&trace_id).copied().unwrap_or(0);
             let at = places.get(&(trace_id, span_id));
-            group.get_mut(at.copied().unwrap_or(0))
+            group.get_mut(at.copied().unwrap_or(other))
         });
         match of {
             Some(sp) => sp.events.push(event),
-            None => loose += 1,
+            None => loose.push(event),
         }
     }
-    if loose > 0 {
-        out.notes.push(format!(
-            "{loose} log record(s) belong to no trace in this file and were not read"
-        ));
-    }
+    let mut left_out = 0usize;
     let mut ordered: Vec<(u128, String, Value)> = Vec::new();
     for (trace_id, mut group) in by_trace {
         group.sort_by(|a, b| a.start.cmp(&b.start).then(a.span_id.cmp(&b.span_id)));
+        if let [one] = &group[..]
+            && !is_of_agent(one)
+        {
+            left_out += 1;
+            continue;
+        }
         let ids: std::collections::HashSet<&str> =
             group.iter().map(|s| s.span_id.as_str()).collect();
         let roots: Vec<&Span> = group
@@ -834,9 +986,11 @@ pub fn convert(text: &str) -> Result<Converted> {
         let ra = &root.attrs;
         let mut said: Vec<Read> = Vec::new();
         for sp in &group {
-            said.push(match read::tool_call(sp, false) {
-                Some(_) => Read::default(),
-                None => Read::of(sp),
+            let tool = read::tool_call(sp, false).is_some() || read::uncertain_tool(sp).is_some();
+            said.push(if tool {
+                Read::beside_tool(sp)
+            } else {
+                Read::of(sp)
             });
         }
         // The root too: with its parent missing from the export, a tool
@@ -844,6 +998,7 @@ pub fn convert(text: &str) -> Result<Converted> {
         let Calls {
             calls: tool_calls,
             incomplete,
+            perhaps,
         } = all_calls(&group, &said);
         let lossy: Vec<(&Span, Lost)> = group
             .iter()
@@ -965,7 +1120,8 @@ pub fn convert(text: &str) -> Result<Converted> {
         if !unread.is_empty() {
             run.insert("otel_unread".into(), unread.into());
         }
-        if tool_calls.is_empty() && group.len() > 1 && !group.iter().any(marks_tools) {
+        let known = !perhaps.is_empty() || group.iter().any(marks_tools);
+        if tool_calls.is_empty() && group.len() > 1 && !known {
             out.notes.push(format!(
                 "trace {trace_id}: none of its {} spans follows a convention for tool calls this importer knows; imported without `tool_calls`",
                 group.len()
@@ -992,6 +1148,9 @@ pub fn convert(text: &str) -> Result<Converted> {
             if let Some(why) = lost.or(incomplete) {
                 run.insert("tool_calls_incomplete".into(), why.into());
             }
+        }
+        if !perhaps.is_empty() {
+            run.insert("tool_calls_perhaps".into(), perhaps.into());
         }
         run.insert("otel_trace_id".into(), trace_id.clone().into());
         match root.status_code {
@@ -1022,8 +1181,27 @@ pub fn convert(text: &str) -> Result<Converted> {
         ordered.push((root.start, trace_id, Value::Object(run)));
     }
     ordered.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    if left_out > 0 {
+        out.limits.push(format!(
+            "{left_out} trace(s) of one span without a sign of an agent or a model were left out: they are no runs"
+        ));
+    }
+    if !loose.is_empty() {
+        out.limits.push(format!(
+            "{} log record(s) belong to no trace in this file and were not read",
+            loose.len()
+        ));
+    }
+    if let Some(why) = loose_call(loose, &ordered) {
+        for (_, _, run) in &mut ordered {
+            if run.get("tool_calls_incomplete").is_none() {
+                run["tool_calls_incomplete"] = why.clone().into();
+            }
+        }
+        out.notes.push(why);
+    }
     out.runs = ordered.into_iter().map(|(_, _, v)| v).collect();
-    if out.runs.is_empty() {
+    if total == 0 {
         bail!("the OTLP/JSON input holds no spans");
     }
     Ok(out)

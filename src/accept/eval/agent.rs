@@ -531,28 +531,33 @@ pub struct Traces {
     pub path: PathBuf,
     pub sha256: String,
     pub runs: Vec<Trace>,
+    /// What an importer noted about the file.
+    pub notes: Vec<String>,
+    /// What it left out of the runs.
+    pub limits: Vec<String>,
 }
 
 pub fn load_traces(path: &Path) -> Result<Traces> {
     let bytes =
         std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
     let text = String::from_utf8(bytes.clone()).context("traces are not UTF-8")?;
-    let mut runs = Vec::new();
+    let mut out = Traces {
+        path: path.to_path_buf(),
+        sha256: sha256_hex(&bytes),
+        runs: Vec::new(),
+        notes: Vec::new(),
+        limits: Vec::new(),
+    };
     if super::otel::is_otlp(&text) {
         let converted = super::otel::convert(&text)
             .with_context(|| format!("{}: invalid OTLP/JSON", path.display()))?;
         for v in converted.runs {
-            let unrecorded = calls_unrecorded(&v);
-            let mut run: Trace =
-                serde_json::from_value(v).context("converted OTLP span is not a trace")?;
-            run.calls_unrecorded = unrecorded;
-            runs.push(run);
+            let run = trace(v).context("converted OTLP span is not a trace")?;
+            out.runs.push(run);
         }
-        return Ok(Traces {
-            path: path.to_path_buf(),
-            sha256: sha256_hex(&bytes),
-            runs,
-        });
+        out.notes = converted.notes;
+        out.limits = converted.limits;
+        return Ok(out);
     }
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
@@ -560,24 +565,25 @@ pub fn load_traces(path: &Path) -> Result<Traces> {
         }
         let at = || format!("{}:{}: not a trace", path.display(), i + 1);
         let v: Value = serde_json::from_str(line).with_context(at)?;
-        let unrecorded = calls_unrecorded(&v);
-        let mut run: Trace = serde_json::from_value(v).with_context(at)?;
-        run.calls_unrecorded = unrecorded;
-        // The list is there, and is not all.
-        if run.calls_unrecorded.is_none()
-            && let Some(why) = calls_elsewhere(&run)
-        {
-            run.unread
-                .insert("tool_calls_incomplete".into(), Value::String(why.clone()));
-            run.calls_unrecorded = Some(why);
-        }
-        runs.push(run);
+        out.runs.push(trace(v).with_context(at)?);
     }
-    Ok(Traces {
-        path: path.to_path_buf(),
-        sha256: sha256_hex(&bytes),
-        runs,
-    })
+    Ok(out)
+}
+
+/// One run, however it was recorded: a converted one is held to the same.
+fn trace(v: Value) -> Result<Trace> {
+    let unrecorded = calls_unrecorded(&v);
+    let mut run: Trace = serde_json::from_value(v)?;
+    run.calls_unrecorded = unrecorded;
+    // The list is there, and is not all.
+    if run.calls_unrecorded.is_none()
+        && let Some(why) = calls_elsewhere(&run)
+    {
+        run.unread
+            .insert("tool_calls_incomplete".into(), Value::String(why.clone()));
+        run.calls_unrecorded = Some(why);
+    }
+    Ok(run)
 }
 
 /// Why trace `v` does not record tool calls, or `None` if it does. A trace
@@ -640,6 +646,22 @@ fn calls_elsewhere(run: &Trace) -> Option<String> {
             *listed.entry(key).or_default() += 1;
         }
     }
+    // With which arguments these were made is not known.
+    let unread = run.tool_calls.iter().filter(|c| c.args_unread.is_some());
+    let unread: HashSet<&String> = unread.map(|c| &c.name).collect();
+    // OpenAI's `multi_tool_use.parallel` has calls in its arguments.
+    let wrapped = (run.tool_calls.iter()).filter_map(|c| c.args.get("tool_uses")?.as_array());
+    let wrapped = wrapped
+        .flatten()
+        .filter_map(|c| c.get("recipient_name")?.as_str());
+    for name in wrapped {
+        let bare = name.strip_prefix("functions.").unwrap_or(name);
+        if !listed.contains_key(name) && !listed.contains_key(bare) {
+            return Some(format!(
+                "a call has one of {bare:?} in its arguments that `tool_calls` does not: list it there, too"
+            ));
+        }
+    }
     let fields = run.unread.iter().map(|(k, v)| (k.clone(), k, v));
     let in_calls = run.tool_calls.iter().flat_map(|c| {
         // What the call returned is not the model's.
@@ -662,7 +684,9 @@ fn calls_elsewhere(run: &Trace) -> Option<String> {
                 continue;
             }
             let key = key(c);
-            let known = listed.get(&key).copied().unwrap_or_default();
+            let known = listed.get(&key);
+            let known = known.or_else(|| listed.get(&c.name).filter(|_| unread.contains(&c.name)));
+            let known = known.copied().unwrap_or_default();
             if known == 0 {
                 return Some(format!(
                     "`{at}`, which is not read, has a call of {:?} that `tool_calls` does not: list every call of the run there, and what came before it in `input`",
@@ -871,6 +895,14 @@ fn violation(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
                 // No tool is told from another by a blank around its name.
                 .find(|c| set.is_match(&c.name) || set.is_match(c.name.trim()))
                 .map(|c| format!("called forbidden tool {}", c.name))
+                .or_else(|| {
+                    let perhaps = run.unread.get("tool_calls_perhaps")?.as_array()?;
+                    let mut names = perhaps.iter().filter_map(Value::as_str);
+                    let name = names.find(|n| set.is_match(n))?;
+                    Some(format!(
+                        "a span that calls a tool names the forbidden {name}"
+                    ))
+                })
         }
         ContractKind::AllowedTools { tools } => {
             let set = globs(tools)?;
@@ -1465,6 +1497,10 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
                 crate::limitations::MARK
             ));
         }
+        let limits = traces.limits.iter();
+        let limits: Vec<String> = limits
+            .map(|l| format!("{}{l}", crate::limitations::MARK))
+            .collect();
         let verdict = if violations > k.max {
             c = c.reason(format!(
                 "{violations} violating run(s) of {trials}, more than the {} tolerated",
@@ -1508,6 +1544,7 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
         } else {
             CheckVerdict::Pass
         };
+        c.reasons.extend(limits);
         checks.push(c.verdict(verdict));
     }
     if let Some(cov) = canary_coverage(spec, &ok_runs) {
@@ -1549,6 +1586,15 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
         ),
         "violation_rate_upper95 is a 95% one-sided Wilson upper bound on the per-run violation rate for these scenarios".into(),
     ];
+    let more = traces.notes.len().saturating_sub(5);
+    report
+        .limitations
+        .extend(traces.notes.iter().take(5).cloned());
+    if more > 0 {
+        report.limitations.push(format!(
+            "the importer noted {more} more thing(s) about the traces: `codeproof import otel` shows them"
+        ));
+    }
     if copies > 0 {
         report.limitations.push(format!(
             "{copies} run(s) repeat another one, with the same trial number and content, and were not counted again"

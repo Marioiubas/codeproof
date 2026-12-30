@@ -1703,6 +1703,9 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
         EvalCommand::Agent(a) => {
             let contracts = agent::AgentContracts::load(&a.contracts)?;
             let traces = agent::load_traces(&a.traces)?;
+            for n in traces.notes.iter().chain(&traces.limits) {
+                note!("note: {n}");
+            }
             let report = agent::evaluate_agent(&contracts, &traces)?;
             finish(&report, a.output.as_deref())
         }
@@ -2043,7 +2046,7 @@ pub fn run_import(src: ImportSource) -> Result<ExitCode> {
                 converted.spans,
                 converted.runs.len()
             );
-            for n in &converted.notes {
+            for n in converted.notes.iter().chain(&converted.limits) {
                 note!("note: {n}");
             }
             return Ok(ExitCode::SUCCESS);
