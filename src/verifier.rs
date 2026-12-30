@@ -243,7 +243,6 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         }
         _ => crate::run_outcome::Outcome::default(),
     };
-    let a_test_was_seen = (test_run.as_ref()).is_some_and(|t| t.failures.seen.a_test);
     let source_tree_hash = compute_source_tree_hash(&scanned_files);
     let container_rt_label = policy
         .isolation
@@ -521,6 +520,9 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     } else if tests.is_empty() {
         inconclusive_gates.push("No tests discovered; there is no evidence to verify".to_string());
     } else if config.requirements.is_empty() {
+        // A mutant that was killed shows that what ran looks at the code.
+        let a_test_was_seen = (test_run.as_ref()).is_some_and(|t| t.failures.seen.a_test)
+            || mutation.as_ref().is_some_and(|m| m.killed > 0);
         // Whoever has the tests left out asks for what the source shows.
         let asked = opts.run_tests && opts.execution_mode != ExecutionMode::StaticOnly;
         inconclusive_gates.extend(match &test_run {
@@ -629,6 +631,11 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
 /// Why a run that exited 0 is no evidence where no requirement says what it is
 /// a run of. Converted evidence knows the gate by it.
 pub(crate) const NO_TEST_SEEN: &str = "No test was seen to run: the test command exited 0, and neither its output nor a results file shows a test that ran. Let the runner print its summary, name its results file in `[project] results`, or map the tests to `[[requirements]]`";
+
+/// Whether a report has that gate, for one who says how its run ended.
+pub(crate) fn saw_no_test(report: &VerificationReport) -> bool {
+    report.inconclusive_gates.iter().any(|g| g == NO_TEST_SEEN)
+}
 
 fn no_run_gate(has_config: bool) -> String {
     let why = match has_config {

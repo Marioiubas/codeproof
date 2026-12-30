@@ -1562,7 +1562,7 @@ fn decide_inner(
         let changed: Vec<&str> = changed.map(String::as_str).collect();
         if !changed.is_empty() {
             warnings.push(format!(
-                "the change edits {}, which says which tests run and what they have to show, and no path of `[protect]` covers it: add `codeproof.toml` to `[protect] paths`, so that such a change needs an approval",
+                "the change edits {}, which says which tests run and what they have to show, and no path of `[protect]` covers it: add `**/codeproof.toml` to `[protect] paths`, so that such a change needs an approval",
                 few(&changed)
             ));
         }

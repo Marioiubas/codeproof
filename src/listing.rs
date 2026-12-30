@@ -157,7 +157,10 @@ pub(crate) fn plan_at(command: &str, place: &mut Place) -> Plan {
         if hidden && !plan.scripts.is_empty() {
             // What a script prints of itself is not to be seen then, and that
             // of another could be taken for it.
-            plan = Plan::other();
+            plan = Plan {
+                tests: plan.tests,
+                ..Plan::other()
+            };
         }
         if hidden && std::mem::take(&mut plan.cargo) {
             plan.runs = true;
@@ -556,6 +559,7 @@ pub(crate) fn part(words: &[Word], place: &mut Place) -> Plan {
             None => Plan::other(),
         };
     }
+    let mut tests = false;
     for (i, word) in words.iter().enumerate() {
         let name = name_of(&word.text);
         place.vars.extend(setting(word).map(owned));
@@ -564,6 +568,7 @@ pub(crate) fn part(words: &[Word], place: &mut Place) -> Plan {
         if !scripts && let Some(plan) = of_runner(name, &words[i + 1..], &place) {
             return plan;
         }
+        tests |= !scripts && starts_tests(name, &words[i + 1..]);
         let passes = wrapper(name).is_some()
             || word.text.starts_with('-')
             || is_number(&word.text)
@@ -573,10 +578,12 @@ pub(crate) fn part(words: &[Word], place: &mut Place) -> Plan {
             break;
         }
     }
-    if matches!(first, "npm" | "pnpm" | "yarn" | "bun") {
-        return of_script(first, &words[1..], &place);
-    }
-    Plan::other()
+    let mut plan = match first {
+        "npm" | "pnpm" | "yarn" | "bun" => of_script(first, &words[1..], &place),
+        _ => Plan::other(),
+    };
+    plan.tests |= tests;
+    plan
 }
 
 fn owned((name, value): (&str, &str)) -> (String, String) {
@@ -599,8 +606,10 @@ fn is_number(word: &str) -> bool {
 
 /// What `name` does with these words, if it is a test runner.
 fn of_runner(name: &str, words: &[Word], place: &Place) -> Option<Plan> {
+    let name = if name == "mvnd" { "mvn" } else { name };
     let mut asked = runner(name, words)?;
-    if asked == Asked::ToRun {
+    // Of these the last word on it counts, wherever that stands.
+    if asked == Asked::ToRun || matches!(name, "mocha" | "robot") {
         let mut all = run_config::more_words(name, words, place);
         all.extend(words.iter().cloned());
         asked = runner(name, &all)?;
@@ -621,7 +630,7 @@ fn of_runner(name: &str, words: &[Word], place: &Place) -> Option<Plan> {
                 && !texts
                     .any(|w| w.starts_with("--format") || w == "nextest" || w.contains("runner"));
             plan.runs = !plan.cargo;
-            plan.tests = asks_for_tests(name, words);
+            plan.tests = asks_for_tests(name, words, place);
         }
         Asked::Lists => plan.lists = true,
         Asked::DryRun => plan.dry = true,
@@ -630,9 +639,38 @@ fn of_runner(name: &str, words: &[Word], place: &Place) -> Option<Plan> {
     Some(plan)
 }
 
+/// Robot Framework takes its options in any case, with or without dashes, and
+/// by their start; `--nodryrun` takes the other back.
+fn robot_plans(words: &[&str]) -> bool {
+    let mut names = words.iter().map(|w| run_config::robot_option(w));
+    let last = names.rfind(|n| {
+        let own = n.strip_prefix("no").unwrap_or(n);
+        own.len() > 1 && "dryrun".starts_with(own)
+    });
+    last.is_some_and(|n| !n.starts_with("no"))
+}
+
+/// Whether these words have a program run tests that is not asked for more: it
+/// may print them elsewhere (`node --test > log`), or only dots.
+fn starts_tests(name: &str, words: &[Word]) -> bool {
+    let has = |o: &str| words.iter().any(|w| w.text == o);
+    let sub = words.iter().find(|w| !w.text.starts_with('-'));
+    let sub = sub.map_or("", |w| w.text.as_str());
+    let starts = match name {
+        "node" => has("--test"),
+        "bun" | "bazel" | "bazelisk" | "ng" => sub == "test",
+        "karma" => sub == "start",
+        "cypress" => sub == "run",
+        "ginkgo" => !matches!(sub, "build" | "bootstrap" | "generate"),
+        "doctest" | "jasmine" | "gotestsum" | "web-test-runner" | "wtr" => true,
+        _ => false,
+    };
+    starts && !has("--help") && !has("--version")
+}
+
 /// Whether a runner that is to run something is to run tests. A build tool
 /// does so by the names of what it is to do, and tox and nox may do anything.
-fn asks_for_tests(name: &str, words: &[Word]) -> bool {
+fn asks_for_tests(name: &str, words: &[Word], place: &Place) -> bool {
     let names: &[&str] = match name {
         "mvn" | "mvnw" => &["test", "package", "verify", "install", "deploy"],
         "gradle" | "gradlew" => &["test", "check", "build"],
@@ -640,8 +678,12 @@ fn asks_for_tests(name: &str, words: &[Word]) -> bool {
         _ => return true,
     };
     let last = |w: &Word| w.text.rsplit(':').next().unwrap_or("").to_ascii_lowercase();
-    // `test-compile` is none; `integrationTest` and `integration-test` are.
-    let is = |w: &str| names.contains(&w) || w.ends_with("test");
+    // `test-compile` is none; `integrationTest` and `allTests` are.
+    let is = |w: &str| names.contains(&w) || w.ends_with("test") || w.ends_with("tests");
+    if name.starts_with("mvn") && words.iter().all(|w| w.text.starts_with('-')) {
+        let goals = run_config::default_goals(place);
+        return goals.iter().any(|w| is(&last(w)));
+    }
     let left_out = |i: usize| i > 0 && matches!(&*words[i - 1].text, "-x" | "--exclude-task");
     let mut given = words.iter().enumerate();
     given.any(|(i, w)| !w.text.starts_with('-') && !left_out(i) && is(&last(w)))
@@ -963,7 +1005,8 @@ fn runner(name: &str, all: &[Word]) -> Option<Asked> {
         })
     };
     let help = any(&["--help", "--version"]);
-    let dry = any(&["--dry-run"]);
+    // By its start, as Ruby's and Python's parsers of options take it.
+    let dry = options().any(|w| run_config::is_ruby_option(w, "--dry-run", 5));
     let lists = match name {
         "pytest" | "py.test" => {
             help || any(&[
@@ -987,7 +1030,7 @@ fn runner(name: &str, all: &[Word]) -> Option<Asked> {
         "nose2" | "nosetests" => help || any(&["--collect-only", "-h", "-V"]),
         "trial" => help || dry || any(&["-n", "--help-reporters", "--help-orders"]),
         // It then says that they passed.
-        "robot" if any(&["--dryrun"]) => return Some(Asked::DryRun),
+        "robot" if robot_plans(words) => return Some(Asked::DryRun),
         "robot" => help || any(&["-h"]),
         "py_compile" | "compileall" => true,
         "jest" => {
@@ -1002,10 +1045,15 @@ fn runner(name: &str, all: &[Word]) -> Option<Asked> {
             ])
         }
         "vitest" => help || sub == "list" || any(&["--clearCache", "-h", "-v"]),
-        "mocha" if dry => return Some(Asked::DryRun),
+        "mocha" if run_config::mocha_says(words.iter().copied()) == Some(true) => {
+            return Some(Asked::DryRun);
+        }
         "mocha" => help || any(&["--list-interfaces", "--list-reporters", "-h", "-V"]),
         "playwright" => help || any(&["--list", "-h", "-V"]),
         "cucumber-js" | "cucumber" | "behave" => help || dry || any(&["-d", "-h"]),
+        "ginkgo" if dry || any(&["--dryRun", "-dryRun", "-dry-run"]) => {
+            return Some(Asked::DryRun);
+        }
         "rspec" if dry => return Some(Asked::DryRun),
         "rspec" => help || any(&["--init", "-h", "-v"]),
         "phpunit" => help || any(&["-h"]) || options().any(|w| w.starts_with("--list-")),
@@ -1033,7 +1081,11 @@ fn runner(name: &str, all: &[Word]) -> Option<Asked> {
                 })
             };
             // Of these it says `ok` for each package.
-            if replaced || is(&["list", "test.list"]) {
+            let ginkgo = all.iter().any(|w| {
+                let w = w.trim_start_matches('-');
+                matches!(w, "ginkgo.dry-run" | "ginkgo.dryRun")
+            });
+            if replaced || ginkgo || is(&["list", "test.list"]) {
                 return Some(Asked::DryRun);
             }
             is(&["c", "n"])

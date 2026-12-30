@@ -169,8 +169,7 @@ impl Said {
     fn read(&mut self, raw: &str, mut node: Option<&mut NodeFiles<'_>>) -> bool {
         let from_go = go_json(raw.trim());
         let line = from_go.as_ref().map_or(raw, |(line, _)| line).trim();
-        self.other_sum = self.other_sum
-            || line.len() < 300 && OTHER_SUM.is_match(line) && !NONE_PASSED.is_match(line);
+        self.other_sum = self.other_sum || is_other_sum(line);
         // What a test printed is no sum of Go's.
         if !matches!(from_go, Some((_, true))) {
             let is_indented = raw.starts_with(['\t', ' ']) && raw[1..].starts_with(['\t', ' ']);
@@ -342,20 +341,54 @@ pub(crate) fn no_test_ran_by(
         || go_named_no_test(command, stdout, stderr)
 }
 
-/// Sums of Bazel, Jasmine, WebdriverIO, Cypress, Nx, TestNG, JUnit's console,
-/// xUnit, gotestsum, Ginkgo and others that count what passed. They show that
-/// a test ran, and nothing else.
+/// Sums that are read for nothing else, of runners that count what passed:
+/// Bazel, WebdriverIO, Cypress, Nx, TestNG, JUnit 4 and the console of JUnit
+/// 5, Ginkgo, Microsoft.Testing.Platform, web-test-runner, Robot Framework,
+/// Karma, GoogleTest, Catch2, doctest, Qt Test, Forge, Terraform, Tasty, Zig,
+/// Dart and phpspec. They show that a test ran.
 static OTHER_SUM: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)\b[1-9]\d* (?:tests?|specs?|test cases?|scenarios?)\b.*\b(?:pass(?:ed|es)?|successful|0 fail(?:ures|ed))\b",
-        r"|\b[1-9]\d* (?:passed|succeeded)\b|\b(?:passe[ds]|passing|succeeded): *[1-9]",
-        r"|^OK \([1-9]\d* tests?\)|^DONE [1-9]\d* tests?\b|\bTotal: [1-9]\d*, Errors: \d+, Failed: \d",
-        r"|\bran target \S*test\S* for\b|\ball specs passed\b",
+        r"^Executed \d+ out of \d+ tests?: [1-9]\d* tests? pass",
+        r"|^Spec Files:\s+[1-9]\d* passed|All specs passed!\s+\S+\s+\d+\s+[1-9]",
+        r"|ran target (?:[\w-]+-)?(?:test|e2e)(?::\w+)? for |^Total tests run: \d+, Passes: [1-9]",
+        r"|^\[\s*[1-9]\d* tests successful\s*\]|^OK \([1-9]\d* tests?\)| -- [1-9]\d* Passed \|",
+        r"|^succeeded: [1-9]|test files \| [1-9]\d* passed|^\d+ tests?, [1-9]\d* passed, \d+ failed",
+        r"|\bExecuted [1-9]\d* of \d+ .*SUCCESS|^TOTAL: [1-9]\d* SUCCESS",
+        r"|^\[  PASSED  \] [1-9]\d* tests?\b|^All tests passed \([1-9]\d* assertions?",
+        r"|^\[doctest\] test cases:\s+\d+ \|\s+[1-9]\d* passed|^All [1-9]\d* tests passed",
+        r"|^(?:Totals:|Suite result: ok\.|Success!) [1-9]\d* passed[,;] \d+ failed",
+        r"|^\d+:\d+ \+[1-9]\d*(?: ~\d+)?: All tests passed!|^\d+ examples? \([1-9]\d* passed",
+        // The whole line, as a script of the project's own prints it.
+        r"|^[1-9]\d* passed$",
     ))
     .unwrap()
 });
-static NONE_PASSED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b0 (?:tests? |specs? )?(?:pass|succe)").unwrap());
+/// Jasmine, ExUnit, Bats, Unity, gotestsum and xUnit count all, and then what
+/// they left out.
+static SUM_OF_ALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:\d+ doctests?, )?(\d+) (?:specs?|tests?), \d+ failures?|^(\d+) Tests \d+ Failures",
+        r"|^DONE (\d+) tests?\b|\bTotal: (\d+), Errors: \d+, Failed:",
+    ))
+    .unwrap()
+});
+static LEFT_OUT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(\d+) (?:skipped|pending|excluded|Ignored)|Skipped: (\d+)").unwrap()
+});
+
+fn is_other_sum(line: &str) -> bool {
+    let number = |c: regex::Captures<'_>| {
+        let n = c.iter().skip(1).flatten().next();
+        n.and_then(|n| n.as_str().parse::<u64>().ok()).unwrap_or(0)
+    };
+    let left_out = || LEFT_OUT.captures_iter(line).map(number).sum();
+    line.len() < 300
+        && (OTHER_SUM.is_match(line)
+            || SUM_OF_ALL
+                .captures(line)
+                .map(number)
+                .is_some_and(|all| all > left_out()))
+}
 
 /// What is known of a run beside whether it says that no test ran.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

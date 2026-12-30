@@ -81,7 +81,7 @@ id = "verified"
 checks = "{software.verification,requirement.*}"
 
 [protect]              # see "What to protect" below
-paths = ["codeproof.toml", "pytest.ini", "conftest.py", "pyproject.toml", "package.json", "Makefile"]
+paths = ["**/codeproof.toml", "**/pytest.ini", "**/conftest.py", "**/pyproject.toml", "**/package.json", "**/Makefile"]
 ```
 
 ```bash
@@ -118,16 +118,16 @@ So a strict gate does not take evidence about a second repository, nor an accept
 
 A change is judged by the `codeproof.toml` that it brings with it. That file says which tests run, which files are left out and which requirements there are, so a change can drop a requirement, add a filter to `test_command`, or delete the file. CodeProof cannot tell such an edit from an honest one. Put the file under `[protect] paths` of the policy: the change then needs an approval. A strict gate warns when the change edits a `codeproof.toml` that no path of `[protect]` covers (1.0.0-rc.14).
 
-The same holds for the files that configure the runner. List those that your project has:
+The same holds for the files that configure the runner. `**/` before a name covers it at the top of the repository and in every directory below: `conftest.py` alone is only the one at the top, and `tests/conftest.py` can replace the call of every test (`pytest_pyfunc_call`), which no report shows. List those that your project has:
 
 | Runner | Files |
 |---|---|
-| all | `codeproof.toml` (in a workspace `**/codeproof.toml`), the scripts and the `Makefile` that `test_command` calls |
-| pytest | `pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`, `conftest.py` |
-| Node | `package.json`, `.npmrc`, `.mocharc.*`, `jest.config.*`, `vitest.config.*`, `playwright.config.*` |
-| Ruby | `.rspec`, `Rakefile`, `spec/spec_helper.rb` |
-| JVM | `pom.xml`, `.mvn/**`, `build.gradle*`, `settings.gradle*`, `gradle.properties` |
-| Cargo, Go, .NET | `Cargo.toml`, `.cargo/config.toml`; `go.mod`; `*.csproj`, `Directory.Build.props`, `*.runsettings` |
+| all | `**/codeproof.toml`, `**/Makefile`, and the scripts that `test_command` calls |
+| pytest | `**/conftest.py`, `**/pytest.ini`, `**/.pytest.ini`, `**/pytest.toml`, `**/.pytest.toml`, `**/pyproject.toml`, `**/tox.ini`, `**/setup.cfg` |
+| Node | `**/package.json`, `**/.npmrc`, `**/.mocharc.*`, `**/jest.config.*`, `**/vitest.config.*`, `**/playwright.config.*`, `**/karma.conf.*`, `**/angular.json` |
+| Ruby | `**/.rspec`, `**/.rspec-local`, `**/Rakefile`, `**/spec_helper.rb`, `**/rails_helper.rb`, `**/test_helper.rb` |
+| JVM | `**/pom.xml`, `**/.mvn/**`, `**/*.gradle`, `**/*.gradle.kts`, `**/gradle.properties` |
+| Cargo, Go, .NET | `**/Cargo.toml`, `**/.cargo/config*`; `**/go.mod`; `**/*.csproj`, `**/Directory.Build.*`, `**/*.runsettings` |
 
 A file that changes often (`package.json`, `pyproject.toml`) then needs an approval often: moving the configuration of the runner to a file of its own keeps that rare. A path that matches no file of the repository gives a warning, so leave out what you do not have.
 
@@ -142,7 +142,7 @@ checks = "software.verification"
 kinds = ["static"]
 ```
 
-Such a rule takes a report that was made with `--skip-tests` on purpose, and refuses one with a run. One about `static.findings` with a bound asks for no run, and only gets the warning. With requirements in `codeproof.toml`, `--skip-tests` is `INCONCLUSIVE`, whatever the policy says. *Limit:* evidence that an earlier release converted says `observed`: convert the report again for a rule with `kinds`.
+Such a rule takes a report that was made with `--skip-tests` on purpose, and refuses one with a run. One about `static.findings` with a bound asks for no run, and only gets the warning. With requirements in `codeproof.toml`, `--skip-tests` is `INCONCLUSIVE`, whatever the policy says. *Limits.* Of a report of an earlier release the gate knows only two forms without a run: one that has no test run at all, and a command that is nothing but `true`, `echo` and the like. Another command that ran no test (`go vet ./...`, `git --version`, a script) is in it as a run that passed, and so accepted, under strict acceptance too. So is evidence that an earlier release converted from a report whose command ran no test, `true` included. Make such reports again with this release. Converted evidence also says `observed` in any case: convert the report again for a rule with `kinds`.
 
 ### Requirements that count
 
@@ -161,8 +161,8 @@ id = "requirements"
 checks = "requirement.*"
 min_level = "traced"
 
-[protect]
-paths = ["codeproof.toml"]   # and what configures the runner: "What to protect"
+[protect]              # see "What to protect" above
+paths = ["**/codeproof.toml", "**/pytest.ini", "**/conftest.py", "**/pyproject.toml", "**/package.json", "**/Makefile"]
 ```
 
 A rule that states a `min_level` has said what it accepts. Every other rule that covers the same requirement still asks for `tested`, so take the requirements out of a wide pattern then: in place of `*`, name every check or prefix that the policy relies on. The evidence of `verify` always has `software.verification`, which fails for any finding that fails `verify`, and `tests.suite` when the tests were run. Name `contract.*` or `mutation` only where the pipeline runs with `--run-contracts` or `--mutation`: a rule that matches no check is unresolved. `static.findings` and `mutation` only count (`info`, they never pass), so a rule about one needs a bound, such as `checks = "static.findings"`, `metric = "total"` (or the id of a rule, `CP002`), `max = 0`; without one it stays unresolved. Evidence from other tools has its own prefixes, and what no rule covers is not looked at. `min_level` holds for every check that its rule covers, and only requirements have a level, so it cannot be stated in a rule about other checks as well. Keep those in the first rule: without `software.verification` a policy does not see a finding, such as a hardcoded secret, that belongs to no requirement.

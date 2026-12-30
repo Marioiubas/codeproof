@@ -78,6 +78,11 @@ const TEST_PY: &str = "import pytest\nfrom pay import refund\n\n# @req(R-1)\ndef
 const PAY_PY: &str = "def refund(t, p):\n    return t - p\n";
 const MAPPED: &str = "[[requirements]]\nid = \"R-1\"\ntitle = \"x\"\n";
 
+/// A command, the files beside it, and what is said of it.
+type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+const NO: &str = "inconclusive none";
+const YES: &str = "pass tested";
+
 /// The report of pytest with this in its suite.
 fn pytest_xml(counts: &str, cases: &str) -> String {
     format!(
@@ -96,9 +101,6 @@ const ONE_RAN: &str = "tests/test_pay.py .                                      
 // @req(CP-80)
 #[test]
 fn a_results_file_does_not_make_a_run_of_a_plan() {
-    let ran = pytest_xml(COUNTS_1, CASE);
-    // As a runner that counts what it plans has it: only the command tells.
-    let ok = "\n  1 passing (3ms)\n";
     let mocha = |script: &str| format!("{{\"scripts\": {{\"test\": \"{script}\"}}}}");
     let (dry, plain) = (mocha("mocha --dry-run"), mocha("mocha"));
     let (off, own) = (
@@ -108,9 +110,6 @@ fn a_results_file_does_not_make_a_run_of_a_plan() {
     let ini = "[pytest]\naddopts = --setuponly\n";
     let pkg = |more: &str| format!("{{\"scripts\": {{\"test\": \"mocha\"}}, \"mocha\": {more}}}");
     let (pkg_dry, pkg_not) = (pkg("{\"dry-run\": true}"), pkg("{\"dry-run\": false}"));
-    const NO: &str = "inconclusive none";
-    const YES: &str = "pass tested";
-    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
     let cases: &[Case<'_>] = &[
         // Only listed, or only set up.
         ("bin/pytest --setup-only", &[], NO),
@@ -175,6 +174,20 @@ fn a_results_file_does_not_make_a_run_of_a_plan() {
         ("bin/mvn -DskipTests verify", &[], YES),
         ("bin/gradle build -x test", &[], YES),
     ];
+    check_plans(cases);
+}
+
+/// Each command with these files beside it. Every runner in `bin` prints and
+/// writes what a run does, so that only the command and the files tell.
+fn check_plans(cases: &[Case<'_>]) {
+    std::thread::scope(|s| {
+        for some in cases.chunks(cases.len() / 4 + 1) {
+            s.spawn(|| check_some_plans(some));
+        }
+    });
+}
+
+fn check_some_plans(cases: &[Case<'_>]) {
     for (command, files, wanted) in cases {
         let config = format!(
             "[project]\nname = \"x\"\ntest_command = '''PATH=\"$PWD/bin:$PATH\"; {command}'''\nresults = [\"junit.xml\"]\n{MAPPED}"
@@ -184,10 +197,17 @@ fn a_results_file_does_not_make_a_run_of_a_plan() {
             ("pay.py", PAY_PY),
             ("tests/test_pay.py", TEST_PY),
         ]);
-        for bin in ["pytest", "mocha", "rspec", "robot", "mvn", "gradle"] {
+        for bin in [
+            "pytest", "mocha", "rspec", "robot", "mvn", "gradle", "ginkgo",
+        ] {
             d.write(&format!("bin/{bin}"), RUNS);
-            d.write(&format!("bin/{bin}.xml"), &ran);
-            let out = if bin == "mocha" { ok } else { "" };
+            d.write(&format!("bin/{bin}.xml"), &pytest_xml(COUNTS_1, CASE));
+            // As a runner that counts what it plans has it.
+            let out = if bin == "mocha" {
+                "\n  1 passing (3ms)\n"
+            } else {
+                ""
+            };
             d.write(&format!("bin/{bin}.out"), out);
         }
         // As npm does: it says what it runs.
@@ -196,20 +216,112 @@ fn a_results_file_does_not_make_a_run_of_a_plan() {
             d.write(rel, text);
         }
         let report = d.report();
-        assert_eq!(
-            said(&report),
-            *wanted,
-            "{command} {files:?}: {}",
-            why(&report)
-        );
-        if *wanted == NO {
-            assert!(
-                why(&report).contains("only lists or plans"),
-                "{command}: {}",
-                why(&report)
-            );
-        }
+        let why = why(&report);
+        assert_eq!(said(&report), *wanted, "{command} {files:?}: {why}");
+        let is_told = why.contains("only lists or plans");
+        assert_eq!(is_told, *wanted == NO, "{command} {files:?}: {why}");
     }
+}
+
+// `.rspec` with the line ends of Windows, or `--dry`, and `dryRun` of Mocha
+// were read as a run; an option in a comment, under another key or in a file
+// that is not read was taken for one.
+// @req(CP-80)
+#[test]
+fn the_options_of_a_runner_are_read_as_it_reads_them() {
+    let rspec = |text: &'static str| [(".rspec", text)];
+    let json = |text: &'static str| [(".mocharc.json", text)];
+    let yaml = |text: &'static str| [(".mocharc.yml", text)];
+    let two = |rc: &'static str, pkg: &'static str| [(".mocharc.json", rc), ("package.json", pkg)];
+    let own = |ci: &'static str| [(".rspec", "--dry-run\n"), ("ci.rspec", ci)];
+    let args = |text: &'static str| [("args.txt", text)];
+    let cases: &[Case<'_>] = &[
+        // RSpec: by lines, by the start of the name, one file or the other.
+        ("rspec", &rspec("--color\r\n--dry-run\r\n"), NO),
+        ("rspec", &rspec("--color &\n--dry\n"), NO),
+        ("rspec", &rspec("--color # --dry-run\n"), NO),
+        ("rspec", &rspec("--format 'a b'\n\"--dry-ru\"\n"), NO),
+        ("rspec --dry", &[], NO),
+        ("rspec --Dry_Run", &[], NO),
+        ("SPEC_OPTS=--dry rspec -O ci.rspec", &own("--color\n"), NO),
+        ("rspec -O ci.rspec", &own("--dry-run\n"), NO),
+        ("rspec", &[(".rspec-local", "--dry-run\r\n")], NO),
+        ("rspec", &rspec("--color\r\n  # --dry-run\r\n"), YES),
+        ("rspec --dr", &[], YES),
+        ("rspec -O ci.rspec", &own("--color\n"), YES),
+        ("rspec --options=ci.rspec", &own("--color\n"), YES),
+        // Mocha: one key of the whole, the first source that has it.
+        ("mocha --dryRun", &[], NO),
+        (
+            "mocha",
+            &[("package.json", "\u{feff}{\"mocha\": {\"dryRun\": true}}")],
+            NO,
+        ),
+        (
+            "mocha",
+            &json("{\"ui\": \"a//b\", /* x */ \"dryRun\": true} // y\n"),
+            NO,
+        ),
+        ("mocha", &yaml("\u{feff}ui: bdd\r\ndry-run: True\r\n"), NO),
+        (
+            "mocha",
+            &yaml("---\n  ui: bdd\n  'dry-run' :\n    TRUE # x\n"),
+            NO,
+        ),
+        (
+            "mocha",
+            &two("{\"ui\": \"bdd\"}", "{\"mocha\": {\"dry-run\": true}}"),
+            NO,
+        ),
+        ("mocha --config c.yml", &[("c.yml", "dry-run: true\n")], NO),
+        ("mocha --dry-run=false --dry-run", &[], NO),
+        (
+            "mocha",
+            &two("{\"dry-run\": false}", "{\"mocha\": {\"dry-run\": true}}"),
+            YES,
+        ),
+        ("mocha --no-config", &json("{\"dry-run\": true}"), YES),
+        ("mocha --no-dry-run", &json("{\"dry-run\": true}"), YES),
+        ("mocha --dry", &[], YES),
+        ("mocha", &json("{\"a\": {\"dry-run\": true}}"), YES),
+        (
+            "mocha",
+            &json("{/* \"dry-run\": true, */ \"ui\": \"bdd\"}"),
+            YES,
+        ),
+        ("mocha", &yaml("ui: bdd\nother:\n  dry-run: true\n"), YES),
+        ("mocha", &yaml("ui: bdd\ndry-run: yes\n"), YES),
+        // Robot Framework: any case, dashes, and the start of the name.
+        ("robot --DryRun tests", &[], NO),
+        ("robot --dry-run tests", &[], NO),
+        ("robot --dryr tests", &[], NO),
+        ("ROBOT_OPTIONS=--dryrun robot tests", &[], NO),
+        (
+            "robot -A args.txt tests",
+            &args("--name a b\r\n--dryrun\r\n"),
+            NO,
+        ),
+        ("robot --dryrun --nodryrun tests", &[], YES),
+        (
+            "robot -A args.txt tests",
+            &args("# --dryrun\n--name x\n"),
+            YES,
+        ),
+        ("ginkgo --dry-run ./...", &[], NO),
+        ("ginkgo ./...", &[], YES),
+        // pytest takes no short forms.
+        (
+            "pytest",
+            &[("pytest.ini", "[pytest]\r\naddopts = --setup-only\r\n")],
+            NO,
+        ),
+        (
+            "pytest",
+            &[("pytest.ini", "[pytest]\r\naddopts = -q\r\n")],
+            YES,
+        ),
+    ];
+    check_plans(cases);
 }
 
 // Where the option stands in a file that is not read (a shell script, a
@@ -230,8 +342,6 @@ fn a_report_of_pytest_that_lists_more_than_it_counts_shows_no_pass() {
     let nested = format!(
         "<testsuites><testsuite name=\"all\" tests=\"1\"><testsuite name=\"a\" tests=\"1\">{CASE}</testsuite><testsuite name=\"b\" tests=\"1\">{SKIP}</testsuite></testsuite></testsuites>"
     );
-    const NO: &str = "inconclusive none";
-    const YES: &str = "pass tested";
     // (case, console, report, wanted)
     let cases = [
         ("set up only", NONE_RAN, pytest_xml(COUNTS_0, CASE), NO),
@@ -451,7 +561,50 @@ fn a_project_in_which_nothing_ran_does_not_pass() {
             " NX   Successfully ran target test for 3 projects\n",
             "pass",
         ),
-        ("    ✔  All specs passed!    00:01\n", "pass"),
+        (
+            "    ✔  All specs passed!    00:01        3        3        -        -        -\n",
+            "pass",
+        ),
+        ("3 tests, 2 passed, 0 failed, 1 skipped\n", "pass"),
+        // Karma, with the browser before it, and its last line.
+        (
+            "Chrome Headless 120.0.0.0 (Linux 0.0.0): Executed 3 of 3 SUCCESS (0.01 secs / 0.002 secs)\n",
+            "pass",
+        ),
+        ("TOTAL: 3 SUCCESS\n", "pass"),
+        (
+            "Chrome Headless 120.0.0.0 (Linux 0.0.0): Executed 0 of 3 (skipped 3) SUCCESS (0.01 secs / 0 secs)\n",
+            "inconclusive",
+        ),
+        // One of three ran, or none.
+        ("3 specs, 0 failures, 2 pending specs\n", "pass"),
+        ("3 specs, 0 failures, 3 pending specs\n", "inconclusive"),
+        ("DONE 3 tests, 2 skipped in 0.1s\n", "pass"),
+        ("DONE 3 tests, 3 skipped in 0.1s\n", "inconclusive"),
+        (
+            "   a  Total: 3, Errors: 0, Failed: 0, Skipped: 3, Time: 0.1s\n",
+            "inconclusive",
+        ),
+        // Of MSBuild and of a linter.
+        (
+            "Build: 3 succeeded, 0 failed, 0 up-to-date, 0 skipped\n",
+            "inconclusive",
+        ),
+        ("Checks: 5 passed\n", "inconclusive"),
+        ("Linted 4 files. 4 passed, 0 warnings\n", "inconclusive"),
+        ("✔ 5 passed\n", "inconclusive"),
+        // A script of the project's own.
+        ("5 passed\n", "pass"),
+        ("0 passed\n", "inconclusive"),
+        (
+            " NX   Successfully ran target test-types for 3 projects\n",
+            "inconclusive",
+        ),
+        ("3 tests, 0 failures\n", "pass"),
+        ("3 tests, 0 failures, 3 excluded\n", "inconclusive"),
+        ("[  PASSED  ] 3 tests.\n", "pass"),
+        ("[  PASSED  ] 0 tests.\n", "inconclusive"),
+        ("All 3 tests passed (0.00s)\n", "pass"),
         (
             "0 tests passed, 3 tests skipped, 0 failed\n",
             "inconclusive",
@@ -496,6 +649,167 @@ fn a_project_in_which_nothing_ran_does_not_pass() {
     assert!(one.starts_with("Workspace verdict: INCONCLUSIVE"), "{one}");
     assert!(one.contains("No test was run"), "{one}");
     assert!(one.contains("It has no"), "{one}");
+}
+
+// A runner that was asked for tests and prints none of them, or not here, was
+// taken for a program that is not known: healthy projects did not pass. What
+// is asked for something else still does not.
+// @req(CP-80)
+#[test]
+fn a_quiet_runner_that_is_asked_for_tests_is_believed() {
+    let pom = |goal: &str| {
+        let text = format!("<project><build><defaultGoal>{goal}</defaultGoal></build></project>");
+        [("pom.xml", text)]
+    };
+    let script = |s: &str| {
+        let text = format!("{{\"scripts\": {{\"test\": \"{s}\"}}}}");
+        [("package.json", text)]
+    };
+    let cases = [
+        (
+            "node --test --test-reporter=dot",
+            [("x", String::new())],
+            "pass",
+        ),
+        ("node --test > test.log", [("x", String::new())], "pass"),
+        (
+            "npm test",
+            script("node --test --test-reporter=dot"),
+            "pass",
+        ),
+        ("npm test > test.log", script("node --test"), "pass"),
+        ("mvnd -q test", [("x", String::new())], "pass"),
+        ("mvn -q", pom("verify"), "pass"),
+        ("gradlew -q allTests", [("x", String::new())], "pass"),
+        ("python -m doctest pay.py", [("x", String::new())], "pass"),
+        ("node build.js", [("x", String::new())], "inconclusive"),
+        (
+            "node --test --help > a.log",
+            [("x", String::new())],
+            "inconclusive",
+        ),
+        ("npm test", script("node build.js"), "inconclusive"),
+        ("mvn -q", pom("compile"), "inconclusive"),
+        ("mvn -q", [("x", String::new())], "inconclusive"),
+        (
+            "gradlew -q assemble",
+            [("x", String::new())],
+            "inconclusive",
+        ),
+        (
+            "python -m compileall pay.py",
+            [("x", String::new())],
+            "inconclusive",
+        ),
+    ];
+    for (command, files, wanted) in &cases {
+        let config = format!(
+            "[project]\nname = \"x\"\ntest_command = '''PATH=\"$PWD/bin:$PATH\"; {command}'''\n"
+        );
+        let d = Dir::new(&[
+            ("codeproof.toml", &config),
+            ("pay.py", PAY_PY),
+            ("tests/test_pay.py", TEST_PY),
+        ]);
+        for bin in ["node", "mvn", "mvnd", "gradlew", "python"] {
+            d.write(&format!("bin/{bin}"), "#!/bin/sh\nexit 0\n");
+        }
+        d.write(
+            "bin/npm",
+            "#!/bin/sh\nprintf '\\n> x@1.0.0 test\\n> a script\\n\\n'\n",
+        );
+        for (rel, text) in files {
+            d.write(rel, text);
+        }
+        let report = d.report();
+        assert_eq!(
+            said(&report),
+            *wanted,
+            "{command} {files:?}: {}",
+            why(&report)
+        );
+    }
+}
+
+// The line on the test suite said `PASS` above the reason that no test was
+// seen to run.
+// @req(CP-80)
+#[test]
+fn a_report_does_not_call_a_run_without_tests_a_pass() {
+    for (out, says, not) in [
+        ("done\n", "EXIT 0, NO TEST SEEN", "PASS ("),
+        (ONE_RAN, "PASS", "NO TEST SEEN"),
+    ] {
+        let d = Dir::new(&[
+            (
+                "codeproof.toml",
+                "[project]\nname = \"x\"\ntest_command = \"bin/run\"\n",
+            ),
+            ("pay.py", PAY_PY),
+            ("tests/test_pay.py", TEST_PY),
+            ("bin/run", RUNS),
+            ("bin/run.out", out),
+        ]);
+        let report = d.report();
+        for shown in [
+            codeproof::report::render_terminal(&report),
+            codeproof::report::render_markdown(&report),
+            codeproof::html::render_html(&report),
+        ] {
+            let line = shown.lines().find(|l| {
+                l.contains("Test Suite") || l.contains("Baseline Tests") || l.contains("EXIT 0")
+            });
+            let line = line.unwrap_or(&shown);
+            assert!(line.contains(says) && !line.contains(not), "{out}: {line}");
+        }
+    }
+}
+
+// The policies that the documentation prints protected `conftest.py` at the
+// top only: `tests/conftest.py` can have no test called, and was accepted.
+// @req(CP-80)
+#[test]
+fn the_printed_policies_protect_nested_files_too() {
+    let page = include_str!("../docs/EVIDENCE_INTEGRITY.md");
+    let printed: Vec<&str> = page
+        .lines()
+        .filter(|l| l.starts_with("paths = ["))
+        .collect();
+    assert_eq!(printed.len(), 2, "{printed:?}");
+    let config = "[project]\nname = \"x\"\ntest_command = \"bin/run\"\n";
+    let ran = from_verification_report(
+        &Dir::new(&[
+            ("codeproof.toml", config),
+            ("pay.py", PAY_PY),
+            ("tests/test_pay.py", TEST_PY),
+            ("bin/run", RUNS),
+            ("bin/run.out", ONE_RAN),
+        ])
+        .report(),
+    );
+    for paths in printed {
+        let rules = format!(
+            "[[rules]]\nid = \"v\"\nchecks = \"software.verification\"\n[protect]\n{paths}\n"
+        );
+        for name in [
+            "codeproof.toml",
+            "conftest.py",
+            "pytest.ini",
+            "package.json",
+        ] {
+            for changed in [name.to_string(), format!("a/b/{name}")] {
+                let made = gate(&ran, &rules, true, &changed);
+                assert_eq!(
+                    made.outcome,
+                    Outcome::Block,
+                    "{changed}: {:?}",
+                    made.reasons
+                );
+            }
+        }
+        let made = gate(&ran, &rules, true, "tests/test_pay.py");
+        assert_eq!(made.outcome, Outcome::Accept, "{:?}", made.reasons);
+    }
 }
 
 /// Judges `report` by these rules, with nothing missing that strict acceptance

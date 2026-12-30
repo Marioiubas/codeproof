@@ -336,8 +336,10 @@ A pull request is judged by the `codeproof.toml` that it brings with it. To have
 
 ```toml
 [protect]
-paths = ["codeproof.toml"]   # and the files that configure your test runner
+paths = ["**/codeproof.toml"]   # and the files that configure your test runner
 ```
+
+In `verify` mode, also set `fail-on: inconclusive`. With the default (`fail`) the job stays green when the verdict is `INCONCLUSIVE`, so a pull request that deletes `codeproof.toml`, or has no test run, passes it.
 
 Which files those are: [docs/EVIDENCE_INTEGRITY.md](docs/EVIDENCE_INTEGRITY.md#what-to-protect).
 

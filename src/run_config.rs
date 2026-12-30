@@ -125,64 +125,213 @@ impl Place {
     }
 }
 
-/// The words that a runner is given beside those of its command.
+/// The words that a runner is given beside those of its command, before them.
+/// Each file is read as its runner reads it: `docs/EVIDENCE_MODEL.md` has how.
 pub(crate) fn more_words(name: &str, words: &[Word], place: &Place) -> Vec<Word> {
     match name {
         "pytest" | "py.test" => pytest_words(words, place),
-        "mocha" if mocha_plans(words, place) == Some(true) => words_of("--dry-run"),
-        // Nothing takes the option back, whatever else the files hold.
-        "rspec" => {
-            let files = [".rspec", ".rspec-local"].map(|f| place.dir.join(f));
-            let all = files.iter().filter_map(|f| place.read(f));
-            let all = all.flat_map(|text| words_of(&text));
-            all.chain(place.var("SPEC_OPTS")).collect()
+        "mocha" => mocha_words(words, place),
+        "rspec" => rspec_words(words, place),
+        "robot" => {
+            let mut all = place.var("ROBOT_OPTIONS");
+            all.extend(words.iter().cloned());
+            let files = option_values(&all, "-A", |o| robot_option(o).starts_with("arg"));
+            let texts = files.iter().filter_map(|f| place.read(&place.dir.join(f)));
+            // One option in each line.
+            let lines: Vec<Word> = texts
+                .flat_map(|t| t.lines().map(|l| Word::new(l.trim())).collect::<Vec<_>>())
+                .collect();
+            place
+                .var("ROBOT_OPTIONS")
+                .into_iter()
+                .chain(lines)
+                .collect()
         }
         _ => Vec::new(),
     }
 }
 
-/// Whether the configuration of Mocha has it plan only. The first file that is
-/// there counts, and one that is a program is not read. Nor is any, if the
-/// command names its own or says of the option what it wants.
-fn mocha_plans(words: &[Word], place: &Place) -> Option<bool> {
+/// `--Dry-Run` as Robot Framework knows it, without its dashes.
+pub(crate) fn robot_option(word: &str) -> String {
+    let own = word.strip_prefix("--").unwrap_or("");
+    own.to_ascii_lowercase().replace('-', "")
+}
+
+/// An option of a Ruby program as it is read there: in any case, with `_` for
+/// `-`, and by its start.
+pub(crate) fn is_ruby_option(word: &str, name: &str, least: usize) -> bool {
+    let own = word.to_ascii_lowercase().replace('_', "-");
+    own.len() >= least && name.starts_with(&own)
+}
+
+/// The values of an option: `-O x`, `-Ox`, `--options x`, `--options=x`.
+fn option_values(words: &[Word], short: &str, is_long: impl Fn(&str) -> bool) -> Vec<String> {
+    let next = words.iter().skip(1).map(Some).chain([None]);
+    let all = words.iter().zip(next).filter_map(|(w, next)| {
+        let text = w.text.as_str();
+        let (name, value) = match text.split_once('=') {
+            Some((name, value)) if text.starts_with("--") => (name, Some(value)),
+            _ => (text, None),
+        };
+        if text.starts_with("--") && is_long(name) || text == short {
+            let value = value.map(str::to_string);
+            return value.or_else(|| next.map(|n| n.text.clone()));
+        }
+        let rest = text.strip_prefix(short).filter(|r| !r.is_empty());
+        rest.map(str::to_string)
+    });
+    all.collect()
+}
+
+/// `.rspec` and `.rspec-local`, or only the file that the command names, and
+/// `SPEC_OPTS`. Nothing takes the option back.
+fn rspec_words(words: &[Word], place: &Place) -> Vec<Word> {
+    let named = option_values(words, "-O", |o| is_ruby_option(o, "--options", 5));
+    let files = match named.last() {
+        Some(own) => vec![own.clone()],
+        None => vec![".rspec".to_string(), ".rspec-local".to_string()],
+    };
+    let mut all = Vec::new();
+    for text in files.iter().filter_map(|f| place.read(&place.dir.join(f))) {
+        // Only a whole line is a comment.
+        let lines = text.lines().filter(|l| !l.trim_start().starts_with('#'));
+        all.extend(lines.flat_map(|l| words_of(&l.replace('#', "\\#"))));
+    }
+    all.extend(place.var("SPEC_OPTS"));
+    all
+}
+
+/// What these words tell Mocha of `--dry-run`: the last one counts, and
+/// `=false`, `false` and `--no-` take it back.
+pub(crate) fn mocha_says<'a>(words: impl Iterator<Item = &'a str>) -> Option<bool> {
+    let mut words = words.peekable();
+    let mut says = None;
+    while let Some(word) = words.next() {
+        let (name, value) = word.split_once('=').unwrap_or((word, "true"));
+        match name {
+            "--dry-run" | "--dryRun" => {
+                says = Some(value == "true" && words.peek() != Some(&"false"));
+            }
+            "--no-dry-run" | "--no-dryRun" => says = Some(false),
+            _ => {}
+        }
+    }
+    says
+}
+
+/// `MOCHA_OPTIONS`, then the configuration: the first of these files that is
+/// there, or the one that the command names, and `package.json` for what that
+/// one does not say. One that is a program is not read.
+fn mocha_words(words: &[Word], place: &Place) -> Vec<Word> {
     const FILES: [&str; 7] = [
-        ".mocharc.js",
         ".mocharc.cjs",
+        ".mocharc.js",
         ".mocharc.mjs",
         ".mocharc.yaml",
         ".mocharc.yml",
         ".mocharc.jsonc",
         ".mocharc.json",
     ];
-    static DRY: LazyLock<Regex> = LazyLock::new(|| {
-        let key = r#"["']?dry-?[rR]un["']?\s*:\s*true\b"#;
-        Regex::new(&format!(r"(?m)(?:^|[{{,])\s*{key}")).expect("a pattern")
+    let has = |o: &str| words.iter().any(|w| w.text == o);
+    let own = |long: &str, no: &str, files: &[&str]| -> Option<PathBuf> {
+        if has(no) {
+            return None;
+        }
+        if let Some(own) = option_values(words, long, |o| o == long).last() {
+            return Some(place.dir.join(own));
+        }
+        let mut all = place
+            .above(&place.dir)
+            .flat_map(|d| files.iter().map(move |f| d.join(f)));
+        all.find(|p| p.is_file())
+    };
+    let file = own("--config", "--no-config", &FILES).and_then(|path| {
+        let end = path.extension().unwrap_or_default().to_string_lossy();
+        match &*end {
+            "js" | "cjs" | "mjs" => None,
+            "yaml" | "yml" => yaml_says(&place.read(&path)?),
+            _ => json_says(&json(&without_comments(&place.read(&path)?))?),
+        }
     });
-    let own = [
-        "--config",
-        "--no-config",
-        "--package",
-        "--dry-run",
-        "--no-dry-run",
-    ];
-    if words
-        .iter()
-        .any(|w| own.iter().any(|o| w.text.starts_with(o)))
-    {
-        return None;
+    let package = || {
+        let path = own("--package", "--no-package", &["package.json"])?;
+        json_says(json(&place.read(&path)?)?.get("mocha")?)
+    };
+    let mut all = Vec::new();
+    if file.or_else(package) == Some(true) {
+        all.push(Word::new("--dry-run"));
     }
-    let dirs = place.above(&place.dir);
-    let mut all = dirs.flat_map(|d| FILES.map(|f| d.join(f)));
-    if let Some(path) = all.find(|p| p.is_file()) {
-        let is_program = path
-            .extension()
-            .is_some_and(|e| e.to_string_lossy().ends_with("js"));
-        return (!is_program).then(|| Some(DRY.is_match(&place.read(&path)?)))?;
+    all.extend(place.var("MOCHA_OPTIONS"));
+    all
+}
+
+/// The goals of Maven where the command names none.
+pub(crate) fn default_goals(place: &Place) -> Vec<Word> {
+    let pom = place.read(&place.dir.join("pom.xml")).unwrap_or_default();
+    let own = pom.split_once("<defaultGoal>").map_or("", |(_, rest)| rest);
+    words_of(own.split_once('<').map_or("", |(goals, _)| goals))
+}
+
+/// JSON as Node and npm read it: a mark at its start is no part of it.
+fn json(text: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+fn json_says(of: &serde_json::Value) -> Option<bool> {
+    let value = of.get("dry-run").or_else(|| of.get("dryRun"))?;
+    Some(match value {
+        serde_json::Value::String(s) => s == "true",
+        serde_json::Value::Number(n) => n.as_f64() != Some(0.0),
+        other => other.as_bool()?,
+    })
+}
+
+/// The text without `/* … */` and `// …`, except in strings.
+fn without_comments(text: &str) -> String {
+    static PART: LazyLock<Regex> = LazyLock::new(|| {
+        let string = r#""(?:[^"\\]|\\.)*""#;
+        Regex::new(&format!(r"(?s)({string})|/\*.*?\*/|//[^\n]*")).expect("a pattern")
+    });
+    let kept = PART.replace_all(text, |c: &regex::Captures<'_>| {
+        c.get(1).map_or(" ", |s| s.as_str()).to_string()
+    });
+    kept.into_owned()
+}
+
+/// What a YAML file says of `dry-run`, as a key of the whole: one that stands
+/// as far in as the first. A map in `{…}`, merges and aliases are not read.
+fn yaml_says(text: &str) -> Option<bool> {
+    let text = text.trim_start_matches('\u{feff}');
+    let lines = text.lines().map(|l| {
+        let end = if l.trim_start().starts_with('#') {
+            0
+        } else {
+            l.find(" #").unwrap_or(l.len())
+        };
+        l[..end].trim_end()
+    });
+    let mut lines = lines.filter(|l| !l.is_empty() && *l != "---" && !l.starts_with('%'));
+    let far = |l: &str| l.len() - l.trim_start().len();
+    let bare = |s: &str| s.trim().trim_matches(['"', '\'']).to_string();
+    let mut first = None;
+    while let Some(line) = lines.next() {
+        if far(line) != *first.get_or_insert(far(line)) {
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if matches!(bare(key).as_str(), "dry-run" | "dryRun") {
+            let value = if value.is_empty() {
+                lines.next()?
+            } else {
+                value
+            };
+            let value = bare(value.trim().trim_start_matches("!!bool "));
+            return Some(matches!(value.as_str(), "true" | "True" | "TRUE"));
+        }
     }
-    let mut dirs = place.above(&place.dir).map(|d| d.join("package.json"));
-    let package = place.read(&dirs.find(|p| p.is_file())?)?;
-    let package: serde_json::Value = serde_json::from_str(&package).ok()?;
-    package.get("mocha")?.get("dry-run")?.as_bool()
+    None
 }
 
 /// The words that pytest is given beside those of its command: by
@@ -463,7 +612,7 @@ pub(crate) fn script(name: &str, options: &[&str], more: &str, place: &Place) ->
         return None;
     }
     let package = place.read(&dir.join("package.json"))?;
-    let package: serde_json::Value = serde_json::from_str(&package).ok()?;
+    let package = json(&package)?;
     let scripts = package.get("scripts").and_then(|s| s.as_object());
     let text = |name: &str| scripts.and_then(|s| s.get(name)).and_then(|s| s.as_str());
     let Some(own) = text(name) else {
@@ -499,7 +648,7 @@ pub(crate) fn scripts_at(place: &Place) -> Option<BTreeMap<String, String>> {
         .above(&place.dir)
         .find(|d| d.join("package.json").is_file())?;
     let package = place.read(&dir.join("package.json"))?;
-    let package: serde_json::Value = serde_json::from_str(&package).ok()?;
+    let package = json(&package)?;
     let scripts = package.get("scripts")?.as_object()?.iter();
     let scripts = scripts.filter_map(|(name, s)| Some((name.clone(), s.as_str()?.to_string())));
     Some(scripts.collect())

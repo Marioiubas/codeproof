@@ -766,8 +766,7 @@ pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport
     // A run in which nobody saw a test. A report from before 1.0.0-rc.14 does
     // not say so, but its command may be one that starts nothing.
     let unseen = report.test_run.as_ref().is_some_and(|run| {
-        let mut gates = report.inconclusive_gates.iter();
-        gates.any(|g| g == crate::verifier::NO_TEST_SEEN)
+        crate::verifier::saw_no_test(report)
             || report.requirements.is_empty()
                 && crate::listing::starts_nothing(&run.command)
                 && !crate::zero_tests::shows_a_test(&run.stdout_tail, &run.stderr_tail)
