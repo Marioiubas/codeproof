@@ -585,12 +585,13 @@ fn what_only_a_language_would_tell_is_believed() {
         (&[("Cargo.toml", ""), *idle], "cargo test", started, false),
         (&[], "GOFLAGS=-n go test ./...", "", false),
         (
+            // Read since rc.14, as `.rspec` is.
             &[(".mocharc.json", "{\"dry-run\": true}")],
             "mocha",
             "",
-            false,
+            true,
         ),
-        (&[(".rspec", "--dry-run\n")], "rspec", "", false),
+        (&[(".rspec", "--dry-run\n")], "rspec", "", true),
         (&[(".proverc", "--dry\n")], "prove", "", false),
         (
             &[

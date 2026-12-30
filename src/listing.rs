@@ -7,6 +7,12 @@
 //! of the project add (see `run_config`). One part that is not known, or that
 //! may run something, and nothing is said of the whole: then only the output
 //! counts.
+//!
+//! A results file says nothing else of such a run: tests that are planned are
+//! written down as tests that passed (`mocha --dry-run`). So where every part
+//! of a command only lists or plans, no file lifts the zero
+//! ([`Plan::only_plans`]). One that leaves its tests out (`gradle -x test`)
+//! is another matter: a task of another name may have run some.
 
 use crate::run_config::{self, Place};
 pub(crate) use crate::shell::Word;
@@ -37,6 +43,9 @@ pub(crate) struct Plan {
     /// A runner, or a program that is not known, runs beside those two.
     pub runs: bool,
     pub unknown: bool,
+    /// A runner that is known is asked for tests, as `mvn -q test` is, which
+    /// prints nothing of them. `mvn -q compile` is not.
+    pub tests: bool,
 }
 
 impl Plan {
@@ -76,6 +85,7 @@ impl Plan {
         self.cargo |= next.cargo;
         self.runs |= next.runs;
         self.unknown |= next.unknown;
+        self.tests |= next.tests;
         self.scripts.extend(next.scripts);
         self.goals.extend(next.goals);
     }
@@ -83,6 +93,11 @@ impl Plan {
     /// Whether some part ran no test, whatever the others did.
     pub(crate) fn has_listing(&self) -> bool {
         self.lists || self.dry || self.leaves_out || self.idle
+    }
+
+    /// Whether all that could run a test only lists or plans.
+    pub(crate) fn only_plans(&self) -> bool {
+        (self.lists || self.dry) && !self.other && !self.leaves_out
     }
 }
 
@@ -171,6 +186,11 @@ pub(crate) fn plan_at(command: &str, place: &mut Place) -> Plan {
         before = *end;
     }
     all
+}
+
+/// Whether a command is nothing but words that start nothing, as `true` is.
+pub(crate) fn starts_nothing(command: &str) -> bool {
+    plan_at(command, &mut Place::new(None)) == Plan::default()
 }
 
 /// Whether `name`, given these words, runs no test.
@@ -580,8 +600,8 @@ fn is_number(word: &str) -> bool {
 /// What `name` does with these words, if it is a test runner.
 fn of_runner(name: &str, words: &[Word], place: &Place) -> Option<Plan> {
     let mut asked = runner(name, words)?;
-    if asked == Asked::ToRun && matches!(name, "pytest" | "py.test") {
-        let mut all = run_config::pytest_words(words, place);
+    if asked == Asked::ToRun {
+        let mut all = run_config::more_words(name, words, place);
         all.extend(words.iter().cloned());
         asked = runner(name, &all)?;
     }
@@ -601,12 +621,30 @@ fn of_runner(name: &str, words: &[Word], place: &Place) -> Option<Plan> {
                 && !texts
                     .any(|w| w.starts_with("--format") || w == "nextest" || w.contains("runner"));
             plan.runs = !plan.cargo;
+            plan.tests = asks_for_tests(name, words);
         }
         Asked::Lists => plan.lists = true,
         Asked::DryRun => plan.dry = true,
         Asked::LeavesOut => plan.leaves_out = true,
     }
     Some(plan)
+}
+
+/// Whether a runner that is to run something is to run tests. A build tool
+/// does so by the names of what it is to do, and tox and nox may do anything.
+fn asks_for_tests(name: &str, words: &[Word]) -> bool {
+    let names: &[&str] = match name {
+        "mvn" | "mvnw" => &["test", "package", "verify", "install", "deploy"],
+        "gradle" | "gradlew" => &["test", "check", "build"],
+        "tox" | "nox" => &[],
+        _ => return true,
+    };
+    let last = |w: &Word| w.text.rsplit(':').next().unwrap_or("").to_ascii_lowercase();
+    // `test-compile` is none; `integrationTest` and `integration-test` are.
+    let is = |w: &str| names.contains(&w) || w.ends_with("test");
+    let left_out = |i: usize| i > 0 && matches!(&*words[i - 1].text, "-x" | "--exclude-task");
+    let mut given = words.iter().enumerate();
+    given.any(|(i, w)| !w.text.starts_with('-') && !left_out(i) && is(&last(w)))
 }
 
 /// What `make` or Task is to make. A word too many only means that nothing is
@@ -909,11 +947,10 @@ fn runner(name: &str, all: &[Word]) -> Option<Asked> {
         .collect();
     // What follows `--` is for another program (`tox -- -l`), or a file.
     let words = all.split(|w| *w == "--").next().unwrap_or(&[]);
-    // The options, `--key=value` by its key.
+    // The options, `--key=value` by its key; `--dry-run=false` is none.
     let options = || {
-        words
-            .iter()
-            .map(|w| w.split_once('=').map_or(*w, |(k, _)| k))
+        let given = words.iter().filter(|w| !w.ends_with("=false"));
+        given.map(|w| w.split_once('=').map_or(*w, |(k, _)| k))
     };
     let any = |of: &[&str]| options().any(|w| of.contains(&w));
     let sub = words.first().copied().unwrap_or("");
@@ -934,7 +971,9 @@ fn runner(name: &str, all: &[Word]) -> Option<Asked> {
                 "--collect-only",
                 "--collectonly",
                 "--setup-plan",
+                "--setupplan",
                 "--setup-only",
+                "--setuponly",
                 "--markers",
                 "--fixtures",
                 "--fixtures-per-test",

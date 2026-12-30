@@ -464,7 +464,14 @@ pub fn verify_workspace(
                 .count(),
             verified: Some(verified_in(&report)),
             not_passed: not_passed(&report),
-            limitations: crate::limitations::of_report(&report),
+            limitations: {
+                let mut all = crate::limitations::of_report(&report);
+                // Its root says nothing of what the member has to show.
+                if !opts.root.join("codeproof.toml").is_file() {
+                    all.push("It has no `codeproof.toml`: no requirement and no threshold of its own was checked. Add one, or take the member off the list".to_string());
+                }
+                all
+            },
         });
     }
     let verdicts: Vec<Verdict> = members.iter().filter_map(|m| m.verdict).collect();

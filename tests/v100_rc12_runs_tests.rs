@@ -1032,6 +1032,8 @@ fn a_mutant_is_killed_by_a_test_that_failed_or_an_error() {
             count(&r, "infra_errors"),
         );
         let (is_it, verdict) = match want {
+            // Of a run that says nothing, no test was seen (rc.14).
+            "killed" if quiet => (m.0 > 1 && m.1 == 0 && m.2 == 0, "inconclusive"),
             "killed" => (m.0 > 1 && m.1 == 0 && m.2 == 0, "pass"),
             "survived" => (m.1 > 0 && m.2 == 0, "fail"),
             _ => (m.0 > 0 && m.1 == 0 && m.2 > 0, "inconclusive"),

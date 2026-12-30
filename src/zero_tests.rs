@@ -15,10 +15,12 @@
 //! npm repeats it (`> jest --listTests`), or as the files of the project
 //! complete it (see `run_config`).
 //!
-//! [`no_test_ran_by`] and [`none_ran`] are asked by everything that runs a
+//! [`no_test_ran_by`] and [`seen`] are asked by everything that runs a
 //! test command, here or elsewhere: `verify`, `remote`, `mutate`, coverage.
 //! What prints nothing, and says nothing of itself that can be read, is taken
-//! at its word.
+//! at its word where a requirement says what it is a run of. Where nothing
+//! does, a test has to be seen, or a known runner asked for one ([`Seen`]):
+//! else a project without requirements passed with `test_command = "true"`.
 
 use crate::listing::{Plan, plan_at};
 use crate::not_again::{self, Tasks, Tool};
@@ -52,6 +54,8 @@ fn some(ran: bool) -> Option<Says> {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Said {
     ran: bool,
+    /// Some line may be the sum of a runner that is not read otherwise.
+    other_sum: bool,
     none: bool,
     may_have_run: bool,
     may_be_none: bool,
@@ -154,6 +158,7 @@ impl Said {
             cached,
             not_again: Vec::new(),
             unseen: self.unseen,
+            seen: Seen::default(),
         }
     }
 
@@ -164,6 +169,8 @@ impl Said {
     fn read(&mut self, raw: &str, mut node: Option<&mut NodeFiles<'_>>) -> bool {
         let from_go = go_json(raw.trim());
         let line = from_go.as_ref().map_or(raw, |(line, _)| line).trim();
+        self.other_sum = self.other_sum
+            || line.len() < 300 && OTHER_SUM.is_match(line) && !NONE_PASSED.is_match(line);
         // What a test printed is no sum of Go's.
         if !matches!(from_go, Some((_, true))) {
             let is_indented = raw.starts_with(['\t', ' ']) && raw[1..].starts_with(['\t', ' ']);
@@ -318,7 +325,8 @@ impl Said {
 
 /// Whether the output says that no test ran, and nothing in it that some did.
 pub(crate) fn no_test_ran(stdout: &str, stderr: &str) -> bool {
-    none_ran("", None, &said(None, stdout, stderr))
+    let said = said(None, stdout, stderr);
+    none_ran(&asked_for("", None, &said), None, &said)
 }
 
 /// The same of the output of `command`, run in `root`, by what was asked for
@@ -329,13 +337,53 @@ pub(crate) fn no_test_ran_by(
     stdout: &str,
     stderr: &str,
 ) -> bool {
-    none_ran(command, root, &said(root, stdout, stderr))
+    let said = said(root, stdout, stderr);
+    none_ran(&asked_for(command, root, &said), root, &said)
         || go_named_no_test(command, stdout, stderr)
 }
 
-/// Whether no test ran, by what was asked for in `root` and what was said of
-/// it.
-pub(crate) fn none_ran(command: &str, root: Option<&Path>, said: &Said) -> bool {
+/// Sums of Bazel, Jasmine, WebdriverIO, Cypress, Nx, TestNG, JUnit's console,
+/// xUnit, gotestsum, Ginkgo and others that count what passed. They show that
+/// a test ran, and nothing else.
+static OTHER_SUM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b[1-9]\d* (?:tests?|specs?|test cases?|scenarios?)\b.*\b(?:pass(?:ed|es)?|successful|0 fail(?:ures|ed))\b",
+        r"|\b[1-9]\d* (?:passed|succeeded)\b|\b(?:passe[ds]|passing|succeeded): *[1-9]",
+        r"|^OK \([1-9]\d* tests?\)|^DONE [1-9]\d* tests?\b|\bTotal: [1-9]\d*, Errors: \d+, Failed: \d",
+        r"|\bran target \S*test\S* for\b|\ball specs passed\b",
+    ))
+    .unwrap()
+});
+static NONE_PASSED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b0 (?:tests? |specs? )?(?:pass|succe)").unwrap());
+
+/// What is known of a run beside whether it says that no test ran.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Seen {
+    /// Every part of the command only lists or plans tests.
+    pub only_plans: bool,
+    /// The output shows a test that ran, or a known runner was asked for one.
+    pub a_test: bool,
+}
+
+/// Whether no test ran, and what else is known.
+pub(crate) fn seen(command: &str, root: Option<&Path>, said: &Said) -> (bool, Seen) {
+    let asked = asked_for(command, root, said);
+    let seen = Seen {
+        only_plans: asked.only_plans(),
+        a_test: said.some_ran() || said.other_sum || asked.tests,
+    };
+    (none_ran(&asked, root, said), seen)
+}
+
+/// Whether what is kept of an output shows a test that ran.
+pub(crate) fn shows_a_test(stdout: &str, stderr: &str) -> bool {
+    let said = said(None, stdout, stderr);
+    said.some_ran() || said.other_sum
+}
+
+/// What `command` asks for in `root`, with what was printed of its scripts.
+fn asked_for(command: &str, root: Option<&Path>, said: &Said) -> Plan {
     let mut asked = plan_at(command, &mut Place::new(root));
     // `true` stands for itself: whoever wrote it there means it.
     asked.other |= asked == Plan::default();
@@ -353,6 +401,12 @@ pub(crate) fn none_ran(command: &str, root: Option<&Path>, said: &Said) -> bool 
         asked.other = true;
         asked.unknown = true;
     }
+    asked
+}
+
+/// Whether no test ran, by what was asked for in `root` and what was said of
+/// it.
+fn none_ran(asked: &Plan, root: Option<&Path>, said: &Said) -> bool {
     if !asked.other && asked.has_listing() {
         let none = if asked.leaves_out {
             !said.ran && !said.may_have_run && !said.other_task
@@ -365,7 +419,7 @@ pub(crate) fn none_ran(command: &str, root: Option<&Path>, said: &Said) -> bool 
     }
     if !said.ran
         && !said.may_have_run
-        && (said.nothing_was_made(&asked) || said.cargo_ran_none(&asked, root))
+        && (said.nothing_was_made(asked) || said.cargo_ran_none(asked, root))
     {
         return true;
     }

@@ -207,6 +207,8 @@ pub(crate) struct Failures {
     pub unseen: BTreeSet<String>,
     /// Files of Node's runner that ended before a test of them reported.
     pub ended: Option<String>,
+    /// Whether a test was seen to run at all.
+    pub seen: crate::zero_tests::Seen,
 }
 
 /// How many sums are kept. Of more, those without a failure are left out.

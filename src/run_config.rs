@@ -2,8 +2,8 @@
 //!
 //! One rule: a file of the project withdraws the credit of a run only where
 //! one key says plainly that nothing is run, and nothing else can say
-//! otherwise unread. Two do: `addopts = "--co"` of pytest, and the script
-//! `echo ok` of a package (1.0.0-rc.8 audit). Where a language would have to
+//! otherwise unread. These do: `addopts = "--co"` of pytest, `dry-run` of
+//! Mocha and RSpec, and the script `echo ok` of a package. Where a language would have to
 //! be interpreted (a Makefile, a configuration that is a program), or an order
 //! of files that overrule each other, nothing is read, and only the output
 //! counts: `docs/EVIDENCE_MODEL.md` lists these limits.
@@ -12,10 +12,12 @@
 //! size of a file and one for all of the work.
 
 use crate::listing::{Plan, Word, only_lists, plan_at, words_of};
+use regex::Regex;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 /// Where a command runs, and what is set for it.
 #[derive(Debug, Clone)]
@@ -121,6 +123,66 @@ impl Place {
     fn var(&self, name: &str) -> Vec<Word> {
         self.vars.get(name).map_or(Vec::new(), |v| words_of(v))
     }
+}
+
+/// The words that a runner is given beside those of its command.
+pub(crate) fn more_words(name: &str, words: &[Word], place: &Place) -> Vec<Word> {
+    match name {
+        "pytest" | "py.test" => pytest_words(words, place),
+        "mocha" if mocha_plans(words, place) == Some(true) => words_of("--dry-run"),
+        // Nothing takes the option back, whatever else the files hold.
+        "rspec" => {
+            let files = [".rspec", ".rspec-local"].map(|f| place.dir.join(f));
+            let all = files.iter().filter_map(|f| place.read(f));
+            let all = all.flat_map(|text| words_of(&text));
+            all.chain(place.var("SPEC_OPTS")).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the configuration of Mocha has it plan only. The first file that is
+/// there counts, and one that is a program is not read. Nor is any, if the
+/// command names its own or says of the option what it wants.
+fn mocha_plans(words: &[Word], place: &Place) -> Option<bool> {
+    const FILES: [&str; 7] = [
+        ".mocharc.js",
+        ".mocharc.cjs",
+        ".mocharc.mjs",
+        ".mocharc.yaml",
+        ".mocharc.yml",
+        ".mocharc.jsonc",
+        ".mocharc.json",
+    ];
+    static DRY: LazyLock<Regex> = LazyLock::new(|| {
+        let key = r#"["']?dry-?[rR]un["']?\s*:\s*true\b"#;
+        Regex::new(&format!(r"(?m)(?:^|[{{,])\s*{key}")).expect("a pattern")
+    });
+    let own = [
+        "--config",
+        "--no-config",
+        "--package",
+        "--dry-run",
+        "--no-dry-run",
+    ];
+    if words
+        .iter()
+        .any(|w| own.iter().any(|o| w.text.starts_with(o)))
+    {
+        return None;
+    }
+    let dirs = place.above(&place.dir);
+    let mut all = dirs.flat_map(|d| FILES.map(|f| d.join(f)));
+    if let Some(path) = all.find(|p| p.is_file()) {
+        let is_program = path
+            .extension()
+            .is_some_and(|e| e.to_string_lossy().ends_with("js"));
+        return (!is_program).then(|| Some(DRY.is_match(&place.read(&path)?)))?;
+    }
+    let mut dirs = place.above(&place.dir).map(|d| d.join("package.json"));
+    let package = place.read(&dirs.find(|p| p.is_file())?)?;
+    let package: serde_json::Value = serde_json::from_str(&package).ok()?;
+    package.get("mocha")?.get("dry-run")?.as_bool()
 }
 
 /// The words that pytest is given beside those of its command: by

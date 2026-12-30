@@ -327,7 +327,7 @@ fn verified(s: &Sandbox, name: &str, test: &str, out: &str) {
     s.init(name)
         .write(
             &format!("{name}/codeproof.toml"),
-            "[project]\nname = \"p\"\ntest_command = \"git --version\"\n",
+            "[project]\nname = \"p\"\ntest_command = \"echo 1 passed\"\n",
         )
         .write(&format!("{name}/app.py"), APP)
         .write(&format!("{name}/tests/test_app.py"), test)
