@@ -14,7 +14,7 @@
 use crate::model::{LocatedResult, ObservedTests, ResultHints};
 use crate::plain::plain;
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -33,17 +33,26 @@ pub fn parse_observed_tests_in(
     stderr: &str,
     complete: bool,
 ) -> Option<ObservedTests> {
-    parse_plain(root, &plain(stdout), &plain(stderr), complete)
+    parse_plain(root, None, &plain(stdout), &plain(stderr), complete)
 }
 
-/// [`parse_observed_tests_in`] of an output that has been cleaned.
+/// [`parse_observed_tests_in`] of an output of `command` that has been cleaned.
+/// It is empty for a run on another machine or on a copy.
 pub(crate) fn parse_plain(
     root: Option<&Path>,
+    command: Option<&str>,
     stdout: &str,
     stderr: &str,
     complete: bool,
 ) -> Option<ObservedTests> {
-    let mut found = Found::default();
+    let of = root.zip(command).filter(|_| stdout.contains("rootdir: "));
+    let is_far = |(root, command): (&Path, &str)| {
+        command.is_empty() || crate::observed_match::runs_elsewhere(command, root)
+    };
+    let mut found = Found {
+        is_far: of.is_some_and(is_far),
+        ..Found::default()
+    };
     let tap = stdout.contains("TAP version") || stderr.contains("TAP version");
     let binaries = cargo_binaries(stdout, stderr);
     for text in [stdout, stderr] {
@@ -103,6 +112,11 @@ struct Found {
     /// and the paths of the suites that TAP says were skipped as a whole.
     by_place: Vec<(String, Outcome, Place)>,
     skipped_whole: std::collections::HashSet<Place>,
+    /// Whether a test of a Go package only had subtests that were skipped, in
+    /// the last block that has it.
+    hollow: HashMap<(String, String), bool>,
+    /// A `rootdir` that is not here can be one of another machine.
+    is_far: bool,
     /// Skipped subtests that are given by their line.
     skipped_at: Vec<LocatedResult>,
 }
@@ -212,7 +226,7 @@ fn was_here(root: &Path, dir: &Path) -> bool {
     // Below `/home`, there is more than this project.
     let mut above = root.ancestors().skip(1);
     let is_above = above.any(|d| d.ancestors().count() > 2 && dir.starts_with(d));
-    let temp = "/tmp /var/tmp /var/folders /private/tmp /private/var/folders";
+    let temp = "/tmp /var/tmp /var/folders /private/tmp /private/var/folders /dev/shm /run /opt";
     let is_temp = temp.split(' ').any(|d| dir.starts_with(d));
     let is_near = is_above || is_temp || dir.starts_with(std::env::temp_dir());
     is_near && dir.is_absolute() && !dir.exists()
@@ -564,6 +578,7 @@ impl Found {
                 let dir = dir.split(", ").next().unwrap_or(dir).trim();
                 from = root
                     .map(|r| RootDir::new(r, Path::new(dir)))
+                    .filter(|f| !self.is_far || f.beside.as_ref().is_none_or(|b| b.1.exists()))
                     .unwrap_or_default();
                 at_root = root.is_some_and(|r| is_same(r, Path::new(dir)));
                 let there = root.and_then(|_| crate::paths::canonicalize(Path::new(dir)).ok());
@@ -647,6 +662,21 @@ impl Found {
         results.retain(|(n, o)| *o != Outcome::Passed || !skipped.contains(n));
         // A package that is tested again has the same tests again. Two lines
         // of one run are two tests: of `package a` and of `package a_test`.
+        // One whose every subtest was skipped passes, and is as good as skipped
+        // where another block of the package has it, too.
+        let paths: Vec<_> = { results.iter() }
+            .filter(|_| is_text)
+            .map(|(n, o)| (n.clone(), *o != Outcome::Ignored))
+            .collect();
+        for ((name, _), hollow) in paths.iter().zip(crate::observed_match::hollow(&paths, '/')) {
+            let before = self
+                .hollow
+                .insert((package.to_string(), name.clone()), hollow);
+            if before.is_some_and(|before| before != hollow) {
+                self.by_place
+                    .push((name.clone(), Outcome::Ignored, place.clone()));
+            }
+        }
         let before: Vec<bool> = results
             .iter()
             .map(|(n, o)| self.ran.contains(&(package.to_string(), n.clone(), *o)))

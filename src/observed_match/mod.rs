@@ -31,6 +31,7 @@ mod go_build;
 mod identity;
 #[cfg(test)]
 mod letters;
+mod made;
 mod node_spec;
 mod outside;
 mod paths;
@@ -50,6 +51,7 @@ pub(crate) use advice::{
 };
 pub(crate) use finished::Finished;
 pub(crate) use go_build::is_for_one_platform;
+pub(crate) use made::runs_elsewhere;
 pub(crate) use places::{ask_once, files, reading};
 pub(crate) use skips::{CanSkip, Skipped, of as skipped_of, read as read_skips};
 
@@ -1773,23 +1775,30 @@ fn paths_around(seen: &[Seen<'_>]) -> HashSet<String> {
 /// Which passes are of a test whose every subtest was skipped: Go's
 /// `TestA/b` below `TestA`, and node's `b` within `a`.
 fn hollow_passes(seen: &[Seen<'_>]) -> Vec<bool> {
-    const SEP: char = subtests::SEP;
-    let paths: Vec<String> = seen.iter().map(subtests::path_of).collect();
-    let above = |p: &str| -> Vec<usize> { p.match_indices(SEP).map(|(i, _)| i).collect() };
+    let of = seen.iter().map(|r| {
+        let is_sure = r.outcome != Outcome::Ignored && r.both.is_none();
+        (subtests::path_of(r), is_sure)
+    });
+    hollow(&of.collect::<Vec<_>>(), subtests::SEP)
+}
+
+/// Of each path, which has its parts between `sep`, whether there are some
+/// below it and none of these did anything (`false`).
+pub(crate) fn hollow(results: &[(String, bool)], sep: char) -> Vec<bool> {
+    let above = |p: &str| -> Vec<usize> { p.match_indices(sep).map(|(i, _)| i).collect() };
     let mut has: BTreeSet<&str> = BTreeSet::new();
-    for p in &paths {
+    for (p, _) in results {
         has.extend(above(p).into_iter().map(|i| &p[..i]));
     }
     let mut live: BTreeSet<&str> = BTreeSet::new();
-    for (r, p) in seen.iter().zip(&paths) {
-        let is_sure = r.outcome != Outcome::Ignored && r.both.is_none();
-        if is_sure && !has.contains(p.as_str()) {
+    for (p, is_sure) in results {
+        if *is_sure && !has.contains(p.as_str()) {
             live.extend(above(p).into_iter().map(|i| &p[..i]));
         }
     }
-    paths
+    results
         .iter()
-        .map(|p| has.contains(p.as_str()) && !live.contains(p.as_str()))
+        .map(|(p, _)| has.contains(p.as_str()) && !live.contains(p.as_str()))
         .collect()
 }
 

@@ -1107,7 +1107,7 @@ pub(crate) fn names_a_failure(stdout: &str, stderr: &str, known: &BTreeSet<Strin
         let more = s.before.iter().chain(&s.last);
         let more = more.chain(s.go.held.as_ref().map(|(_, sum)| sum));
         s.list.iter().chain(more).any(red) || s.lines.names_a_failure()
-    }) || crate::observed::parse_plain(None, stdout, stderr, true)
+    }) || crate::observed::parse_plain(None, None, stdout, stderr, true)
         .is_some_and(|o| !o.failed.is_empty())
 }
 
@@ -1119,7 +1119,7 @@ pub(crate) fn judge_text(
     stderr: &str,
 ) -> Outcome {
     let said = lines::said(root, stdout, stderr).into_failures(command, root);
-    let mut observed = crate::observed::parse_plain(root, stdout, stderr, true);
+    let mut observed = crate::observed::parse_plain(root, Some(""), stdout, stderr, true);
     judge(command, &said, observed.as_mut())
 }
 

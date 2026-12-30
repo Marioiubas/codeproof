@@ -467,6 +467,13 @@ fn a_go_package_with_two_blocks_credits_no_name_with_a_skip() {
         let sub = format!("{line}    --- {sub}: TestRefund/small (0.00s)\n");
         block(a, said).replace(&line, &sub)
     };
+    let rows = |rows: &[(&str, &str)]| {
+        let sub =
+            |(name, said): &(&str, &str)| format!("    --- {said}: TestRefund/{name} (0.00s)\n");
+        let line = "--- PASS: TestRefund (0.00s)\n";
+        let subs: String = rows.iter().map(sub).collect();
+        block(a, "PASS").replace(line, &format!("{line}{subs}"))
+    };
     let event = |package: &str, action: &str| {
         let begun =
             format!("{{\"Action\":\"run\",\"Package\":\"{package}\",\"Test\":\"TestRefund\"}}\n");
@@ -502,7 +509,28 @@ fn a_go_package_with_two_blocks_credits_no_name_with_a_skip() {
                 with_sub("PASS", "PASS") + &block(a, "SKIP"),
                 false,
             ),
+            // Every row was skipped in one of two, whatever the rows are called.
+            (
+                "other rows",
+                rows(&[("win", "SKIP")]) + &rows(&[("lin", "PASS")]),
+                false,
+            ),
+            (
+                "other rows first",
+                rows(&[("lin", "PASS")]) + &rows(&[("win", "SKIP")]),
+                false,
+            ),
+            (
+                "rows, and none",
+                rows(&[("win", "SKIP")]) + &block(a, "PASS"),
+                false,
+            ),
             // Controls.
+            (
+                "some rows skipped, twice",
+                rows(&[("win", "SKIP"), ("lin", "PASS")]).repeat(2),
+                true,
+            ),
             (
                 "with subtests, twice",
                 with_sub("PASS", "PASS") + &with_sub("PASS", "PASS"),
@@ -570,10 +598,14 @@ const MEMBERS: Files<'_> = &[
     ("b/tests/test_app.py", PY_TWIN),
 ];
 
+const GONE: &str = "/tmp/codeproof-is-not-there/app";
+
 /// Runs each command in `a`, where `pytest` only says that `test_refund`
 /// passed, beside these files. The test must have no credit ("none") where the
 /// command is read and runs both members, the remark that the results may be
-/// those of `b` ("beside") where it is not read, and else neither.
+/// those of `b` ("beside") where it can lead there, and else neither. With `V`
+/// set, pytest has a header with that `rootdir`: "gone" is no credit for one
+/// that is not there, with a reason that names it.
 #[cfg(unix)]
 fn check_remarks(cases: &[(&str, Files<'_>, &str)]) {
     use std::os::unix::fs::PermissionsExt;
@@ -590,8 +622,10 @@ fn check_remarks(cases: &[(&str, Files<'_>, &str)]) {
                 make_executable(&top.join(path));
             }
         }
-        let tool = format!("#!/bin/sh\nprintf 'PASSED {ID}\\n1 passed in 0.01s\\n'\n");
-        for name in ["pytest", "make", "npm", "uv", "pip", "python3"] {
+        let tool = format!(
+            "#!/bin/sh\n[ -z \"$V\" ] || printf '==== test session starts ====\\nrootdir: %s\\n' \"$V\"\nprintf 'PASSED {ID}\\n1 passed in 0.01s\\n'\n"
+        );
+        for name in ["pytest", "make", "npm", "uv", "pip", "python3", "docker"] {
             write(&bin, name, &tool);
             make_executable(&bin.join(name));
         }
@@ -613,8 +647,9 @@ fn check_remarks(cases: &[(&str, Files<'_>, &str)]) {
         let r: serde_json::Value =
             serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
         let r = &r["requirements"][0];
-        let notes = r["limitations"].to_string();
+        let notes = format!("{} {}", r["limitations"], r["reasons"]);
         let is = match r["evidence_level"].as_str() {
+            Some("none") if notes.contains(&format!("`rootdir: {GONE}`")) => "gone",
             Some("tested") if notes.contains("Start the runner in") => "beside",
             Some(level) => level,
             None => "?",
@@ -699,122 +734,173 @@ fn a_script_of_the_project_is_read_whatever_it_is_given() {
     check_remarks(&cases);
 }
 
-// O3: what a target needs was left out when a function or a pattern made its
-// name, so `make test` was known to run nothing.
+// O3: what a target needs was dropped where a pattern or a function makes it,
+// and `make` can do more than is read. Its plain forms are followed. For the
+// rest, the remark is there if anything that `make` reads has the name of the
+// directory beside or makes names.
 // @req(CP-80)
 #[cfg(unix)]
 #[test]
-fn a_makefile_that_is_not_read_whole_has_a_remark() {
+fn make_has_a_remark_when_what_it_reads_can_lead_to_a_directory_beside() {
     let rule = "test-%:\n\tcd $* && pytest -q -rA\n";
+    let own = "test:\n\tcd a && pytest -q -rA\n";
     let made = |head: &str| format!(".PHONY: test\n{head}\n{rule}");
-    let mut files: Vec<(String, &str)> = [
-        // Both members, by what is read.
-        ("PKGS = a b\ntest: $(PKGS:%=test-%)", "none"),
-        ("PKGS = a b\ntest: | $(PKGS:%=test-%)", "none"),
-        ("PKGS = a b\nT = $(PKGS:%=test-%)\ntest: $(T)", "none"),
-        (
-            "PKGS = a b\ntest: $(PKGS:=.test)\n%.test:\n\tcd $* && pytest -q -rA",
-            "none",
-        ),
-        ("test: run-a run-b\nrun-a run-b: run-%: test-%", "none"),
-        (
-            "T = run-a run-b\ntest: $(T)\n$(T): run-%: test-%\n\t@echo done",
-            "none",
-        ),
-        (
-            "test: run-a run-b\nrun-a run-b: run-%:\n\tcd $* && pytest -q -rA",
-            "none",
-        ),
-        // The same by what is not.
-        ("PKGS = a b\ntest: $(addprefix test-,$(PKGS))", "beside"),
-        ("PKGS = a b\ntest: $(patsubst %,test-%,$(PKGS))", "beside"),
-        ("PKGS = a b\ntest: $(foreach p,$(PKGS),test-$(p))", "beside"),
-        ("PKGS = $(shell echo a b)\ntest: $(PKGS:%=test-%)", "beside"),
-        (
-            "test: $(patsubst %/pytest.ini,test-%,$(wildcard */pytest.ini))",
-            "beside",
-        ),
-        (
-            "test: all\n$(foreach p,a b,$(eval all: test-$(p)))",
-            "beside",
-        ),
-    ]
-    .iter()
-    .map(|(head, said)| (made(head), *said))
-    .collect();
-    // Controls: this member alone, and what a target needs is a file.
-    files.extend(
-        [
-            "test: test-a",
-            "PKGS = a\ntest: $(PKGS:%=test-%)",
-            "test: run-a\nrun-a run-b: run-%: test-%",
-            "test: test-a README.md a/src/shop.py $(wildcard a/src/*.py)",
-            "SRC = $(wildcard a/src/*.py a/tests/*.py)\ntest: $(SRC) test-a",
-            "SRC = a/src/shop.py a/pytest.ini\ntest: $(SRC) test-a",
-            "SRC = a/src/shop.py\ntest: $(SRC:.py=.pyc) test-a",
-            "test: test-a $(EXTRA)",
-            "test: export CI = 1\ntest: test-a",
-            "V := 1\ntest: test-a\nother: $(addprefix test-,b)",
-        ]
-        .iter()
-        .map(|head| (made(head), "tested")),
-    );
-    // Lines that are not known, and known ones in other forms.
-    let sides = "ifeq ($(ALL),1)\nT = a\nelse\nT = b\nendif\ntest: test-$(T)";
-    files.extend(
-        [
-            ("test-a test-b: README.md\ntest: test-a test-b", "none"),
-            (".DEFAULT_GOAL := test\ntest: test-a test-b", "none"),
-            ("include\tmk/all.mk", "none"),
-            ("  include mk/*.mk", "none"),
-            ("include mk/top.mk", "none"),
-            ("include mk/no.mk\ntest: test-a", "beside"),
-            ("T != echo a b\ntest: test-a", "beside"),
-            ("test: more\n.DEFAULT:\n\tcd b && pytest -q -rA", "beside"),
-            (".RECIPEPREFIX = >\ntest: test-a\n> @true", "beside"),
-            ("define both\ntest-a test-b\nendef\ntest: $(both)", "beside"),
-            // Either side can be the one.
-            (sides, "none"),
-            // Controls.
-            ("-include mk/no.mk\ntest: test-a", "tested"),
-            ("ifdef CI\nV = 1\nendif\ntest: test-a", "tested"),
-            (".DEFAULT_GOAL := test\n.SILENT:\ntest:: test-a", "tested"),
-        ]
-        .iter()
-        .map(|(head, said)| (made(head), *said)),
-    );
-    let files: Vec<_> = files
-        .iter()
-        .map(|(t, s)| {
-            let all = ("mk/all.mk", "test: test-a test-b\n");
-            let top = ("mk/top.mk", "include mk/all.mk\n");
-            ([("Makefile", t.as_str()), all, top], *s)
+    // Both members, by what is followed.
+    let followed = [
+        "PKGS = a b\ntest: $(PKGS:%=test-%)",
+        "PKGS = a b\ntest: | $(PKGS:%=test-%)",
+        "PKGS = a b\nT = $(PKGS:%=test-%)\ntest: $(T)",
+        "PKGS = a b\ntest: $(PKGS:=.test)\n%.test:\n\tcd $* && pytest -q -rA",
+        "test: run-a run-b\nrun-a run-b: run-%: test-%",
+        "T = run-a run-b\ntest: $(T)\n$(T): run-%: test-%\n\t@echo done",
+        "test: run-a run-b\nrun-a run-b: run-%:\n\tcd $* && pytest -q -rA",
+        ".DEFAULT_GOAL := test\ntest: test-a test-b",
+        // Either side can be the one.
+        "ifeq ($(ALL),1)\nT = a\nelse\nT = b\nendif\ntest: test-$(T)",
+    ];
+    // By a name or a word that is somewhere.
+    let can_lead = [
+        "PKGS = a b\ntest: $(addprefix test-,$(PKGS))",
+        "PKGS = $(shell cat t.txt)\ntest: $(PKGS:%=test-%)",
+        "test: $(patsubst %/pytest.ini,test-%,$(wildcard */pytest.ini))",
+        "test: all\n$(foreach p,a b,$(eval all: test-$(p)))",
+        "test: test-a\nother: test-b",
+        "test-a test-b: README.md\ntest: test-a test-b",
+        "include\tmk/all.mk",
+        "include mk/top.mk",
+        "include mk/no.mk\ntest: test-a",
+        "-include mk/no.mk\ntest: test-a",
+        "T != cat t.txt\ntest: test-a",
+        ".RECIPEPREFIX = >\ntest: test-a\n> @true",
+        "define both\ntest-a\nendef\ntest: $(both)",
+        "SHELL := ./mysh\ntest: test-a",
+        "MAKEFLAGS += --eval=x\ntest: test-a",
+        "test: test-a\nother:\n\t./all.sh",
+        "test: test-a\nother:\n\tcd .. && pytest",
+        "test: test-a\nother:\n\tfor d in *; do (cd $$d && pytest); done",
+        "test: test-a\nother:\n\tcat t.txt | xargs pytest",
+        "test: test-a\nother: go-c\ngo-%:\n\tcd svc-$* && pytest",
+        "PKGS = a b\ntest: $(patsubst %,test-%,$(PKGS))",
+        "PKGS = a b\ntest: $(foreach p,$(PKGS),test-$(p))",
+        "PKGS = $(shell echo a b)\ntest: $(PKGS:%=test-%)",
+        "  include mk/*.mk",
+        "T != echo a b\ntest: test-a",
+        "test: more\n.DEFAULT:\n\tcd b && pytest -q -rA",
+        "define both\ntest-a test-b\nendef\ntest: $(both)",
+        // Also where it leads to this member alone.
+        "PKGS = a\ntest: $(PKGS:%=test-%)",
+        "test: run-a\nrun-a run-b: run-%: test-%",
+        "test: test-a README.md a/src/shop.py $(wildcard a/src/*.py)",
+        "SRC = $(wildcard a/src/*.py a/tests/*.py)\ntest: $(SRC) test-a",
+        "SRC = a/src/shop.py\ntest: $(SRC:.py=.pyc) test-a",
+        "V := 1\ntest: test-a\nother: $(addprefix test-,b)",
+        // Immediate, and another later.
+        "D := b\nX := $(D)\nD := a\ntest: test-$(X)",
+    ];
+    let cannot = [
+        "test: test-a",
+        "test: test-a README.md a/src/shop.py",
+        "SRC = a/src/shop.py a/pytest.ini\ntest: $(SRC) test-a",
+        "test: test-a $(EXTRA)",
+        "test: export CI = 1\ntest: test-a",
+        "ifdef CI\nV = 1\nendif\ntest: test-a",
+        ".DEFAULT_GOAL := test\n.SILENT:\ntest:: test-a",
+        "SHELL := /usr/bin/env bash\n.SHELLFLAGS := -eu -o pipefail -c\ntest: test-a",
+        "MAKEFLAGS += --no-print-directory\ntest: test-a",
+        "V := $(shell git describe --tags)\ntest: test-a",
+        "# Not for `b`, *.\ntest: test-a\nclean:\n\tfind a -name '*.pyc' -delete",
+        "include mk/own.mk\ntest: test-a",
+    ];
+    let said = |all: &[&str], said| -> Vec<_> { all.iter().map(|h| (made(h), said)).collect() };
+    let files = [
+        said(&followed, "none"),
+        said(&can_lead, "beside"),
+        said(&cannot, "tested"),
+    ];
+    let files: Vec<_> = { files.iter().flatten() }
+        .map(|(text, said)| {
+            let files = [
+                ("Makefile", text.as_str()),
+                ("mk/all.mk", "test: test-a test-b\n"),
+                ("mk/top.mk", "include mk/all.mk\n"),
+                ("mk/own.mk", "V = 1\n"),
+                ("mysh", "#!/bin/sh\ncd b && pytest -q -rA\n"),
+                ("all.sh", "#!/bin/sh\ncd b && pytest -q -rA\n"),
+                ("svc-c/tests/test_app.py", PY_TWIN),
+            ];
+            (files, *said)
         })
         .collect();
-    let mut cases: Vec<_> = files
-        .iter()
+    let mut cases: Vec<_> = { files.iter() }
         .map(|(f, s)| ("make -s -C .. test", &f[..], *s))
         .collect();
+    let more = made("test: test-a $(EXTRA)");
+    let more = [("Makefile", &*more), ("other.mk", &*more)];
     let found = "S := $(shell find a -name '*.py')\ntest: $(S)\n\tcd a && pytest -q -rA\nclean:\n\trm -f x\n";
     let found = [("Makefile", found)];
     let maybe = "ifdef CI\nT = lint\nelse\nT =\nendif\ntest: $(T)\n\tcd a && pytest -q -rA\nlint:\n\t@true\n";
     let maybe = [("Makefile", maybe)];
-    let more = made("test: test-a $(EXTRA)");
-    let more = [("Makefile", &*more), ("other.mk", &*more)];
+    let numbers = format!("{own}1:\n\tcd b && pytest -q -rA\n");
+    let numbers = [("Makefile", &*numbers)];
+    let below = [("Makefile", "x:\n"), ("a/Makefile", "test: ; pytest -q\n")];
+    let inner = "D = .\nown:\n\tcd $(D) && pytest -q -rA\nother:\n\tcd ../b && pytest -q\n";
+    let late = "D := ../b\nX := $(D)\nD := .\nlate:\n\tcd $(X) && pytest -q -rA\n";
+    let target = format!("{inner}own: D = ../b\n");
+    let better = "%:\n\tpytest -q -rA\now%:\n\tcd ../b && pytest -q -rA\n";
+    let inner_late = [("a/Makefile", late)];
+    let inner_target = [("a/Makefile", &*target)];
+    let inner_pattern = [("a/Makefile", better)];
+    let inner = [("a/Makefile", inner)];
     cases.extend([
-        ("EXTRA=test-b make -s -C .. test", &more[..], "none"),
+        ("EXTRA=test-b make -s -C .. test", &more[..], "beside"),
+        ("make -s -C .. -f other.mk EXTRA=test-b test", &more, "none"),
         (
             "make -s -C .. --makefile=other.mk EXTRA=test-b test",
             &more,
             "none",
         ),
-        ("make -s -C .. --eval=x test", &more, "beside"),
-        ("make -s -j 4 -C .. test", &more, "tested"),
-        // What it needs is not known, and nothing here goes elsewhere.
-        ("make -s -C .. test", &found[..], "tested"),
+        ("make -s -C .. test", &found, "beside"),
         ("make -s -C .. test", &maybe, "tested"),
+        ("make -s -j 4 -C .. test", &more, "tested"),
+        ("make -s -C .. --eval=x test", &more, "beside"),
+        ("make -s -C .. SHELL=/bin/bash test", &more, "tested"),
+        // A number is a goal, unless an option takes it.
+        ("make -s -C .. 1", &numbers[..], "none"),
+        ("make -s -j 1 -C .. test", &more, "tested"),
+        ("make -s -j$(nproc) -C .. test", &more, "tested"),
+        // The Makefile of the member: a name in it is not enough, unless a
+        // value can be another than the one that is read.
+        ("make -s test", &below, "tested"),
+        ("make -s own", &inner, "tested"),
+        ("D=../b make -s -e own", &inner, "beside"),
+        ("make -s late", &inner_late, "beside"),
+        ("make -s own", &inner_target, "beside"),
+        ("make -s own", &inner_pattern, "beside"),
+        // A `rootdir` says where the results are from.
+        ("V=$PWD make -s -C .. test", &numbers, "tested"),
+        ("make -s -C .. test", &numbers, "beside"),
     ]);
     check_remarks(&cases);
+}
+
+// A `rootdir` below `/tmp` that is gone was taken for a directory of this
+// machine also where the command runs pytest in a container.
+// @req(CP-80)
+#[cfg(unix)]
+#[test]
+fn a_rootdir_of_a_container_is_not_one_that_is_gone() {
+    let v = |rest: &str| format!("V={GONE} {rest}");
+    let commands = ["docker run img pytest -v", "sh d.sh", "sh e.sh"].map(v);
+    let files = [
+        ("a/d.sh", "docker run img pytest -v\n"),
+        ("a/e.sh", "pytest -v\n"),
+    ];
+    let [direct, script, here] = &commands;
+    check_remarks(&[
+        (direct, &files, "beside"),
+        (script, &files, "beside"),
+        (here, &files, "gone"),
+    ]);
 }
 
 // O1: a file that git tracks and an ignore file names was not read, so the

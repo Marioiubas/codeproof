@@ -981,7 +981,7 @@ fn run_baseline_tests(
     // Whether the console says that a test ran, whatever the results files do.
     let on_console = crate::zero_tests::said(Some(root), stdout, stderr).some_ran();
     let expected = expected::Run::read(stdout, stderr);
-    let mut summary = exec.into_summary_in(cmd, Some(root));
+    let mut summary = exec.into_summary_in(cmd, Some(root), workspace.is_some());
     let results_root = workspace.as_ref().map_or(root, |w| w.path());
     let imported =
         crate::results_import::import_new(results_root, &config.project.results, started, &there);
@@ -1830,6 +1830,13 @@ fn evaluate_single_requirement(
                 {
                     per_test_confirmed = false;
                 }
+                if !per_test_confirmed {
+                    let mut gone = obs.hints.rootdirs.iter().filter(|d| !d.exists());
+                    reasons.extend(gone.next().map(|d| format!(
+                        "pytest ran in `rootdir: {}`, which is not there any more, so its results are not taken for those of this project. Run it here, or keep that directory out of `test_command`.",
+                        d.display()
+                    )));
+                }
                 if !failed.is_empty() {
                     reasons.push(format!(
                         "Mapped test(s) reported failing by the runner: {}",
@@ -1923,7 +1930,7 @@ fn evaluate_single_requirement(
         let open = listed(&|t| beside.runners.may_be_elsewhere(t));
         if !others.is_empty() {
             limitations.push(format!(
-                "Where the test command starts the runner could not be read from it, and a directory beside this project has the same test file(s), so these results may be those of that one: {others}. Start the runner in `test_command` itself (`cd svc && pytest`), or use results that give whole paths."
+                "Where the test command starts the runner could not be read from it, and a directory beside this project has the same test file(s), so these results may be those of that one: {others}. Start the runner in `test_command` itself (`cd svc && pytest`), or use results that say where they were made (`pytest -v` with its header, or whole paths). For a command that runs `make`, this is said when the name of that directory is in what `make` reads, or something there that makes names (functions, `*`)."
             ));
         } else if !open.is_empty() {
             limitations.push(format!(

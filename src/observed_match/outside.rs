@@ -26,6 +26,7 @@
 //! remark ([`Outside::may_be_elsewhere`]), and makes a path unclear that is
 //! there twice if the command names a place outside ([`Start::strays`]).
 
+use super::made::Made;
 use super::parts;
 use super::starts::{MAX_BESIDE, Start, starts_of};
 use crate::language::Language;
@@ -81,6 +82,8 @@ pub(super) struct Outside {
     /// the top of the repository, and what the project lies in.
     tops: Vec<PathBuf>,
     starts: Vec<Start>,
+    /// What `make` can lead to, if it runs.
+    made: Option<Made>,
     /// The `rootdir` of each run of pytest that says so, as far as it is here.
     rootdirs: BTreeSet<PathBuf>,
     /// The results are from a file that the runner wrote.
@@ -151,7 +154,10 @@ impl Outside {
         let Some(root) = root.and_then(|r| crate::paths::canonicalize(r).ok()) else {
             return Self::default();
         };
-        let mut starts = command.map_or_else(Vec::new, |c| starts_of(c, &root));
+        let command = command.unwrap_or_default();
+        let (mut starts, makefiles) = starts_of(command, &root);
+        let is_made = !makefiles.is_empty();
+        let made = is_made.then(|| Made::new(command, &root, makefiles));
         for s in &mut starts {
             let away = s.given.iter();
             let away = away.filter(|g| !g.starts_with(&root) && g.is_dir());
@@ -173,6 +179,7 @@ impl Outside {
             root: Some(root),
             tops,
             starts,
+            made,
             ..Self::default()
         }
     }
@@ -304,12 +311,11 @@ impl Outside {
     }
 
     /// Whether a runner of `lang` starts in a place that cannot be told, or
-    /// may be started by a Makefile that is not read whole, or by what else is
-    /// not read when none is known to start here.
+    /// may be started by what is not read, and none is known to start here.
     fn is_unsure(&self, lang: Language) -> bool {
         let Some(root) = &self.root else { return false };
         let mut of = self.starts.iter().filter(|s| s.runs(lang));
-        if self.starts.iter().any(|s| s.unread) || of.clone().any(|s| s.dir.is_none()) {
+        if of.clone().any(|s| s.dir.is_none()) {
             return true;
         }
         let is_here = of.clone().any(|s| s.known && !s.is_outside(root));
@@ -320,9 +326,26 @@ impl Outside {
     /// Whether what is said of a test in `file` can be of one in a directory
     /// beside the project, for all that the command says.
     pub fn may_be_beside(&self, file: &str, lang: Language) -> bool {
+        // The header of pytest says where all of them were made.
+        let is_told = self.placed && !self.in_file && !self.rootdirs.is_empty();
         !matches!(lang, Language::Rust | Language::Go)
-            && self.is_unsure(lang)
-            && self.is_beside(file)
+            && match self.is_unsure(lang) {
+                true => self.is_beside(file),
+                false => !(is_told && lang == Language::Python) && self.is_made(file),
+            }
+    }
+
+    /// Whether `make` can lead to a directory beside the project with `file`.
+    fn is_made(&self, file: &str) -> bool {
+        let (Some(root), Some(made)) = (&self.root, &self.made) else {
+            return false;
+        };
+        let is_one = |f: &PathBuf| {
+            let way = root.ancestors().find_map(|a| f.strip_prefix(a).ok());
+            let first = way.and_then(|w| w.components().next());
+            first.is_none_or(|n| made.can_lead_to(&n.as_os_str().to_string_lossy()))
+        };
+        self.twins(file).iter().any(is_one)
     }
 
     /// Whether a runner of `lang` is given what is put together when it runs,

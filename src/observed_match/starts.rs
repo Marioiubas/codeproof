@@ -12,6 +12,7 @@ use crate::listing::{
 };
 use crate::run_outcome::{By, tests_of};
 use crate::shell::{Chain, Command, Word, commands};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -39,8 +40,6 @@ pub(super) struct Start {
     /// The directories that a path in its results can start in. Of pytest it
     /// is the `rootdir`: see [`super::rootdir`].
     pub from: Vec<PathBuf>,
-    /// A Makefile that was not read whole: it can start any runner.
-    pub unread: bool,
     /// It runs all that is there, and that alone.
     pub is_whole: bool,
 }
@@ -58,15 +57,16 @@ pub(super) const MAX_BESIDE: usize = 2000;
 /// another, forty times, is more than any machine has.
 const MAX_MADE: usize = 1 << 20;
 
-/// What `command` starts in `root`.
-pub(super) fn starts_of(command: &str, root: &Path) -> Vec<Start> {
+/// What `command` starts in `root`, and the Makefiles that it gives `make`,
+/// each with the directory it runs in.
+pub(super) fn starts_of(command: &str, root: &Path) -> (Vec<Start>, Vec<(PathBuf, String)>) {
     let mut walk = Walk {
         root: root.to_path_buf(),
         args: Some(String::new()),
         ..Walk::default()
     };
     walk.text(command, false, Some(root.to_path_buf()), 0);
-    walk.starts
+    (walk.starts, walk.makefiles)
 }
 
 impl Start {
@@ -106,6 +106,7 @@ struct Walk {
     root: PathBuf,
     texts: usize,
     starts: Vec<Start>,
+    makefiles: Vec<(PathBuf, String)>,
     /// The packages of each workspace: their names and directories.
     packages: HashMap<PathBuf, Vec<(String, PathBuf)>>,
     /// The variables that the command sets for all that comes after. With two
@@ -912,64 +913,57 @@ impl Walk {
 
     /// The recipes of what `make` is to make.
     fn make(&mut self, words: &[Word], here: Dir, depth: usize) {
-        /// Those that change nothing of what is run where, and those with a
-        /// directory or a file.
-        static OPTIONS: std::sync::LazyLock<[regex::Regex; 2]> = std::sync::LazyLock::new(|| {
-            let long = "silent|quiet|keep-going|always-make|trace|jobs|(no-)?print-directory";
-            [
-                format!(r"^(-[skBiwrRS]*(j\d*|O\w*)?|--({long}|output-sync)(=.*)?|\d+)$"),
-                "^(?:-[skBiwrRS]*|--)(C|directory|f|file|makefile)=?(.*)$".to_string(),
-            ]
-            .map(|p| regex::Regex::new(&p).expect("a valid pattern"))
+        /// `-C ..`, `-sC..`, `--file=x`
+        static PLACE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            let place = "^(?:-[skeBiwrRSq]*|--)(C|directory|f|file|makefile)=?(.*)$";
+            regex::Regex::new(place).expect("a valid pattern")
         });
-        let (mut here, mut files, mut goals) = (here, Vec::new(), Vec::new());
-        let (mut vars, mut is_known) = (BTreeMap::new(), true);
-        let mut words = words.iter();
+        let (mut here, mut file, mut goals) = (here, None, Vec::new());
+        let mut vars = BTreeMap::new();
+        let mut words = words.iter().peekable();
         while let Some(w) = words.next() {
-            if OPTIONS[0].is_match(&w.text) {
-                continue;
-            }
-            if let Some(c) = OPTIONS[1].captures(&w.text) {
-                let mut value = w.clone();
-                match &c[2] {
-                    "" => value = words.next().cloned().unwrap_or_default(),
-                    rest => value.text = rest.to_string(),
+            if let Some(c) = PLACE.captures(&w.text) {
+                let value = match &c[2] {
+                    "" => words.next().cloned(),
+                    value => Some(Word::new(value)),
+                };
+                match &c[1] {
+                    "C" | "directory" => here = value.and_then(|to| go(here.as_ref()?, &to)),
+                    _ => file = value.map(|w| w.text),
                 }
-                match c[1].starts_with('f') || &c[1] == "makefile" {
-                    true => files.push(value.text),
-                    false => here = here.and_then(|h| go(&h, &value)),
-                }
+            } else if matches!(&*w.text, "-n" | "--dry-run" | "--just-print") {
+                return;
+            } else if matches!(&*w.text, "-j" | "--jobs" | "-l" | "--load-average") {
+                // A number is a goal, too, but not here.
+                words.next_if(|n| n.text.parse::<f32>().is_ok());
             } else if let Some((name, value)) = setting(w) {
                 vars.insert(name.to_string(), value.to_string());
-            } else if w.text.starts_with('-') {
-                is_known = false;
-            } else {
+            } else if !w.text.starts_with('-') {
                 goals.push(w.text.clone());
             }
         }
-        self.texts += 1;
-        let Some(dir) = here.filter(|_| self.texts <= MAX_TEXTS) else {
+        let Some(dir) = here else {
             return self.unknown();
         };
         let names = ["GNUmakefile", "makefile", "Makefile"];
-        let texts: Option<Vec<String>> = match files.is_empty() {
-            true => names
-                .iter()
-                .find_map(|n| read(&dir.join(n)))
-                .map(|t| vec![t]),
-            false => files.iter().map(|f| read(&dir.join(f))).collect(),
-        };
+        let there = names.iter().find(|n| dir.join(n).is_file());
+        let file = file.unwrap_or_else(|| there.unwrap_or(&names[0]).to_string());
+        let text = read(&dir.join(&file));
+        self.makefiles.push((dir.clone(), file));
+        self.texts += 1;
+        if self.texts > MAX_TEXTS {
+            return self.unknown();
+        }
         vars.insert("CURDIR".to_string(), dir.to_string_lossy().into_owned());
-        let made = texts.map(|t| Makefile::read(&dir, &t, vars, &self.vars));
+        // One shell then runs all lines, and those of one target only.
+        let is_one = |t: &String| t.lines().any(|l| l.starts_with(".ONESHELL"));
+        if text.as_ref().is_some_and(is_one) {
+            return self.unknown();
+        }
+        let made = text.map(|t| Makefile::read(&with_included(&t, &dir), vars, &self.vars));
         let recipes = made.as_ref().and_then(|m| m.recipes(&goals));
-        let is_over = made.as_ref().is_some_and(|m| m.left.get() == 0);
-        let unread = is_over || !is_known || made.as_ref().is_some_and(|m| m.unread.get());
-        self.starts.extend(unread.then(|| Start {
-            unread,
-            ..Start::default()
-        }));
-        if is_over {
-            return;
+        if made.as_ref().is_some_and(|m| m.left.get() == 0) {
+            return self.unknown();
         }
         let Some(recipes) = recipes else {
             return self.other(Some(dir));
@@ -1271,7 +1265,7 @@ fn is_installed(word: &str) -> bool {
 
 /// The text of a file that a shell runs. A launcher that pip writes for a long
 /// path is Python behind its first two lines.
-fn shell_script(path: &Path) -> Option<String> {
+pub(super) fn shell_script(path: &Path) -> Option<String> {
     let text = read(path)?;
     let mut lines = text.lines();
     let first = lines.next().unwrap_or_default();
@@ -1330,12 +1324,6 @@ pub(super) fn files_or_dirs(dir: &Path, word: &str) -> Vec<PathBuf> {
             .into_iter()
             .collect();
     }
-    let found = found_by(dir, word).into_iter();
-    found.filter_map(|f| real(dir.join(f))).collect()
-}
-
-/// What a pattern of the shell finds, as it is written: from `dir`.
-fn found_by(dir: &Path, word: &str) -> Vec<String> {
     let mut found = vec![dir.to_path_buf()];
     let mut left = MAX_BESIDE;
     for part in Path::new(word).components() {
@@ -1358,9 +1346,7 @@ fn found_by(dir: &Path, word: &str) -> Vec<String> {
         found = below.map(|e| e.path()).collect();
         left = left.saturating_sub(found.len());
     }
-    let found = found.iter().filter(|f| f.exists());
-    let found = found.map(|f| f.strip_prefix(dir).unwrap_or(f).to_string_lossy());
-    found.map(|f| f.replace('\\', "/")).collect()
+    found.into_iter().filter_map(real).collect()
 }
 
 /// The file or package of a dotted name of Python, which can have a class and
@@ -1375,46 +1361,36 @@ fn module(dir: &Path, name: &str) -> Option<PathBuf> {
     })
 }
 
-/// Where the targets of a rule end: at a `:` that is in no `$(…)`.
-fn target_end(line: &str) -> Option<usize> {
-    let mut open = 0_usize;
-    line.char_indices().find_map(|(i, c)| {
-        match c {
-            '(' | '{' => open += 1,
-            ')' | '}' => open = open.saturating_sub(1),
-            // `C:/x` of Windows.
-            ':' if open == 0 && !line[i + 1..].starts_with(['/', '\\']) => return Some(i),
-            _ => {}
+/// A Makefile with the text of those that it includes, where these are named.
+fn with_included(text: &str, dir: &Path) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut left = MAX_FILE as usize;
+    for line in text.lines() {
+        out.push_str(line);
+        out.push('\n');
+        let of = ["include ", "-include ", "sinclude "];
+        let files = of.iter().find_map(|w| line.strip_prefix(w));
+        for file in files.unwrap_or_default().split_whitespace() {
+            if left > 0
+                && let Some(text) = read(&dir.join(file))
+            {
+                left = left.saturating_sub(text.len() + 1000);
+                out.push_str(&text);
+                out.push('\n');
+            }
         }
-        None
-    })
+    }
+    out
 }
 
-/// What `%` of a pattern is in `word`.
-fn stem_of<'a>(pattern: &str, word: &'a str) -> Option<&'a str> {
-    let (before, after) = pattern.split_once('%')?;
-    word.strip_prefix(before)?.strip_suffix(after)
-}
-
-/// What a target needs, its recipe, and what `$*` is in it.
-type Rule = (Vec<String>, Vec<String>, String);
-
-/// The rules of a Makefile. It is read as far as each line that is no recipe
-/// has one of a few plain forms: a variable that is set, a rule, `include`,
-/// `export`, a condition. With any other line it is not known what it does.
+/// The rules of a Makefile, as far as they are plain.
 struct Makefile {
-    dir: PathBuf,
     vars: BTreeMap<String, String>,
     /// Those that its recipes see.
     exported: BTreeMap<String, String>,
-    rules: BTreeMap<String, Rule>,
-    /// The targets with a `%`.
-    patterns: BTreeSet<String>,
+    /// What each is made of, and its recipe.
+    rules: BTreeMap<String, (Vec<String>, Vec<String>)>,
     first: Option<String>,
-    /// Something in it, or that a goal needs, was not read.
-    unread: Cell<bool>,
-    /// In a recipe, `$(wildcard …)` is left for what looks at its words.
-    in_recipe: Cell<bool>,
     /// How much of [`MAX_MADE`] is left. With none it is not known what it does.
     left: Cell<usize>,
 }
@@ -1422,48 +1398,20 @@ struct Makefile {
 impl Makefile {
     /// `set` are the variables that the command gives it, and `env` those that
     /// were set before.
-    fn read(
-        dir: &Path,
-        texts: &[String],
-        set: BTreeMap<String, String>,
-        env: &BTreeMap<String, String>,
-    ) -> Self {
-        /// `T ?= a`, `export T = a`, and `test: T = a` for one target.
-        static SET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            let set = r"^(?:([^=:]+):\s*)?(export\s+)?([\w.-]+)\s*(\+|\?|!|:{1,3})?=\s*(.*)$";
-            regex::Regex::new(set).expect("a valid pattern")
-        });
-        let asked = |name: &str| format!("$${{{name}}}");
-        let of_env = env.iter().map(|(name, is)| {
-            let is_one = !is.contains([' ', '$', '`']);
-            (name.clone(), if is_one { is.clone() } else { asked(name) })
-        });
+    fn read(text: &str, set: BTreeMap<String, String>, env: &BTreeMap<String, String>) -> Self {
+        let text = text.replace("\\\r\n", " ").replace("\\\n", " ");
         let mut out = Self {
-            dir: dir.to_path_buf(),
-            vars: of_env.chain(set.clone()).collect(),
+            vars: set.clone(),
             exported: set.clone(),
             rules: BTreeMap::new(),
-            patterns: BTreeSet::new(),
             first: None,
-            unread: Cell::new(
-                env.keys()
-                    .any(|n| n.starts_with("MAKE") || n == "GNUMAKEFLAGS"),
-            ),
-            in_recipe: Cell::new(false),
             left: Cell::new(MAX_MADE),
         };
-        // The next line is the last.
-        let lines_of = |text: &String| -> Vec<String> {
-            let text = text.replace("\\\r\n", " ").replace("\\\n", " ");
-            text.lines().rev().map(String::from).collect()
-        };
-        let mut lines: Vec<String> = texts.iter().rev().flat_map(lines_of).collect();
-        let mut files_left = MAX_TEXTS;
         let mut open: Vec<String> = Vec::new();
         // How many conditions are open, and what was set under one.
         let (mut ifs, mut by_chance) = (0_usize, BTreeSet::new());
-        while let Some(line) = lines.pop() {
-            if let Some(recipe) = line.strip_prefix('\t').filter(|_| !open.is_empty()) {
+        for line in text.lines() {
+            if let Some(recipe) = line.strip_prefix('\t') {
                 for t in &open {
                     if !out.has(recipe.len()) {
                         return out;
@@ -1473,143 +1421,80 @@ impl Makefile {
                 }
                 continue;
             }
-            let line = line.split(" #").next().unwrap_or(&line).trim();
+            let line = line.split(" #").next().unwrap_or(line).trim_end();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let word = line.split([' ', '\t', '(']).next().unwrap_or_default();
-            let rest = line[word.len()..].trim();
-            match word {
-                "ifdef" | "ifndef" | "ifeq" | "ifneq" => ifs += 1,
-                "endif" => ifs = ifs.saturating_sub(1),
-                "else" => {}
+            let line = line.trim_start();
+            match line.split([' ', '\t', '(']).next() {
+                Some("ifdef" | "ifndef" | "ifeq" | "ifneq") => ifs += 1,
+                Some("endif") => ifs = ifs.saturating_sub(1),
+                Some("else") => {}
                 _ => open.clear(),
             }
-            if let Some(c) = SET.captures(line) {
-                let (sign, name) = (c.get(4).map_or("", |s| s.as_str()), &c[3]);
-                let value = &c[5];
-                let is_plain = match name {
-                    "SHELL" => value.ends_with("sh"),
-                    ".DEFAULT_GOAL" | ".SHELLFLAGS" => true,
-                    name => !name.starts_with('.') && name != "MAKEFLAGS",
-                };
-                if !is_plain || sign == "!" {
-                    out.unread.set(true);
+            let plain = |s: &str| {
+                let s = s.trim().trim_end_matches([':', '?', '+', '!']).trim();
+                (!s.is_empty() && !s.contains([' ', ':', '\t'])).then(|| s.to_string())
+            };
+            if let Some((name, value)) = line.split_once('=')
+                && let Some(name) = plain(name.trim_start_matches("export "))
+            {
+                let sign = line.split_once('=').map_or("", |(n, _)| n).trim_end();
+                let is_other = sign.ends_with('?');
+                let has_one = env.contains_key(&name) || out.vars.contains_key(&name);
+                if line.starts_with("export ") && !(is_other && has_one) {
+                    let value = out.put_in(value.trim(), ("", ""));
+                    out.exported.entry(name.clone()).or_insert(value);
                 }
-                let (is_other, before) = (sign == "?", out.vars.get(name).cloned());
-                if c.get(2).is_some() && !(is_other && before.is_some()) {
-                    let value = out.put_in(value, ("", ""));
-                    out.exported.entry(name.to_string()).or_insert(value);
+                if !set.contains_key(&name) {
+                    let before = out.vars.get(&name).cloned();
+                    if is_other && before.is_some() && !by_chance.contains(&name) {
+                        continue;
+                    }
+                    let more = before.as_ref().filter(|_| sign.ends_with('+'));
+                    let value = format!("{} {value}", more.map_or("", String::as_str));
+                    let mut value = value.trim().to_string();
+                    // The shell is asked for it, with each value it can have.
+                    let asked = format!("$${{{name}}}");
+                    if let Some(before) = before.filter(|b| *b != value && (ifs > 0 || is_other)) {
+                        let all = out.exported.get(&name).cloned();
+                        let all = all.unwrap_or_else(|| out.put_in(&before, ("", "")));
+                        let all = format!("{all} {}", out.put_in(&value, ("", "")));
+                        out.exported.insert(name.clone(), all);
+                        value = asked;
+                    } else if let Some(is) = env.get(&name).filter(|_| is_other) {
+                        let is_one = !is.contains([' ', '$', '`']);
+                        value = if is_one { is.clone() } else { asked };
+                    }
+                    if ifs > 0 {
+                        by_chance.insert(name.clone());
+                    } else if !is_other {
+                        by_chance.remove(&name);
+                    }
+                    out.vars.insert(name, value);
                 }
-                let has_one = is_other && before.is_some() && !by_chance.contains(name);
-                if has_one || set.contains_key(name) {
-                    continue;
-                }
-                let more = before.as_ref().filter(|_| sign == "+");
-                let value = format!("{} {value}", more.map_or("", String::as_str));
-                let mut value = value.trim().to_string();
-                let is_sure = ifs == 0 && c.get(1).is_none();
-                // The shell is asked for it, with each value it can have.
-                if let Some(before) = before.filter(|b| *b != value && (!is_sure || is_other)) {
-                    let all = out.exported.get(name).cloned();
-                    let all = all.unwrap_or_else(|| out.put_in(&before, ("", "")));
-                    let all = format!("{all} {}", out.put_in(&value, ("", "")));
-                    out.exported.insert(name.to_string(), all);
-                    value = asked(name);
-                }
-                if !is_sure {
-                    by_chance.insert(name.to_string());
-                } else if !is_other {
-                    by_chance.remove(name);
-                }
-                out.vars.insert(name.to_string(), value);
                 continue;
             }
-            match word {
-                "ifdef" | "ifndef" | "ifeq" | "ifneq" | "else" | "endif" => continue,
-                "include" | "-include" | "sinclude" => {
-                    let names = out.put_in(rest, ("", ""));
-                    let mut found: Vec<String> = Vec::new();
-                    for name in names.split_whitespace().filter(|n| !is_unset(n)) {
-                        let of = found_by(dir, name);
-                        // One that is not there can be made by a rule.
-                        if of.is_empty() && word == "include" || name.contains('$') {
-                            out.unread.set(true);
-                        }
-                        found.extend(of);
-                    }
-                    for file in found.iter().rev() {
-                        match read(&dir.join(file)).filter(|_| files_left > 0) {
-                            Some(text) => lines.extend(lines_of(&text)),
-                            None => out.unread.set(true),
-                        }
-                        files_left = files_left.saturating_sub(1);
-                    }
-                    continue;
-                }
-                "export" => {
-                    let all = rest.is_empty().then(|| out.vars.keys().cloned().collect());
-                    let names = rest.split_whitespace().map(String::from);
-                    for name in all.unwrap_or_else(|| names.collect::<Vec<_>>()) {
-                        if let Some(value) = out.vars.get(&name) {
-                            let value = out.put_in(value, ("", ""));
-                            out.exported.entry(name).or_insert(value);
-                        }
-                    }
-                    continue;
-                }
-                "define" => while lines.pop().is_some_and(|l| l.trim() != "endef") {},
-                _ => {}
-            }
-            let rule = target_end(line).map(|at| line.split_at(at));
-            let Some((targets, needs)) = rule.filter(|_| word != "define") else {
-                out.unread.set(true);
+            let Some((targets, rest)) = line.split_once(':') else {
                 continue;
             };
-            let needs = needs.trim_start_matches(':');
-            let (needs, recipe) = needs.split_once(';').unwrap_or((needs, ""));
-            // `$(ALL): test-%: run-%`: what `%` is, each target says.
-            let (pattern, needs) = match target_end(needs).map(|at| needs.split_at(at)) {
-                Some((pattern, needs)) => (out.put_in(pattern, ("", "")), &needs[1..]),
-                None => (String::new(), needs),
-            };
-            let targets = out.put_in(targets, ("", ""));
-            let is_set = needs.split_once('=').is_some_and(|(n, _)| !n.contains('$'));
-            if is_set || targets.ends_with('&') || targets.contains('$') {
-                out.unread.set(true);
-            }
-            for t in targets.split_whitespace() {
-                if !is_plain_target(t) {
-                    out.unread.set(true);
-                }
-                if t == ".ONESHELL" {
-                    // One shell then runs all lines, and those of one target only.
-                    out.left.set(0);
-                    return out;
-                }
-                if t.contains('%') {
-                    out.patterns.insert(t.to_string());
-                } else if out.first.is_none() && !t.starts_with('.') {
+            let rest = rest.trim_start_matches(':');
+            let (needs, recipe) = rest.split_once(';').unwrap_or((rest, ""));
+            // `$(ALL): test-%: run-%` is taken for the rule of `test-%`.
+            let of_each = needs.split_once(':');
+            let of_each = of_each.filter(|(p, _)| p.contains('%') && !p.contains('$'));
+            let (targets, needs) = of_each.unwrap_or((targets, needs));
+            for t in out.put_in(targets, ("", "")).split_whitespace() {
+                if out.first.is_none() && !t.starts_with('.') && !t.contains('%') {
                     out.first = Some(t.to_string());
                 }
                 if !out.has(t.len()) {
                     return out;
                 }
-                let stem = stem_of(pattern.trim(), t).unwrap_or_default();
                 let needs = out.put_in(needs, (t, ""));
                 let needs = needs.split_whitespace().filter(|n| *n != "|");
-                let filled = |n: &str| match pattern.is_empty() {
-                    true => n.to_string(),
-                    false => n.replacen('%', stem, 1),
-                };
-                let needs: Vec<String> = needs.map(filled).collect();
-                if !out.has(needs.iter().map(String::len).sum()) {
-                    return out;
-                }
+                let needs: Vec<String> = needs.map(String::from).collect();
                 let of = out.rules.entry(t.to_string()).or_default();
-                if !stem.is_empty() {
-                    of.2 = stem.to_string();
-                }
                 of.0.extend(needs);
                 of.1.extend((!recipe.trim().is_empty()).then(|| recipe.trim().to_string()));
                 open.push(t.to_string());
@@ -1666,51 +1551,13 @@ impl Makefile {
             let name = start.find(|(_, c)| *c == close);
             let name = name.map(|(n, _)| &rest[1..=n]);
             let value = match name {
-                Some("MAKE") => Some("make"),
-                Some(name) => self.vars.get(name).map(String::as_str),
+                Some("MAKE") => Some(Cow::from("make")),
+                Some(name) => self.value(name, depth),
                 None => None,
             };
-            // `$(PKGS:%=test-%)`, `$(PKGS:=.test)`, `$(wildcard */x)`
-            let changed = name.and_then(|n| {
-                let (of, how) = n.split_once(':')?;
-                Some((self.vars.get(of)?.as_str(), how.split_once('=')?))
-            });
-            let files = name.filter(|_| !self.in_recipe.get());
-            let files = files.and_then(|n| n.strip_prefix("wildcard "));
-            let of = files.or(changed.map(|c| c.0)).filter(|_| depth < 8);
-            if let (Some(name), Some(of)) = (name, of) {
-                let mut words = String::new();
-                self.expand(of, (target, stem), depth + 1, &mut words);
-                let whole = |s: &str| match s.contains('%') {
-                    true => s.to_string(),
-                    false => format!("%{s}"),
-                };
-                let how = changed.map(|(_, (from, to))| (whole(from), whole(to)));
-                let made = |w: &str| match &how {
-                    Some((from, to)) => {
-                        let made = stem_of(from, w).map(|stem| to.replacen('%', stem, 1));
-                        vec![made.unwrap_or_else(|| w.to_string())]
-                    }
-                    None => found_by(&self.dir, w),
-                };
-                // What is not read stays so.
-                let is_open =
-                    |(from, to): &(String, String)| from.contains('$') || to.contains('$');
-                if !words.contains('$') && !how.as_ref().is_some_and(is_open) {
-                    for made in words.split_whitespace().flat_map(made) {
-                        if !self.has(made.len()) {
-                            return;
-                        }
-                        *out += &(made + " ");
-                    }
-                    out.truncate(out.trim_end_matches(' ').len());
-                    rest = &rest[name.len() + 2..];
-                    continue;
-                }
-            }
             match (name, value) {
                 (Some(name), Some(value)) if depth < 8 => {
-                    self.expand(value, (target, stem), depth + 1, out);
+                    self.expand(&value, (target, stem), depth + 1, out);
                     rest = &rest[name.len() + 2..];
                 }
                 // One that is not set. The shell can have it.
@@ -1727,99 +1574,68 @@ impl Makefile {
         }
     }
 
+    /// What a variable is, also `PKGS:%=test-%` and `PKGS:=.test`.
+    fn value(&self, name: &str, depth: usize) -> Option<Cow<'_, str>> {
+        let Some((of, how)) = name.split_once(':') else {
+            return self.vars.get(name).map(Cow::from);
+        };
+        let (from, to) = how.split_once('=').filter(|_| depth < 8)?;
+        let mut words = String::new();
+        self.expand(self.vars.get(of)?, ("", ""), depth + 1, &mut words);
+        let (before, after) = from.split_once('%').unwrap_or(("", from));
+        let made = words.split_whitespace().map(|w| {
+            let stem = w.strip_prefix(before).and_then(|w| w.strip_suffix(after));
+            match (stem, to.contains('%')) {
+                (Some(stem), true) => to.replacen('%', stem, 1),
+                (Some(stem), false) if !from.contains('%') => format!("{stem}{to}"),
+                (Some(_), false) => to.to_string(),
+                (None, _) => w.to_string(),
+            }
+        });
+        // A function in it stays as it is.
+        let is_plain = !words.contains('$') && self.has(words.len() + to.len() * 9);
+        is_plain.then(|| Cow::from(made.collect::<Vec<_>>().join(" ")))
+    }
+
     /// The lines that are run for these goals, `None` if one is not there.
     fn recipes(&self, goals: &[String]) -> Option<Vec<String>> {
-        self.in_recipe.set(true);
         let mut out = Vec::new();
         let mut done = BTreeSet::new();
-        let first = self.vars.get(".DEFAULT_GOAL");
-        let first = first.map(|goal| self.put_in(goal, ("", "")));
-        let first: Vec<String> = first.or(self.first.clone()).into_iter().collect();
+        let first = self.first.clone().into_iter().collect::<Vec<_>>();
         let goals = if goals.is_empty() { &first } else { goals };
         for goal in goals {
-            if self.rules_of(goal).is_empty() {
-                return None;
-            }
+            self.rule(goal)?;
             self.add(goal, &mut done, &mut out);
-        }
-        // One that is not known can be any that was not run, of which those that
-        // go to another directory matter.
-        let leaves = |line: &String| {
-            ["cd ", "-C", "..", "--dir"]
-                .iter()
-                .any(|w| line.contains(w))
-        };
-        let mut others = self.rules.iter().filter(|(name, _)| !done.contains(*name));
-        if done.contains("$") && others.any(|(_, rule)| rule.1.iter().any(leaves)) {
-            self.unread.set(true);
         }
         (!goals.is_empty()).then_some(out)
     }
 
-    /// The rules of a goal: its own, and where that has no recipe the pattern
-    /// that it fits, `test-%` for `test-web`.
-    fn rules_of<'a>(&'a self, goal: &'a str) -> Vec<(&'a Rule, &'a str)> {
-        let own = self.rules.get(goal);
-        let mut out: Vec<_> = own.iter().map(|rule| (*rule, &*rule.2)).collect();
-        if own.is_none_or(|rule| rule.1.is_empty()) {
-            let like = self.patterns.iter().filter_map(|p| {
-                let stem = stem_of(p, goal).filter(|s| !s.is_empty())?;
-                Some((self.rules.get(p)?, stem))
-            });
-            let before = out.len();
-            out.extend(like);
-            // Which of several `make` takes is not worked out.
-            if out.len() > before + 1 {
-                self.unread.set(true);
-            }
+    /// What a goal needs, its recipe, and what `$*` is: `test-%` makes
+    /// `test-web`.
+    fn rule<'a>(&'a self, goal: &'a str) -> Option<(&'a [String], &'a [String], &'a str)> {
+        if let Some((needs, recipe)) = self.rules.get(goal) {
+            return Some((needs, recipe, ""));
         }
-        out
+        self.rules.iter().find_map(|(name, (needs, recipe))| {
+            let (before, after) = name.split_once('%')?;
+            let stem = goal.strip_prefix(before)?.strip_suffix(after)?;
+            (!stem.is_empty()).then_some((&needs[..], &recipe[..], stem))
+        })
     }
 
-    /// What is run for `goal`. One without a rule is a file.
     fn add(&self, goal: &str, done: &mut BTreeSet<String>, out: &mut Vec<String>) {
-        if done.contains(goal) {
+        if done.len() > 200 || !done.insert(goal.to_string()) {
             return;
         }
-        let rules = self.rules_of(goal);
-        if rules.is_empty() {
+        let Some((needs, recipe, stem)) = self.rule(goal) else {
             return;
+        };
+        for n in needs {
+            self.add(&n.replace('%', stem), done, out);
         }
-        if done.len() > 200 {
-            return self.unread.set(true);
-        }
-        done.insert(goal.to_string());
-        for ((needs, _, _), stem) in &rules {
-            for n in needs {
-                let n = n.replace('%', stem);
-                if n.contains('$') && !is_unset(&n) {
-                    done.insert("$".to_string());
-                }
-                self.add(&n, done, out);
-            }
-        }
-        for ((_, recipe, _), stem) in &rules {
-            for line in recipe {
-                let line = line.trim_start_matches(['@', '-', '+', ' ']);
-                out.push(self.put_in(line, (goal, stem)));
-            }
+        for line in recipe {
+            let line = line.trim_start_matches(['@', '-', '+', ' ']);
+            out.push(self.put_in(line, (goal, stem)));
         }
     }
-}
-
-/// Whether a word is a variable that nothing sets: `${EXTRA:-}`.
-fn is_unset(word: &str) -> bool {
-    word.starts_with("${") && word.ends_with(":-}")
-}
-
-/// Whether a target has no meaning of its own for `make`, or one that changes
-/// nothing of what is run: `.DEFAULT`, `.SECONDEXPANSION`, `.c.o` have one.
-fn is_plain_target(name: &str) -> bool {
-    const PLAIN: &str = " .PHONY .SILENT .PRECIOUS .INTERMEDIATE .SECONDARY .NOTPARALLEL \
-        .DELETE_ON_ERROR .POSIX .IGNORE .SUFFIXES ";
-    let Some(own) = name.strip_prefix('.').filter(|n| !n.contains('/')) else {
-        return true;
-    };
-    let is_own = own.starts_with(|c: char| c.is_ascii_uppercase()) || own.contains('.');
-    !is_own || PLAIN.contains(&format!(" {name} "))
 }

@@ -1062,7 +1062,8 @@ impl Titles {
             .made
             .iter()
             .filter(|m| m.loose || m.path.iter().any(is_in));
-        let has = || held.any(|m| m.title().is_none_or(|t| t == title));
+        let like = |m: &Made| m.title.is_empty() || fits_pattern(title, &m.title);
+        let has = || held.any(|m| m.title().map_or_else(|| like(m), |t| t == title));
         (!of.is_empty()).then(has)
     }
 
