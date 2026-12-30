@@ -170,6 +170,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let unwaited = lines_of(&analyses, |a| &a.unwaited);
     let unread_handlers = lines_of(&analyses, |a| &a.unread_handlers);
     let by_keyword = lines_of(&analyses, |a| &a.by_keyword);
+    let by_base = lines_of(&analyses, |a| &a.by_base);
     let unsure_output = lines_of(&analyses, |a| &a.unsure_output);
     let of = |a: &crate::model::FileAnalysis| {
         let of = a
@@ -464,6 +465,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             unwaited,
             unread_handlers,
             by_keyword,
+            by_base,
             unsure_output,
             rebound,
             loose,
@@ -1346,6 +1348,7 @@ struct Beside<'a> {
     unwaited: BTreeSet<(String, usize)>,
     unread_handlers: BTreeSet<(String, usize)>,
     by_keyword: BTreeSet<(String, usize)>,
+    by_base: BTreeSet<(String, usize)>,
     unsure_output: BTreeSet<(String, usize)>,
     /// The tests that may not be what runs under their name, and the line that
     /// may give it another meaning.
@@ -2131,10 +2134,10 @@ fn evaluate_single_requirement(
         }
     }
 
-    // What takes the place of a test has its name in the results too. One that
-    // nothing may replace still speaks for the requirement.
+    // What takes the place of a test has its name in the results too. As for
+    // one that is skipped, the other tests do not speak for it.
     let rebound = |t: &&TestCase| beside.rebound.contains_key(&(t.file.clone(), t.line));
-    let in_doubt = !active_tests.is_empty() && active_tests.iter().all(|t| rebound(t));
+    let in_doubt = active_tests.iter().any(|t| rebound(t));
     per_test_confirmed &= !in_doubt;
 
     for t in &active_tests {
@@ -2160,6 +2163,12 @@ fn evaluate_single_requirement(
         if beside.by_keyword.contains(&(t.file.clone(), t.line)) {
             limitations.push(format!(
                 "{} ({}:{}) checks only by Java's `assert`, which does nothing where assertions are switched off. Use an assertion of the test library: `assertEquals(4, price(2))`.",
+                t.name, t.file, t.line
+            ));
+        }
+        if beside.by_base.contains(&(t.file.clone(), t.line)) {
+            limitations.push(format!(
+                "{} ({}:{}) only stores in a field that a check failed, and nothing in this file asks for that field; if the base class, which was not read, does not either, the test passes whatever the code does. Raise the error again.",
                 t.name, t.file, t.line
             ));
         }

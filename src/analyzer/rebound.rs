@@ -4,15 +4,16 @@
 //! The rule: in the scope that a test (or its class) is defined in, a plain
 //! statement at the same level (a second `def` or class, an assignment, an
 //! import, `del`, `alias_method`) that gives its name another meaning replaces
-//! it. The arms of one `if` or `try` do not replace each other. What a call
-//! makes of the old value (`test_x = slow(test_x)`) is that test, as it is
-//! under a decorator, unless this file has the function and it does not name
-//! what it is given.
+//! it. The definitions in the arms of one `if` or `try` do not replace each
+//! other. What a call makes of the old value (`test_x = slow(test_x)`) is that
+//! test, as it is under a decorator, unless this file has the function and it
+//! does not plainly call what it is given.
 //!
-//! All else that has the name as a target or as a text is a doubt: a binding
-//! under a condition or in a loop, the old value kept somewhere,
-//! `globals()["test_x"]`, a star import. Then there is no finding, and the
-//! test alone earns its requirement no more than `traced`.
+//! What may give the name another meaning is a doubt: a binding under a
+//! condition or in a loop, the old value kept somewhere. A file that writes
+//! names by any other way than a plain statement (a star import, `exec`,
+//! `globals()`, `setattr`, `class_eval`) has all its tests in doubt. Then there
+//! is no finding, and the test earns its requirement no more than `traced`.
 
 use super::inert::{Span, named, short, span, words};
 use super::node_text;
@@ -36,25 +37,25 @@ struct Block {
     never: bool,
 }
 
+/// What changes a dictionary.
+const CHANGES: &str = "update setdefault pop popitem clear __setitem__ __delitem__ __ior__";
+
 /// How deep blocks are told apart, and how many alternatives of a name.
 const MOST: usize = 64;
 
 /// Whether `later` runs where `first` did, `None` when it cannot be told.
 fn runs(first: &Block, later: &Block) -> Option<bool> {
     let (before, behind) = (&first.path, &later.path);
-    let same = before
-        .iter()
-        .zip(behind)
-        .take_while(|(a, b)| a == b)
-        .count();
+    let pairs = before.iter().zip(behind);
+    let same = pairs.take_while(|(a, b)| a == b).count();
     let other = before.get(same).zip(behind.get(same));
-    match other.is_some_and(|(a, b)| a.0 == b.0) || later.never {
+    match other.is_some_and(|(a, b)| a.0 == b.0) {
         true => Some(false),
         false => (same == behind.len()).then_some(true),
     }
 }
 
-/// A plain statement that gives a name a meaning.
+/// A statement that gives a name a meaning.
 #[derive(Default)]
 struct Bind<'s> {
     scope: usize,
@@ -66,6 +67,9 @@ struct Bind<'s> {
     value: Span,
     /// The new one is the old one, given to a call or extended.
     made_of_it: bool,
+    /// Of a definition: under it is not what is written there. Of another
+    /// statement: it may do nothing.
+    doubt: bool,
     /// A test may be defined here; and no decorator may keep it elsewhere.
     def: Option<bool>,
     /// The scope that a class opens.
@@ -77,11 +81,10 @@ struct At {
     /// `None` in a function: what it binds is its own.
     scope: Option<usize>,
     block: usize,
-    /// Of the definition that is read next: where its decorators start, and
-    /// whether they are of a library that keeps no function.
-    decorated: Option<(usize, bool)>,
-    /// In what sets names by their text, or only reads them.
-    by_text: Option<bool>,
+    /// Of the definition that is read next: where its decorators start,
+    /// whether all are of libraries that keep no function, and whether one is
+    /// of this file and may leave the function out.
+    decorated: Option<(usize, bool, bool)>,
 }
 
 #[derive(Default)]
@@ -97,15 +100,16 @@ struct Reading<'s> {
     binds: Vec<Bind<'s>>,
     /// The names that a function or class was defined under so far.
     known: HashSet<&'s str>,
-    /// The functions of the file itself that do not name what they are given.
-    drops: HashSet<&'s str>,
+    /// Python: the functions of the file.
+    functions: HashMap<&'s str, Node<'s>>,
+    /// Python: variables that hold the module or its names.
+    modules: HashSet<&'s str>,
     /// Where names are read, and where they are bound.
     uses: HashMap<&'s str, Vec<usize>>,
     targets: HashSet<usize>,
-    /// Names that something else may bind; from where on in the file, and its
-    /// line.
-    doubts: Vec<(&'s str, usize, usize)>,
-    star: Option<(usize, usize)>,
+    /// A line that may write any name, and not by a plain statement: it puts all
+    /// tests in doubt.
+    indirect: Option<usize>,
 }
 
 fn part<'s>(n: Node<'_>, field: &str, source: &'s str) -> &'s str {
@@ -115,6 +119,22 @@ fn part<'s>(n: Node<'_>, field: &str, source: &'s str) -> &'s str {
 
 fn line(n: Node<'_>) -> usize {
     n.start_position().row + 1
+}
+
+/// Whether a function, or one in it, calls or gives back the first thing that
+/// it is given.
+fn wraps(function: Node<'_>, source: &str) -> bool {
+    let (mut given, mut calls) = (HashSet::new(), false);
+    preorder_with(function, (), |n, ()| {
+        let first = n.named_child(0).map(|f| node_text(f, source));
+        match n.kind() {
+            "parameters" | "lambda_parameters" => given.extend(first),
+            "call" | "return_statement" => calls |= first.is_some_and(|f| given.contains(f)),
+            _ => {}
+        }
+        Some(())
+    });
+    calls
 }
 
 impl<'s> Reading<'s> {
@@ -134,13 +154,10 @@ impl<'s> Reading<'s> {
         let family = [Family::Python, Family::Ruby][usize::from(self.ruby)];
         let holds = n.child_by_field_name("condition").and_then(|c| {
             let text = short(c, self.source)?;
-            let sides = text.split_once("==").map(|(a, b)| (a.trim(), b.trim()));
-            let main = |s: &str| matches!(s, "\"__main__\"" | "'__main__'");
             // Not so for a runner, which imports the file.
-            if text == "TYPE_CHECKING"
-                || sides
-                    .is_some_and(|(a, b)| a == "__name__" && main(b) || b == "__name__" && main(a))
-            {
+            let bare = text.replace(['"', '\'', ' '], "");
+            let main = ["TYPE_CHECKING", "__name__==__main__", "__main__==__name__"];
+            if main.contains(&bare.as_str()) {
                 return Some(false);
             }
             truth(family, text).map(|t| t != n.kind().starts_with("unless"))
@@ -163,21 +180,33 @@ impl<'s> Reading<'s> {
         }
     }
 
-    /// Notes that something may give `name` another meaning: in a function,
-    /// whenever that is called.
-    fn doubt(&mut self, name: &'s str, by: Node<'s>, at: &At) {
+    /// Notes a line that may write any name of the file.
+    fn writes(&mut self, by: Node<'s>, at: &At) {
         if !self.blocks[at.block].never {
-            let from = at.scope.map_or(usize::MAX, |_| by.start_byte());
-            self.doubts.push((name, from, line(by)));
+            self.indirect.get_or_insert(line(by));
         }
     }
 
-    /// Whether `callee` may leave out what it is given.
+    /// Whether `callee` is a function of this file that does not plainly call
+    /// what it is given.
     fn drops_it(&self, callee: Node<'s>) -> bool {
-        match callee.kind() {
-            "identifier" => self.drops.contains(node_text(callee, self.source)),
-            kind => !matches!(kind, "attribute" | "call"),
-        }
+        // `@retry(3)`
+        let made = callee.child_by_field_name("function");
+        let callee = made.unwrap_or(callee);
+        let own = match callee.kind() {
+            "identifier" => self.functions.get(node_text(callee, self.source)).copied(),
+            "attribute" | "call" => None,
+            _ => Some(callee),
+        };
+        own.is_some_and(|f| f.end_byte() - f.start_byte() > 4096 || !wraps(f, self.source))
+    }
+
+    /// Whether `text` is the module, or the names in it.
+    fn is_module(&self, text: &str) -> bool {
+        let text = text.trim_end_matches(".__dict__");
+        matches!(text, "globals()" | "vars()" | "locals()")
+            || text.starts_with("sys.modules[") && text.ends_with(']')
+            || self.modules.contains(text)
     }
 
     /// Notes that `target`, a name or several, gets another meaning in the
@@ -197,48 +226,42 @@ impl<'s> Reading<'s> {
             let text = node_text(t, source);
             let (scope, name) = match t.kind() {
                 "identifier" | "constant" => (at.scope, text),
-                "simple_symbol" => (at.scope, text.trim_start_matches(':')),
-                "string" => (at.scope, text.trim_matches(['"', '\''])),
-                "attribute" => {
-                    let of = part(t, "object", source);
-                    let name = part(t, "attribute", source);
-                    let class = at.scope.and_then(|s| self.classes.get(&(s, of)).copied());
-                    // `TestX.test_y = …`; and `module.test_x = …`
-                    if class.is_none() && of != "self" {
-                        let code = name == "__code__";
-                        self.doubt(if code { of } else { name }, by, at);
-                    }
-                    (class, name)
+                "simple_symbol" | "delimited_symbol" | "string" if self.ruby => {
+                    (at.scope, text.trim_matches([':', '"', '\'']))
                 }
-                "subscript" => {
-                    for key in named(t).into_iter().filter(|k| k.kind() == "string") {
-                        self.doubt(node_text(key, source).trim_matches(['"', '\'']), by, at);
+                "attribute" | "subscript" => {
+                    let of = [part(t, "object", source), part(t, "value", source)].concat();
+                    let name = part(t, "attribute", source);
+                    let far = at.scope.is_none() && self.classes.contains_key(&(0, &*of));
+                    let known = self.known.contains(name);
+                    if name == "__code__"
+                        || self.is_module(&of) && (known || name.is_empty())
+                        || far && known
+                    {
+                        self.writes(by, at);
                     }
-                    continue;
+                    // `TestX.test_y = …`
+                    let class = at.scope.and_then(|s| self.classes.get(&(s, &*of)));
+                    (class.copied(), name)
                 }
                 _ => {
                     open.extend(named(t));
                     continue;
                 }
             };
-            let Some(scope) = scope.filter(|_| self.known.contains(name)) else {
+            // In an arm, the test may come in the next one.
+            let known = self.known.contains(name) || plain && at.block > 0;
+            let Some(scope) = scope.filter(|_| known) else {
                 continue;
             };
             self.targets.insert(t.start_byte());
-            if !plain {
-                self.doubt(name, by, at);
-                continue;
-            }
             let call = value.filter(|v| v.kind() == "call");
             let given = call.and_then(|v| v.child_by_field_name("arguments"));
-            let named_there = given.is_some_and(|g| {
-                let all = named(g);
-                let mut all = all.iter().take(MOST);
-                all.any(|a| short(*a, source) == Some(text))
-            });
+            let given = given.map(named).unwrap_or_default();
+            let mut given = given.iter().take(MOST);
+            let named_there = given.any(|a| short(*a, source) == Some(text));
             let callee = call.and_then(|v| v.child_by_field_name("function"));
-            let made_of_it = named_there && callee.is_some_and(|f| !self.drops_it(f))
-                || value.is_some_and(|v| v != t && short(v, source) == Some(text));
+            let drops = named_there && callee.is_some_and(|f| self.drops_it(f));
             self.binds.push(Bind {
                 scope,
                 name,
@@ -246,7 +269,9 @@ impl<'s> Reading<'s> {
                 at: span(by),
                 line: line(by),
                 value: value.map_or((0, 0), span),
-                made_of_it,
+                made_of_it: named_there && !drops
+                    || value.is_some_and(|v| v != t && short(v, source) == Some(text)),
+                doubt: !plain || drops,
                 ..Bind::default()
             });
         }
@@ -257,14 +282,13 @@ impl<'s> Reading<'s> {
         let source = self.source;
         let name = n.child_by_field_name("name")?;
         self.targets.insert(name.start_byte());
-        let name = node_text(name, source);
-        if at.by_text == Some(true) {
-            self.doubt(name, n, at);
+        let (name, scope) = (node_text(name, source), at.scope?);
+        // `class ::ShopTest`, `class Shop::RefundTest`: perhaps once more.
+        if (name.rsplit_once("::")).is_some_and(|(_, last)| self.known.contains(last)) {
+            self.writes(n, at);
         }
-        let scope = at.scope?;
         let is_class = n.child_by_field_name("body").is_some()
             && matches!(n.kind(), "class_definition" | "class" | "module");
-        let (from, plain) = at.decorated.unwrap_or((n.start_byte(), true));
         let class = is_class.then(|| {
             // In Ruby the second adds to the first.
             let old = self.classes.get(&(scope, name)).filter(|_| self.ruby);
@@ -280,6 +304,7 @@ impl<'s> Reading<'s> {
         }
         // `class TestX(TestX)` still runs what it inherits.
         let bases = n.child_by_field_name("superclasses");
+        let (from, plain, drops) = at.decorated.unwrap_or((n.start_byte(), true, false));
         self.binds.push(Bind {
             scope,
             name,
@@ -288,6 +313,7 @@ impl<'s> Reading<'s> {
             line: line(n),
             value: (from, bases.map_or(n.start_byte(), |b| b.end_byte())),
             made_of_it: bases.is_some_and(|b| words(node_text(b, source)).any(|w| w == name)),
+            doubt: drops,
             def: Some(plain),
             class,
         });
@@ -299,35 +325,22 @@ impl<'s> Reading<'s> {
         let field = |f| n.child_by_field_name(f);
         match n.kind() {
             "decorated_definition" => {
-                let mut plain = true;
+                let (mut plain, mut drops) = (true, false);
                 for d in named(n).into_iter().filter(|d| d.kind() == "decorator") {
                     // Another library's decorator may keep the function.
                     let text = crate::dataflow::helpers::python_decorator(d, source);
                     let known = "pytest mock patch unittest given settings hypothesis";
                     let of = words(text).next().unwrap_or("");
                     plain &= words(known).any(|k| k == of);
-                    let by = d.named_child(0).filter(|b| b.kind() == "identifier");
-                    let name = field("definition").and_then(|f| f.child_by_field_name("name"));
-                    if let (Some(by), Some(name)) = (by, name)
-                        && self.drops_it(by)
-                    {
-                        let inside = At { scope: None, ..*at };
-                        self.doubt(node_text(name, source), d, &inside);
-                    }
+                    drops |= d.named_child(0).is_some_and(|by| self.drops_it(by));
                 }
-                at.decorated = Some((n.start_byte(), plain));
+                at.decorated = Some((n.start_byte(), plain, drops));
                 return;
             }
-            // Marks and checks name a test and leave it alone.
-            "decorator" | "assert_statement" => at.by_text = Some(false),
             "class_definition" => at.scope = self.define(n, at),
             "function_definition" => {
                 self.define(n, at);
-                let given: HashSet<&str> = words(part(n, "parameters", source)).collect();
-                if at.scope == Some(0) && !words(part(n, "body", source)).any(|w| given.contains(w))
-                {
-                    self.drops.insert(part(n, "name", source));
-                }
+                self.functions.insert(part(n, "name", source), n);
                 if let Some(body) = field("body") {
                     self.arms.insert(body.id(), usize::MAX);
                 }
@@ -335,29 +348,29 @@ impl<'s> Reading<'s> {
             "assignment" => {
                 if let (Some(left), value @ Some(_)) = (field("left"), field("right")) {
                     self.bind(left, n, value, true, at);
-                    if short(left, source) == Some("__all__") {
-                        at.by_text = Some(false);
+                    let lambda = value.filter(|v| v.kind() == "lambda");
+                    self.functions
+                        .extend(lambda.map(|v| (node_text(left, source), v)));
+                    if self.is_module(part(n, "right", source)) {
+                        self.modules.insert(node_text(left, source));
                     }
                 }
             }
             "delete_statement" => self.bind(n, n, None, true, at),
-            "augmented_assignment" | "for_statement" | "type_alias_statement" => {
-                if let Some(left) = field("left") {
-                    self.bind(left, n, None, false, at);
-                }
-                if n.kind() == "for_statement" {
-                    self.branch(n, at.block);
-                }
-            }
-            "named_expression" | "as_pattern" => {
-                if let Some(name) = field("name").or(field("alias")) {
-                    self.bind(name, n, None, false, at);
+            "augmented_assignment"
+            | "for_statement"
+            | "named_expression"
+            | "as_pattern"
+            | "case_pattern" => {
+                let to = field("left").or(field("name")).or(field("alias"));
+                self.bind(to.unwrap_or(n), n, None, false, at);
+                self.branch(n, at.block);
+                // `g |= {"test_x": …}`
+                if n.kind() == "augmented_assignment" && self.is_module(part(n, "left", source)) {
+                    self.writes(n, at);
                 }
             }
             "case_clause" => {
-                for c in named(n).into_iter().filter(|c| c.kind() == "case_pattern") {
-                    self.bind(c, n, None, false, at);
-                }
                 at.block = self.open(at.block, Some((at.block, n.id())), false);
             }
             "import_statement" | "import_from_statement" => {
@@ -371,24 +384,31 @@ impl<'s> Reading<'s> {
                 }
                 if named(n).iter().any(|c| c.kind() == "wildcard_import")
                     && at.scope.is_some()
-                    && !self.blocks[at.block].never
+                    && !self.known.is_empty()
                 {
-                    self.star = Some((n.start_byte(), line(n)));
+                    self.writes(n, at);
                 }
             }
             "global_statement" => {
-                for name in named(n) {
-                    self.doubt(node_text(name, source), n, at);
+                let mut names = named(n).into_iter().map(|name| node_text(name, source));
+                if names.any(|name| self.known.contains(name)) {
+                    self.writes(n, at);
                 }
             }
             "call" => {
-                let f = field("function");
-                let f = f.map(|f| f.child_by_field_name("attribute").unwrap_or(f));
-                self.set_by_text(n, f.map_or("", |f| node_text(f, source)), at);
-            }
-            "keyword_argument" if at.by_text == Some(true) => {
-                if let Some(name) = field("name") {
-                    self.doubt(node_text(name, source), n, at);
+                let f = part(n, "function", source);
+                let (on, method) = f.rsplit_once('.').unwrap_or(("", f));
+                let given = field("arguments").map(named).unwrap_or_default();
+                let given = |i: usize| given.get(i).map_or("", |g| node_text(*g, source));
+                let class = self.classes.contains_key(&(0, given(0)));
+                let writes = match method {
+                    // `exec(code, {})` has names of its own.
+                    "exec" => on.is_empty() && (given(1).is_empty() || self.is_module(given(1))),
+                    "setattr" | "delattr" => on.is_empty() && (class || self.is_module(given(0))),
+                    _ => self.is_module(on) && words(CHANGES).any(|m| m == method),
+                };
+                if writes {
+                    self.writes(n, at);
                 }
             }
             "if_statement" | "while_statement" | "try_statement" | "match_statement"
@@ -396,26 +416,6 @@ impl<'s> Reading<'s> {
             _ => {}
         }
         at.decorated = None;
-    }
-
-    /// Notes a call that can set a name by its text, wherever it stands.
-    fn set_by_text(&mut self, call: Node<'s>, method: &str, at: &mut At) {
-        let sets = if self.ruby {
-            "define_method alias_method remove_method undef_method send public_send class_eval class_exec module_eval instance_eval prepend"
-        } else {
-            "setattr delattr exec update setdefault pop __setitem__ __delitem__ setitem"
-        };
-        if at.by_text.is_some() || !words(sets).any(|m| m == method) {
-            return;
-        }
-        at.by_text = Some(true);
-        if let Some(code) = call.child_by_field_name("arguments")
-            && (method == "exec" || method.ends_with("_eval"))
-        {
-            for name in words(node_text(code, self.source)) {
-                self.doubt(name, call, at);
-            }
-        }
     }
 
     fn read_ruby(&mut self, n: Node<'s>, at: &mut At) {
@@ -438,7 +438,6 @@ impl<'s> Reading<'s> {
                 if let Some(name) = field("name") {
                     self.bind(name, n, field("alias"), true, at);
                 }
-                at.by_text = Some(false);
             }
             "undef" => self.bind(n, n, None, true, at),
             "call" => {
@@ -451,19 +450,40 @@ impl<'s> Reading<'s> {
                     }
                     _ => 0,
                 };
-                if all > 0
-                    && at.scope.is_some()
-                    && field("receiver").is_none_or(|r| node_text(r, source) == "self")
-                {
+                let on = field("receiver");
+                let own = on.is_none_or(|r| node_text(r, source) == "self");
+                if all > 0 && at.scope.is_some() && own {
                     for name in given.iter().take(all) {
                         let value = given.get(1).filter(|_| all == 1).copied();
                         self.bind(*name, n, value, true, at);
                     }
-                    if method == "alias_method" {
-                        at.by_text = Some(false);
+                    return;
+                }
+                let sent = given
+                    .first()
+                    .filter(|_| method.ends_with("send") || method == "__send__");
+                let method = sent.map_or(method, |g| node_text(*g, source));
+                let writes = match method.trim_start_matches(':') {
+                    "define_method" | "alias_method" | "remove_method" | "undef_method" => {
+                        on.is_some()
                     }
-                } else {
-                    self.set_by_text(n, method, at);
+                    "eval" | "class_eval" | "class_exec" | "module_eval" | "module_exec"
+                    | "instance_eval" => {
+                        // `eval("@total")`
+                        let code = given.first().filter(|g| g.kind() == "string");
+                        let code = code.map_or("def", |g| node_text(*g, source));
+                        ["def", "alias", "method", "eval"]
+                            .iter()
+                            .any(|w| code.contains(w))
+                    }
+                    _ => false,
+                };
+                // `String.class_eval`: no class of this file.
+                let known = |r: Node<'_>| {
+                    r.kind() != "constant" || self.known.contains(node_text(r, source))
+                };
+                if writes && on.is_none_or(known) {
+                    self.writes(n, at);
                 }
             }
             "if" | "unless" | "elsif" | "while" | "until" | "case" | "begin" | "body_statement"
@@ -476,24 +496,15 @@ impl<'s> Reading<'s> {
         }
     }
 
-    /// A name or a text that nothing else has read.
+    /// A name that nothing else has read.
     fn leaf(&mut self, n: Node<'s>, at: &At) {
-        let symbol = n.kind() == "simple_symbol";
         let name = node_text(n, self.source).trim_start_matches(':');
-        if self.targets.contains(&n.start_byte()) {
-            return;
-        }
         if at.scope.is_some()
-            && (symbol || matches!(n.kind(), "identifier" | "constant"))
+            && matches!(n.kind(), "identifier" | "constant" | "simple_symbol")
             && self.known.contains(name)
+            && !self.targets.contains(&n.start_byte())
         {
             self.uses.entry(name).or_default().push(n.start_byte());
-        }
-        if (symbol || n.kind() == "string_content")
-            && at.by_text.unwrap_or(at.scope.is_some())
-            && name.len() < MOST * 4
-        {
-            self.doubt(name, n, at);
         }
     }
 
@@ -507,42 +518,57 @@ impl<'s> Reading<'s> {
                 at.get(first).is_some_and(|&p| p < to)
             })
         };
+        // What is in doubt, whatever comes after it, and by which line.
+        let mut later = Vec::new();
         for b in &self.binds {
+            let is_def = b.def.is_some();
+            if self.blocks[b.block].never {
+                if is_def {
+                    out.surely.insert(b.line, b.line);
+                }
+                continue;
+            }
+            if is_def && b.doubt {
+                later.push((b, b.line));
+            }
             let mut hit = Vec::new();
-            let defs = alive.entry((b.scope, b.name)).or_default();
-            defs.retain(|d| {
+            let all = alive.entry((b.scope, b.name)).or_default();
+            all.retain(|d| {
                 let runs = runs(&self.blocks[d.block], &self.blocks[b.block]);
-                if runs == Some(false) || b.made_of_it || b.def.is_some() && d.def != Some(true) {
+                if d.def.is_none() {
+                    // `try: test_x = None`, and `except: def test_x(): …`
+                    if is_def && runs == Some(false) {
+                        later.push((b, d.line));
+                    }
+                    return true;
+                }
+                if b.made_of_it || is_def && (runs == Some(false) || d.def == Some(false)) {
                     return true;
                 }
                 let sure = runs == Some(true)
+                    && (is_def || !b.doubt)
                     && !named_in(b.name, b.value.0, b.value.1)
                     && !named_in(b.name, d.at.1, b.at.0);
                 hit.push((*d, sure));
                 !sure
             });
-            if b.def.is_some() {
-                // More alternatives than anybody writes: the first is let go.
-                if defs.len() >= MOST {
-                    hit.push((defs.remove(0), false));
-                }
-                defs.push(b);
+            // More alternatives than anybody writes: the first is let go.
+            if all.len() >= MOST {
+                hit.push((all.remove(0), false));
+            }
+            if is_def || b.block > 0 {
+                all.push(b);
             }
             for (d, sure) in hit {
                 out.note(d, sure, b.line, &alive);
             }
         }
-        let mut doubts: HashMap<&str, (usize, usize)> = HashMap::new();
-        for (name, from, line) in &self.doubts {
-            let last = doubts.entry(name).or_insert((*from, *line));
-            *last = (*last).max((*from, *line));
+        for (d, by) in later {
+            out.note(d, false, by, &alive);
         }
-        for ((_, name), defs) in &alive {
-            for d in defs {
-                let all = doubts.get(name).copied().into_iter().chain(self.star);
-                if let Some((_, by)) = all.filter(|(from, _)| *from >= d.at.1).max() {
-                    out.note(d, false, by, &alive);
-                }
+        for d in alive.values().flatten() {
+            if let Some(by) = self.indirect {
+                out.note(d, false, by, &alive);
             }
         }
         out
@@ -557,6 +583,9 @@ impl Rebound {
     fn note(&mut self, d: &Bind<'_>, sure: bool, by: usize, alive: &Alive<'_, '_>) {
         let mut open = vec![d];
         while let Some(d) = open.pop() {
+            if d.def.is_none() {
+                continue;
+            }
             let lines = match sure {
                 true => &mut self.surely,
                 false => &mut self.perhaps,

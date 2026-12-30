@@ -7,7 +7,7 @@
 //! passes or is not run, and each that is not fails. The cases of Java, Kotlin,
 //! C# and JavaScript are judged by what the languages say.
 
-use Want::{Doubted, Gone, Is, Quiet, Unread};
+use Want::{Based, Doubted, Gone, Is, Quiet, Unread};
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::process::Command;
@@ -18,13 +18,16 @@ use std::time::{Duration, Instant};
 enum Want {
     /// Neither a finding nor a note.
     Quiet,
-    /// It never runs, as something replaces it.
+    /// It never runs: something replaces it, or it is never defined.
     Gone,
     /// No finding; its requirement says that something may replace it.
     Doubted,
     /// No finding; its requirement says that a failure goes to a function that
     /// was not read.
     Unread,
+    /// No finding; its requirement says that a base class that was not read may
+    /// ask for the failure.
+    Based,
     /// This finding, and none of another kind but [`BESIDES`].
     Is(&'static str),
 }
@@ -147,6 +150,7 @@ fn judge(files: Files<'_>, path: &str, head: &str, cases: &[Case<'_>]) {
         let notes: Vec<Want> = [
             ("may give its name another meaning", Doubted),
             ("hands a failure to a function that was not read", Unread),
+            ("if the base class, which was not read", Based),
         ]
         .into_iter()
         .filter_map(|(text, want)| says(text).then_some(want))
@@ -154,7 +158,7 @@ fn judge(files: Files<'_>, path: &str, head: &str, cases: &[Case<'_>]) {
         let got = found(&report, &path);
         let findings = report["findings"].as_array().unwrap().iter();
         let gone = findings.clone().any(|f| {
-            f["file"] == path.as_str() && f["message"].as_str().unwrap().contains("replaces it")
+            f["file"] == path.as_str() && f["message"].as_str().unwrap().contains("never runs")
         });
         let only = |kind: &str| {
             got.contains(&kind) && got.iter().all(|k| *k == kind || BESIDES.contains(k))
@@ -336,6 +340,11 @@ class TestR:
                 Doubted,
                 "setattr(TestR, 'test_a', lambda self: None)",
             ),
+            (
+                "class_attr_far",
+                Doubted,
+                "def swap():\n    TestR.test_a = quick\nswap()",
+            ),
             ("delattr_", Doubted, "delattr(TestR, 'test_a')"),
             ("exec_", Doubted, "exec('test_refund = quick')"),
             (
@@ -345,7 +354,60 @@ class TestR:
             ),
             ("code_", Doubted, "test_refund.__code__ = quick.__code__"),
             ("star", Doubted, "from os.path import *"),
-            ("text", Doubted, "NAMES = ['test_refund']"),
+            (
+                "globals_joined",
+                Doubted,
+                "globals()['test' '_refund'] = quick",
+            ),
+            (
+                "module_kept",
+                Doubted,
+                "import sys\nme = sys.modules[__name__]\nsetattr(me, 'test_refund', quick)",
+            ),
+            (
+                "else_def",
+                Doubted,
+                "if quick():\n    test_z = quick\nelse:\n    def test_z():\n        assert refund(5, 3) == 2",
+            ),
+            (
+                "if_false_def",
+                Gone,
+                "test_z = quick\nif False:\n    def test_z():\n        assert refund(5, 3) == 2",
+            ),
+            (
+                "factory_drops",
+                Doubted,
+                "def times(n):\n    def deco(f):\n        return quick\n    return deco\n@times(3)\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            (
+                "factory",
+                Quiet,
+                "def times(n):\n    def deco(f):\n        def g(*a):\n            return f(*a)\n        return g\n    return deco\n@times(3)\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            ("text", Quiet, "NAMES = ['test_refund']"),
+            (
+                "module_joined",
+                Doubted,
+                "g = globals()\ng |= {'test_refund': quick}",
+            ),
+            (
+                "module_other",
+                Quiet,
+                "import sys\nme = sys.modules[__name__]\nme.other = quick\nx = locals().copy()\nx.pop('quick')",
+            ),
+            (
+                "field_of_a_local",
+                Quiet,
+                "def frame(quick):\n    frame = quick\n    frame.quick = 1",
+            ),
+            (
+                "param_id",
+                Quiet,
+                "CASES = [pytest.param(1, id='test_refund')]",
+            ),
+            ("globals_read", Quiet, "x = globals()['test_refund']"),
+            ("exec_apart", Quiet, "exec('test_refund = 1', {})"),
+            ("setattr_other", Quiet, "setattr(mock, 'test_refund', 1)"),
             (
                 "dropped",
                 Doubted,
@@ -355,6 +417,11 @@ class TestR:
                 "dropped_lambda",
                 Doubted,
                 "test_refund = (lambda f: quick)(test_refund)",
+            ),
+            (
+                "dropped_named_lambda",
+                Doubted,
+                "drop = lambda f: quick\ntest_refund = drop(test_refund)",
             ),
             (
                 "drops_deco",
@@ -423,7 +490,7 @@ class TestR:
             ),
             (
                 "try_import",
-                Quiet,
+                Doubted,
                 "try:\n    import json\n    def test_z():\n        assert refund(5, 3) == 2\nexcept ImportError:\n    test_z = None",
             ),
         ],
@@ -452,11 +519,7 @@ class TestCASE < Minitest::Test\n  def quick; end
                 "alias_method 'test_a', 'quick'\nend\n",
             ),
             ("define_", Gone, "define_method(:test_a) { }\nend\n"),
-            (
-                "define_str",
-                Doubted,
-                "define_method(:\"test_a\") { }\nend\n",
-            ),
+            ("define_str", Gone, "define_method(:\"test_a\") { }\nend\n"),
             ("define_do", Gone, "define_method :test_a do\n  end\nend\n"),
             ("remove_", Gone, "remove_method :test_a\nend\n"),
             ("undef_", Gone, "undef test_a\nend\n"),
@@ -468,6 +531,17 @@ class TestCASE < Minitest::Test\n  def quick; end
                 Gone,
                 "end\nclass TestCASE\n  alias_method :test_a, :quick\nend\n",
             ),
+            (
+                "reopened_from_top",
+                Doubted,
+                "end\nclass ::TestCASE\n  def test_a; end\nend\n",
+            ),
+            (
+                "sent",
+                Doubted,
+                "end\nTestCASE.send(:define_method, 'test' + '_a') { }\nclass Other\nend\n",
+            ),
+            ("text", Quiet, "NAMES = ['test_a', :test_b]\nend\n"),
             (
                 "if_mod",
                 Doubted,
@@ -505,9 +579,9 @@ class TestCASE < Minitest::Test\n  def quick; end
 
 // An assertion in a `try` counted although the handler only logged its failure,
 // if the logger was not on a list: `log.error` of Java, `_logger.LogError` of C#,
-// `Log.e`, or the message put in a variable first. And a loop that runs until the
-// assertion holds had a finding. What throws, fails, collects or keeps the error
-// is the control, and so is what hands it to another function.
+// `Log.e`, or the message put in a variable first. What throws, fails, collects or
+// keeps the error is the control, and so is what hands it to another function, and
+// a loop behind which the test fails.
 // @req(CP-80)
 #[test]
 fn a_handler_that_only_logs_takes_the_assertion() {
@@ -686,7 +760,7 @@ fn a_handler_that_only_logs_takes_the_assertion() {
             ),
             (
                 "retry_until",
-                Quiet,
+                EMPTY,
                 r#"boolean ok = false; while (!ok) { try { assertEquals(2, new PriceService().price(1)); ok = true; } catch (AssertionError e) { log.warn("x", e); } }
   }
 }
@@ -694,7 +768,7 @@ fn a_handler_that_only_logs_takes_the_assertion() {
             ),
             (
                 "retry_forever",
-                Quiet,
+                EMPTY,
                 r#"while (true) { try { assertEquals(2, new PriceService().price(1)); break; } catch (AssertionError e) { log.warn("x", e); } }
   }
 }
@@ -702,7 +776,7 @@ fn a_handler_that_only_logs_takes_the_assertion() {
             ),
             (
                 "retry_for",
-                Quiet,
+                EMPTY,
                 r#"for (;;) { try { assertEquals(2, new PriceService().price(1)); return; } catch (AssertionError e) { log.error("x", e); } }
   }
 }
@@ -985,7 +1059,7 @@ log = logging.getLogger(__name__)
             ),
             (
                 "retry_else",
-                Quiet,
+                EMPTY,
                 r"def test_x():
     for _ in range(3):
         try:
@@ -998,8 +1072,22 @@ log = logging.getLogger(__name__)
 ",
             ),
             (
-                "retry_until",
+                "retry_else_fails",
                 Quiet,
+                r"def test_x():
+    for _ in range(3):
+        try:
+            assert refund(5, 3) == 2
+            break
+        except AssertionError as e:
+            log.error('x %s', e)
+    else:
+        pytest.fail('never')
+",
+            ),
+            (
+                "retry_until",
+                EMPTY,
                 r"def test_x():
     ok = False
     while not ok:
@@ -1118,10 +1206,11 @@ log = logging.getLogger(__name__)
     );
 }
 
-// Two regressions of the fix above. A loop that gives up, and a flag that is only
-// printed, had credit, as if the test failed there. And what a teardown asks for
-// had none: a field, a variable of the module or of the suite, or a counter there,
-// that the handler sets. The same with a variable of the test is the control.
+// Regressions of the fix above. A loop until the assertion holds, and a flag that
+// is only printed, had credit, as if the test failed there; what may end such a loop
+// is too much to read. And what a teardown asks for had none: a field, a variable of
+// the module or of the suite, or a counter there, that the handler sets. The controls
+// are the same with a check behind the loop, and with what nothing else asks for.
 // @req(CP-80)
 #[test]
 fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
@@ -1162,12 +1251,12 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
             ),
             (
                 "until",
-                Quiet,
+                EMPTY,
                 "def test_x():\n    ok, n = False, 0\n    while not ok:\n        try:\n            assert refund(5, 3) == 2\n            ok = True\n        except AssertionError as e:\n            n += 1\n            print(e)\n",
             ),
             (
                 "forever",
-                Quiet,
+                EMPTY,
                 "def test_x():\n    ok, n = False, 0\n    while True:\n        try:\n            assert refund(5, 3) == 2\n            break\n        except AssertionError as e:\n            n += 1\n            print(e)\n",
             ),
             (
@@ -1221,6 +1310,66 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
                 "class TestR:\n    def teardown_method(self):\n        assert not self.bad\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
             ),
             (
+                "flag_or",
+                Is("tautological_assertion"),
+                "def test_x():\n    ok = False\n    try:\n        assert refund(5, 3) == 2\n        ok = True\n    except AssertionError as e:\n        print(e)\n    assert ok or True\n",
+            ),
+            (
+                "flag_with_text",
+                Quiet,
+                "def test_x():\n    ok = False\n    try:\n        assert refund(5, 3) == 2\n        ok = True\n    except AssertionError as e:\n        print(e)\n    assert ok, \"not in time, or never\"\n",
+            ),
+            (
+                "fails_after",
+                Quiet,
+                "def test_x():\n    for _ in range(3):\n        try:\n            assert refund(5, 3) == 2\n            return\n        except AssertionError as e:\n            print(e)\n            continue\n    pytest.fail(\"never\")\n",
+            ),
+            (
+                "module_unread",
+                EMPTY,
+                "bad = 0\ndef test_x():\n    global bad\n    try:\n        assert refund(5, 3) == 2\n    except AssertionError as e:\n        print(e)\n        bad += 1\n",
+            ),
+            (
+                "field_unread",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
+            ),
+            (
+                "field_error_unread",
+                EMPTY,
+                "class TestR:\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.error = e\n",
+            ),
+            (
+                "field_reset",
+                EMPTY,
+                "class TestR:\n    bad = False\n    def setup_method(self):\n        self.bad = False\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
+            ),
+            (
+                "field_logged",
+                EMPTY,
+                "class TestR:\n    def teardown_method(self):\n        print(self.bad)\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
+            ),
+            (
+                "field_by_text",
+                Quiet,
+                "class TestR:\n    def teardown_method(self):\n        assert not getattr(self, \"bad\", False)\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
+            ),
+            (
+                "field_of_a_base",
+                Based,
+                "class TestR(Base):\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
+            ),
+            (
+                "field_of_unittest",
+                EMPTY,
+                "class TestR(unittest.TestCase):\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
+            ),
+            (
+                "field_asked_there",
+                Quiet,
+                "class TestR:\n    def test_x(self):\n        self.bad = None\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            self.bad = e\n        assert self.bad is None\n",
+            ),
+            (
                 "own_error",
                 EMPTY,
                 "def test_x():\n    err = None\n    try:\n        assert refund(5, 3) == 2\n    except AssertionError as e:\n        print(e)\n        err = e\n",
@@ -1244,12 +1393,12 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
             ),
             (
                 "until",
-                Quiet,
+                EMPTY,
                 "test('x', async () => { let ok = false; while (!ok) { try { assert.strictEqual(await price(2), 4); ok = true; } catch (e) { console.log(e); } } });\n",
             ),
             (
                 "forever",
-                Quiet,
+                EMPTY,
                 "test('x', async () => { for (;;) { try { assert.strictEqual(await price(2), 4); break; } catch (e) { console.log(e); } } });\n",
             ),
             (
@@ -1281,6 +1430,31 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
                 "outer_count",
                 Quiet,
                 "let failures = 0;\ntest.afterEach(() => { assert.equal(failures, 0); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); failures++; } });\n",
+            ),
+            (
+                "leaves_the_outer",
+                EMPTY,
+                "test('x', async () => { let ok = false; outer: for (const c of [1, 2]) { while (!ok) { try { assert.strictEqual(await price(2), 4); ok = true; } catch (e) { console.log(e); continue outer; } } } });\n",
+            ),
+            (
+                "while_it_holds",
+                EMPTY,
+                "test('x', async () => { let ok = false; do { try { assert.strictEqual(await price(2), 4); ok = true; } catch (e) { console.log(e); } } while (ok); });\n",
+            ),
+            (
+                "set_by_a_function",
+                EMPTY,
+                "test('x', async () => { let ok = false; const stop = () => { ok = true; }; while (!ok) { try { assert.strictEqual(await price(2), 4); ok = true; } catch (e) { console.log(e); stop(); } } });\n",
+            ),
+            (
+                "until_and_asserted",
+                Quiet,
+                "test('x', async () => { let ok = false; for (let i = 0; i < 3 && !ok; i++) { try { assert.strictEqual(await price(2), 4); ok = true; } catch (e) { console.log(e); } } assert.ok(ok); });\n",
+            ),
+            (
+                "outer_count_unread",
+                EMPTY,
+                "let bad = 0;\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); bad++; } });\n",
             ),
             (
                 "own_flag",
@@ -1326,6 +1500,11 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
                 "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); bad.incrementAndGet(); }\n  }\n  AtomicInteger bad = new AtomicInteger();\n  @AfterEach void done() { assertEquals(0, bad.get()); }\n}\n",
             ),
             (
+                "field_flag_unread",
+                EMPTY,
+                "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); failed = true; }\n  }\n  private boolean failed;\n}\n",
+            ),
+            (
                 "own_flag",
                 EMPTY,
                 "boolean failed = false; try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); failed = true; }\n  }\n  \n}\n",
@@ -1346,8 +1525,8 @@ fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
 
 // A binding of a test's name that may or may not take place was only a limitation:
 // what runs instead has the same name in the results, so the requirement was
-// `tested`, and a strict gate accepted it. It is `traced` at most; not so where a
-// second test of the requirement is in no doubt.
+// `tested`, and a strict gate accepted it. It is `traced` at most, and a second test
+// does not speak for the one in doubt. `min_level = "traced"` asks for no more.
 // @req(CP-80)
 #[test]
 fn a_test_that_may_be_replaced_earns_no_more_than_traced() {
@@ -1363,7 +1542,8 @@ fn a_test_that_may_be_replaced_earns_no_more_than_traced() {
         ("dropped", deco.to_string(), "traced"),
         ("loop", loops.to_string(), "traced"),
         ("kept", keeps.to_string(), "tested"),
-        ("another", format!("{more}{doubt}"), "tested"),
+        ("another", format!("{more}{doubt}"), "traced"),
+        ("two", more.to_string(), "tested"),
     ];
     for (name, tail, level) in cases {
         let repo = Repo::new(PYTHON);
@@ -1390,6 +1570,8 @@ fn a_test_that_may_be_replaced_earns_no_more_than_traced() {
                 why.contains("something else may run under the name"),
                 "{why}"
             );
+            let report = config("[requirements.evidence]\nmin_level = \"traced\"\n");
+            assert_eq!(report["requirements"][0]["status"], "verified");
         }
     }
 }
@@ -1438,7 +1620,7 @@ def test_x():
             ),
             (
                 "exec_",
-                Quiet,
+                Doubted,
                 "RUN = False\nexec('RUN = True')\ndef test_x():\n    if RUN:\n        assert refund(5, 3) == 2\n",
             ),
             (
@@ -1983,6 +2165,16 @@ fn what_is_new_is_read_in_linear_time() {
             let _ = writeln!(
                 all,
                 "    while not ok:\n        try:\n            assert refund({i})\n            ok = True\n        except AssertionError as e:\n            m{i} = str(e)\n            log.error(m{i})"
+            );
+        }
+        repo.write("tests/test_x.py", &all);
+    });
+    scales("fields that nobody asks for", 300, |repo, n| {
+        let mut all = String::from("class TestA(Base):\n");
+        for i in 0..n {
+            let _ = writeln!(
+                all,
+                "    def test_{i}(self):\n        try:\n            assert refund({i})\n        except AssertionError as e:\n            self.bad{i} = e"
             );
         }
         repo.write("tests/test_x.py", &all);
