@@ -207,8 +207,6 @@ pub(crate) struct Failures {
     pub unseen: BTreeSet<String>,
     /// Files of Node's runner that ended before a test of them reported.
     pub ended: Option<String>,
-    /// The command leaves out tests of Node's runner.
-    pub picked: bool,
 }
 
 /// How many sums are kept. Of more, those without a failure are left out.

@@ -285,6 +285,9 @@ fn a_file_that_node_lists_by_its_name_did_not_run_its_tests() {
         list(&["small stays", "refund back"])
     );
     let options = (".npmrc", "node-options=--test-name-pattern=small\n");
+    let comment = (".npmrc", "# node-options=--test-name-pattern=small\n");
+    let got = node("node --test", &body(&refund), &[comment], &list(whole));
+    expect(got, NO, "test/b.test.js", "a comment in .npmrc".into());
     let fixture = body(&declares("in it"));
     for (b, more, out) in [
         (declares("add returns -1"), ("test/e2e/c.test.js", e2e("add returns 1").as_str()), list(&["small stays", "add returns -1"])),
@@ -395,14 +398,23 @@ fn a_mapped_test_that_is_not_in_nodes_list_is_not_credited() {
     let spec = "node --test --test-reporter=spec";
     let two = &body(&(declares("one") + refund));
     let part = &listed("spec", &["small stays", "one"]);
-    // The command leaves tests out, or the list is cut: that is said.
-    for command in [
-        format!("{spec} --test-name-pattern=one"),
-        format!("NODE_OPTIONS=--test-only {spec}"),
-        format!("{spec} --test-shard=1/2"),
+    // The command leaves it out: the reason names the option.
+    for option in [
+        "--test-name-pattern=one",
+        "--test-skip-pattern=refund",
+        "--test-only",
+        "--test-shard=1/2",
     ] {
-        expect(&command, "refund back", &[(b, two)], part, OPEN);
+        let command = format!("{spec} {option}");
+        expect(&command, "refund back", &[(b, two)], part, "not_tested");
+        let report = run(&command, "refund back", &[(b, two)], part).to_string();
+        let named = format!(
+            "leaves tests out by `{}`",
+            option.split('=').next().unwrap()
+        );
+        assert!(report.contains(&named), "{command} {report}");
     }
+    // The list is cut: that is said.
     let cut = part.replace("✔ one (0.802ms)\n", "");
     assert_ne!(&cut, part);
     expect(
@@ -447,6 +459,56 @@ fn a_mapped_test_that_is_not_in_nodes_list_is_not_credited() {
         runs,
         "verified",
     );
+    // Both shards in one command, and one that ended partway in one of them.
+    let shards = "#!/bin/sh\ncase \"$*\" in *=1/2*) cat \"$0.one\";; *silent*) ;; *dot*) echo ..;; *) cat \"$0.other\";; esac\n";
+    let first = &listed("spec", &["small stays"]);
+    let (one, other) = ("bin/node.one", "bin/node.other");
+    let both = format!("{spec} --test-shard=1/2 && {spec} --test-shard=2/2");
+    for (second, want) in [
+        (&["one", "refund back"][..], "verified"),
+        (&["one"], "not_tested"),
+    ] {
+        let second = &listed("spec", second);
+        let files = [
+            (b, &**two),
+            ("bin/node", shards),
+            (one, first),
+            (other, second),
+        ];
+        expect(&both, "refund back", &files, "", want);
+    }
+    // The list is not that of the run which has the test.
+    let first = &format!("{spec} --test-shard=1/2");
+    let list = &listed("spec", &["small stays"]);
+    let files = [
+        (b, &**two),
+        ("bin/node", shards),
+        (one, list),
+        (other, list),
+    ];
+    for more in [
+        "node --test --test-reporter=dot b",
+        "node --test b > /dev/null",
+        "node --test --test-reporter=junit b > r.xml",
+    ] {
+        let command = format!("{first} && {more}");
+        expect(&command, "refund back", &files, "", OPEN);
+    }
+    // Its title is that of a suite too, or of a test in another file.
+    let suite = "✔ small stays (0.8ms)\n✔ one (0.8ms)\n▶ refund back\n  ✔ x (0.1ms)\n✔ refund back (0.4ms)\nℹ tests 3\nℹ suites 1\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 50.1\n";
+    let c = "test/c.test.js";
+    let x = &body(&format!(
+        "describe(\"refund back\", () => {{ {} }});\n",
+        declares("x")
+    ));
+    expect(spec, "refund back", &[(b, two), (c, x)], suite, OPEN);
+    let same = &body(refund);
+    let tagged = &two.replace("test(\"refund", "// @req(R-2)\ntest(\"refund");
+    for (times, want) in [(1, OPEN), (2, "verified")] {
+        let titles = [&["small stays", "one"][..], &["refund back"; 2][..times]].concat();
+        let list = &listed("spec", &titles);
+        expect(spec, "none", &[(b, tagged), (c, same)], list, want);
+    }
     // It is one of another runner.
     let vitest = &two.replace("node:test", "vitest");
     let points = ("bin/vitest", "#!/bin/sh\necho ' Tests  2 passed (2)'\n");
@@ -457,6 +519,65 @@ fn a_mapped_test_that_is_not_in_nodes_list_is_not_credited() {
         part,
         "verified",
     );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// A suite that is called like a file was taken for the file of its tests.
+// @req(CP-80)
+#[test]
+fn a_suite_that_is_called_like_a_file_is_a_suite() {
+    let mut wrong = Vec::new();
+    for title in [
+        "Node.js",
+        "pay.js",
+        "src/pay.js",
+        "test/b.test.js",
+        "${x}.js",
+    ] {
+        let quote = if title.contains('$') { '`' } else { '"' };
+        let test = declares("refund back");
+        let text = body(&format!(
+            "const x = \"a\";\ntest(\"one\", () => {{ assert.ok(small(1)); }});\ndescribe({quote}{title}{quote}, () => {{ {test} }});\n"
+        ));
+        let title = title.replace("${x}", "a");
+        for r in ["spec", "junit", "tap"] {
+            let command = format!("node --test --test-reporter={r}");
+            for ran in [true, false] {
+                let inner = if ran { "refund back" } else { "x" };
+                let sum = |a: &str, z: &str| {
+                    format!(
+                        "{a} tests 3{z}\n{a} suites 1{z}\n{a} pass 3{z}\n{a} fail 0{z}\n{a} skipped 0{z}\n{a} duration_ms 50{z}\n"
+                    )
+                };
+                let kind = |p: &str, k: &str| {
+                    format!("{p}  ---\n{p}  duration_ms: 0.8\n{p}  type: '{k}'\n{p}  ...\n")
+                };
+                let list = match r {
+                    "spec" => format!(
+                        "✔ small stays (0.8ms)\n✔ one (0.8ms)\n▶ {title}\n  ✔ {inner} (0.1ms)\n✔ {title} (0.4ms)\n{}",
+                        sum("ℹ", "")
+                    ),
+                    "tap" => format!(
+                        "TAP version 13\n# Subtest: small stays\nok 1 - small stays\n{0}# Subtest: one\nok 2 - one\n{0}# Subtest: {title}\n    # Subtest: {inner}\n    ok 1 - {inner}\n{1}    1..1\nok 3 - {title}\n{2}1..3\n{3}",
+                        kind("", "test"),
+                        kind("    ", "test"),
+                        kind("", "suite"),
+                        sum("#", "")
+                    ),
+                    _ => format!(
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n\t<testcase name=\"small stays\" time=\"0.0008\" classname=\"test\"/>\n\t<testcase name=\"one\" time=\"0.0008\" classname=\"test\"/>\n\t<testsuite name=\"{title}\" time=\"0.0004\" disabled=\"0\" errors=\"0\" tests=\"1\" failures=\"0\" skipped=\"0\" hostname=\"h\">\n\t\t<testcase name=\"{inner}\" time=\"0.0001\" classname=\"test\"/>\n\t</testsuite>\n{}</testsuites>\n",
+                        sum("\t<!--", " -->")
+                    ),
+                };
+                let report = run(&command, "refund back", &[("test/b.test.js", &text)], &list);
+                let status = &report["requirements"][1]["status"];
+                let want = if ran { "verified" } else { "not_tested" };
+                if status != want {
+                    wrong.push(format!("{r} {title} {ran}: {}", report["requirements"][1]));
+                }
+            }
+        }
+    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 

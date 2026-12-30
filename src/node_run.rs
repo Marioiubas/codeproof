@@ -26,24 +26,37 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use tree_sitter::Node;
 
+/// The options that leave out tests. A shard leaves out whole files.
+pub(crate) const LEAVES: [&str; 4] = [
+    "--test-name-pattern",
+    "--test-skip-pattern",
+    "--test-only",
+    "--test-shard",
+];
+
 /// Whether one of these commands leaves out tests of the files that it runs, or
-/// a file with options for Node does.
-pub(crate) fn picks(root: &Path, texts: &[&str]) -> bool {
-    const PICKS: &[&str] = &[
-        "test-name-pattern",
-        "test-skip-pattern",
-        "--test-only",
-        "\"test-only",
-    ];
-    let is_one = |t: &str| PICKS.iter().any(|o| t.contains(o));
-    let read = |f: &&str| std::fs::read_to_string(root.join(f)).is_ok_and(|t| is_one(&t));
-    texts.iter().any(|t| is_one(t)) || [".npmrc", "node.config.json"].iter().any(read)
+/// a file with options for Node does. A comment does not.
+fn picks(root: &Path, texts: &[&str]) -> bool {
+    let is_one = |l: &str| {
+        let is = |o: &&str| l.contains(*o) || l.contains(&o.replace("--", "\""));
+        !l.trim_start().starts_with(['#', ';']) && LEAVES[..3].iter().any(is)
+    };
+    let read = |f| std::fs::read_to_string(root.join(f)).unwrap_or_default();
+    let read = [".npmrc", "node.config.json"].map(read);
+    let texts = texts.iter().copied().chain(read.iter().map(String::as_str));
+    texts.flat_map(str::lines).any(is_one)
 }
 
 /// The command, the scripts that it starts, and what these run.
 pub(crate) fn all_texts<'a>(texts: &[&'a str], started: &'a Started) -> Vec<&'a str> {
     let runs = started.runs.iter().map(|r| r.text.as_str());
     texts.iter().copied().chain(runs).collect()
+}
+
+/// Whether a command starts Node's runner.
+pub(crate) fn is_run(text: &str) -> bool {
+    let mut words = text.split([' ', '\n']);
+    words.any(|w| w.trim_matches('\'') == "--test")
 }
 
 /// Whether a command asks for a reporter that may list files in another way, or
@@ -63,11 +76,7 @@ fn is_open(text: &str) -> bool {
 /// The files among `names`, which the runner lists as a test each, that declare
 /// a test which had to run, in words for a report.
 pub(crate) fn ended(root: &Path, texts: &[&str], names: &BTreeSet<String>) -> Option<String> {
-    let is_run = |t: &&&str| {
-        t.split([' ', '\n'])
-            .any(|w| w.trim_matches('\'') == "--test")
-    };
-    let mut runs = texts.iter().filter(is_run).peekable();
+    let mut runs = texts.iter().filter(|t| is_run(t)).peekable();
     if names.is_empty() || runs.peek().is_none() || picks(root, texts) || runs.any(|t| is_open(t)) {
         return None;
     }
@@ -80,7 +89,7 @@ pub(crate) fn ended(root: &Path, texts: &[&str], names: &BTreeSet<String>) -> Op
             let dir = f.ancestors().nth(Path::new(&name).components().count());
             let dir = dir.unwrap_or(root);
             let below = dir.strip_prefix(root).unwrap_or(dir).to_string_lossy();
-            let goes = |t: &&str| t.contains("cd ") && t.contains(&*below);
+            let goes = |t: &&str| t.contains("cd ") && !below.is_empty() && t.contains(&*below);
             *f == root.join(&name) || dir.join("package.json").is_file() || texts.iter().any(goes)
         };
         let at = files.find(root, &name).into_iter();

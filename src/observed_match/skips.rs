@@ -27,6 +27,7 @@ use super::{Matches, is_module, squeeze};
 use crate::analyzer::ScannedFile;
 use crate::analyzer::subtests::Focus;
 use crate::config::RequirementSpec;
+use crate::exit_path::Run as Started;
 use crate::language::Language;
 use crate::matcher;
 use crate::model::{
@@ -56,8 +57,13 @@ pub(crate) fn read(stdout: &str, stderr: &str) -> RunSkips {
         super::finished::read_into(text, &mut out.finished);
         out.by_bun |= text.lines().any(|l| l.starts_with("bun test v"));
         let [by_node, printed] = crate::results_import::on_console(text);
-        let listed = super::node_spec::read(text).or(by_node);
-        out.listed = out.listed.or(listed);
+        let by_spec = super::node_spec::read(text);
+        if out.listed.is_none() {
+            let mark = if by_spec.is_some() { "ℹ" } else { "<!--" };
+            let ends = |m: &str| text.matches(&format!("{m} duration_ms ")).count();
+            out.lists = ends(mark) + ends("#");
+            out.listed = by_spec.or(by_node);
+        }
         out.printed = out.printed.or(printed);
     }
     // Jest writes to stderr what others write to stdout.
@@ -486,8 +492,8 @@ pub(crate) enum Skipped {
     /// Its title is not known, and nothing in the source has that of one that
     /// was skipped.
     Unread,
-    /// Node's list does not have it, and that may be for want of its title, or
-    /// since the list is not whole.
+    /// Node's list does not have it for sure: its title is not known or not its
+    /// own, or the list is not whole.
     Unlisted,
 }
 
@@ -503,6 +509,7 @@ pub(crate) fn of(
     let (mut note, mut lacks) = (None, None);
     for listed in can.listed.iter().filter(|l| l.covers(test)) {
         let (said, why) = listed.matches.for_requirement(test, spec);
+        lacks = lacks.or(can.lacks(listed, test, said));
         if listed.doubtful {
             let is = matches!(said, Observation::Ignored | Observation::Ambiguous);
             note = note.or(is.then_some(Skipped::Perhaps(listed.skipped.len())));
@@ -510,16 +517,13 @@ pub(crate) fn of(
         }
         if said == Observation::Passed {
             match listed.settles {
-                true => return note,
+                true => return note.or(lacks),
                 false => continue,
             }
         }
         // Another runner of the same command can still tell of it below.
         if let Some(skipped) = listed.of(test, said, why) {
             return Some(skipped);
-        }
-        if said == Observation::NotObserved && can.of_node.contains(&test.file) {
-            lacks = lacks.or(listed.lacks(test, can.picked));
         }
     }
     if let Some(said) = can.reported.get(&(test.file.clone(), test.line)) {
@@ -645,10 +649,15 @@ pub(crate) struct CanSkip {
     left: HashMap<Language, usize>,
     /// How many tests the source marks as skipped.
     marked: usize,
-    /// The files with tests of `node:test`, if there is a list of node.
+    /// The files with tests of `node:test`, if there is a list of node, and the
+    /// suites that each title stands in there.
     of_node: HashSet<String>,
-    /// The command has node leave out some of them.
-    pub picked: bool,
+    scopes: HashMap<String, Vec<Vec<String>>>,
+    /// How many runs that list is of, whether these are all, and the option that
+    /// leaves out tests.
+    lists: usize,
+    has_all_runs: bool,
+    option: Option<&'static str>,
 }
 
 /// What results that only tell of skips say of each test.
@@ -668,8 +677,10 @@ struct Listed {
     gone: HashSet<Vec<String>>,
     /// What had something in it that ran.
     live: HashSet<Vec<String>>,
-    /// Node wrote it, and the names of what has something in it there.
+    /// Node wrote it: how many results each name has, and the names of what has
+    /// something in it there.
     by_node: bool,
+    times: HashMap<String, usize>,
     around: HashSet<String>,
 }
 
@@ -701,6 +712,10 @@ impl Listed {
             }
         }
         let around = obs.located.iter().flat_map(|r| &r.suites);
+        let mut times: HashMap<String, usize> = HashMap::new();
+        for name in obs.passed.iter().chain(&obs.failed).chain(&obs.ignored) {
+            *times.entry(squeeze(name)).or_default() += 1;
+        }
         let whole = obs.complete;
         let read_for = super::ReadFor::Skips { whole };
         Self {
@@ -713,23 +728,9 @@ impl Listed {
             gone,
             live,
             by_node: false,
+            times,
             around: around.map(|s| squeeze(s)).collect(),
         }
-    }
-
-    /// What it means that node's list does not have `test`. One with subtests
-    /// can be there as what is around them only.
-    fn lacks(&self, test: &TestCase, picked: bool) -> Option<Skipped> {
-        let name = squeeze(&test.name);
-        if !self.by_node || self.around.contains(&name) {
-            return None;
-        }
-        let is_sure = self.complete && !picked && !self.matches.is_untitled(test);
-        let why = "Node's list of the tests that ran does not have it";
-        Some(match is_sure {
-            true => Skipped::Named(why.into()),
-            false => Skipped::Unlisted,
-        })
     }
 
     /// How many of those that it names as skipped no known test can be. Their
@@ -903,6 +904,11 @@ impl CanSkip {
             };
             let of_node = files.iter().filter(takes);
             out.of_node = of_node.map(|f| f.rel_path.clone()).collect();
+            out.lists = skips.lists;
+            for t in tests.iter().filter(|t| out.of_node.contains(&t.file)) {
+                let of = out.scopes.entry(squeeze(&t.name)).or_default();
+                of.push(t.scope.clone());
+            }
         }
         for i in 0..out.listed.len() {
             let l = &out.listed[i];
@@ -989,6 +995,43 @@ impl CanSkip {
         let can = |t: &Test| by_unittest || !t.0.ends_with(".py");
         out.shown.retain(|t| !out.notes.contains_key(t) && can(t));
         out
+    }
+
+    /// `command` starts these `runs`. What node's list does not have did not run
+    /// only if the list is of each of them.
+    pub fn of_runs(&mut self, command: &str, runs: &[Started]) {
+        let of_node = runs.iter().filter(|r| crate::node_run::is_run(&r.text));
+        let n = of_node.clone().filter(|r| !r.again).count();
+        self.has_all_runs = (1..=self.lists).contains(&n) && !runs.iter().any(Started::is_several);
+        let has = |o: &&str| command.contains(o) || of_node.clone().any(|r| r.text.contains(o));
+        self.option = crate::node_run::LEAVES.into_iter().find(has);
+    }
+
+    /// What it means that node's list does not have `test`, or that what it has
+    /// can be of another one: a suite, or one of the same title.
+    fn lacks(&self, listed: &Listed, test: &TestCase, said: Observation) -> Option<Skipped> {
+        if !listed.by_node || !self.of_node.contains(&test.file) {
+            return None;
+        }
+        let name = squeeze(&test.name);
+        let is_around = listed.around.contains(&name);
+        if said != Observation::NotObserved {
+            let unclear = said == Observation::Ambiguous;
+            let same = self.scopes.get(&name).into_iter().flatten();
+            let same = same.filter(|s| unclear || **s == test.scope).count();
+            let n = listed.times.get(&name).copied().unwrap_or(0);
+            return (n > 0 && n < same && !is_around).then_some(Skipped::Unlisted);
+        }
+        // One that is called like a file is taken for that.
+        let untitled = listed.matches.is_untitled(test) || super::is_js_file(&name);
+        if is_around || untitled || !listed.complete || !self.has_all_runs {
+            return Some(Skipped::Unlisted);
+        }
+        let why = "Node's list of the tests that ran does not have it";
+        Some(Skipped::Named(match &self.option {
+            Some(o) => format!("{why}, and the command leaves tests out by `{o}`"),
+            None => why.into(),
+        }))
     }
 
     /// pytest's `-rs` gives the line of each `skip()`, and of a test that is

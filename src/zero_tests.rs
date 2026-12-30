@@ -149,8 +149,6 @@ impl Said {
         let ended = root.and_then(|root| crate::node_run::ended(root, &texts, &self.node));
         Failures {
             ended,
-            picked: root.is_some_and(|root| crate::node_run::picks(root, &texts))
-                || texts.iter().any(|t| t.contains("--test-shard")),
             started,
             sums: self.sums,
             cached,

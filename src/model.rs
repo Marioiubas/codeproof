@@ -698,6 +698,8 @@ pub struct RunSkips {
     /// Results that only tell what was skipped: those of node's `spec`
     /// reporter, or a JUnit report of node among what the run printed.
     pub listed: Option<ObservedTests>,
+    /// Of how many runs of node that is, with those in TAP beside it.
+    pub(crate) lists: usize,
     /// A JUnit report that another program printed. It can tell of a skip,
     /// and never that a test ran.
     pub printed: Option<ObservedTests>,

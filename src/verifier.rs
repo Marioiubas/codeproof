@@ -389,7 +389,8 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         let (files, focuses) = (&scanned_files, &focuses);
         let mut can =
             crate::observed_match::CanSkip::read(s, &root, command, files, &tests, focuses);
-        can.picked = test_run.as_ref().is_some_and(|t| t.failures.picked);
+        let runs = test_run.as_ref().map(|t| &t.failures.started.runs[..]);
+        can.of_runs(command.unwrap_or_default(), runs.unwrap_or_default());
         can
     };
     let also = test_run
@@ -988,7 +989,7 @@ fn run_baseline_tests(
     let mut summary = exec.into_summary_in(cmd, Some(root));
     let results_root = workspace.as_ref().map_or(root, |w| w.path());
     let in_project = |text: String| match &workspace {
-        Some(w) => crate::runner::in_project(text, w.path(), policy, root),
+        Some(w) => crate::runner::in_project(text, w.path(), policy, root, false),
         None => text,
     };
     let imported = crate::results_import::import_of_copy(
@@ -2085,7 +2086,7 @@ fn evaluate_single_requirement(
             }
             if !not_in_list.is_empty() && !(force_not_tested || force_inconclusive) {
                 limitations.push(format!(
-                    "Node's list does not show these mapped test(s): {}. Their titles cannot be read in the source, the list is not whole, or the command leaves tests out. If their file ended its process itself (`process.exit(0)`), they did not run, and that is not seen. To see it, write the titles out, or use `--test-reporter=tap`.",
+                    "Node's list does not show these mapped test(s) for sure: {}. Another test or a suite has the title too, it cannot be read in the source, the list is not whole, or it is not that of every `node --test` in the command. If their file ended its process itself (`process.exit(0)`), they did not run, and that is not seen. To see it, write the titles out, give each its own, and use `--test-reporter=tap` for every run.",
                     not_in_list.join(", ")
                 ));
             }

@@ -381,7 +381,7 @@ pub(crate) fn run_command_leaving_out(
     let copy = isolated_workspace.as_ref().map(|w| w.path());
     let copy = copy.or(brokered.as_ref().map(|(w, ..)| w.root.as_path()));
     let [stdout, stderr] = [out.text, err.text].map(|text| match copy {
-        Some(copy) => in_project(text, copy, policy, working_dir),
+        Some(copy) => in_project(text, copy, policy, working_dir, true),
         None => text,
     });
     let mut exit_code = if timed_out { -1 } else { exit_code };
@@ -466,13 +466,14 @@ pub(crate) fn run_command_leaving_out(
 /// where a container has it. A path that is elsewhere stays as it is.
 ///
 /// A space, a colon, a quote or a bracket ends a path; any other character makes
-/// it a longer name (`/workspace2`, `/workspace@2`). In a line of JSON or XML the
-/// root is written as that has it.
+/// it a longer name (`/workspace2`, `/workspace@2`). In a line of JSON or XML on the
+/// console the root is written as that has it.
 pub(crate) fn in_project(
     mut text: String,
     copy: &Path,
     policy: &ExecutionPolicy,
     root: &Path,
+    is_console: bool,
 ) -> String {
     let real = crate::paths::canonicalize(copy).unwrap_or_default();
     let mounted = policy
@@ -493,7 +494,7 @@ pub(crate) fn in_project(
         }
         let mut out = String::with_capacity(text.len());
         for line in text.split_inclusive('\n') {
-            let to = match line.trim_start().chars().next() {
+            let to = match line.trim_start().chars().next().filter(|_| is_console) {
                 Some('{') => json.as_str(),
                 Some('<') => xml.as_str(),
                 _ => &root,
@@ -1079,19 +1080,22 @@ mod tests {
         ] {
             let to = if is_it { "/home/me/app" } else { &from };
             let text = |p: &str| format!("rootdir: {p}\n{p}/a.py:3: x\nsee file://{p}/b, {p}.\n");
-            let got = in_project(text(&from), &copy, &policy, root);
+            let got = in_project(text(&from), &copy, &policy, root, true);
             assert_eq!(got, text(to), "{from}");
         }
         // JSON and XML write some signs in another way.
         let text =
             "{\"at\":\"/workspace/a\"}\n<a at=\"/workspace/a\"/>\n/workspace/a\n".to_string();
-        let got = in_project(text, &copy, &policy, Path::new("/C:\\a&\"b"));
+        let odd = Path::new("/C:\\a&\"b");
+        let got = in_project(text, &copy, &policy, odd, true);
         let want =
             "{\"at\":\"/C:\\\\a&\\\"b/a\"}\n<a at=\"/C:\\a&amp;&quot;b/a\"/>\n/C:\\a&\"b/a\n";
         assert_eq!(got, want);
+        let field = in_project("<x>/workspace".into(), &copy, &policy, odd, false);
+        assert_eq!(field, "<x>/C:\\a&\"b");
         // The broker has it nowhere else.
         policy.mode = ExecutionMode::Brokered;
-        let kept = in_project("rootdir: /workspace\n".into(), &copy, &policy, root);
+        let kept = in_project("rootdir: /workspace\n".into(), &copy, &policy, root, true);
         assert_eq!(kept, "rootdir: /workspace\n");
     }
 

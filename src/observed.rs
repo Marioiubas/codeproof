@@ -1310,8 +1310,8 @@ impl Tap {
             return;
         }
         let mut place = Place::default();
-        for t in around {
-            if is_file(t) {
+        for (i, t) in around.into_iter().enumerate() {
+            if i == 0 && is_file(t) {
                 place.0.clone_from(t);
             } else {
                 place.1.push(t.clone());
