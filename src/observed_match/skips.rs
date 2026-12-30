@@ -1024,7 +1024,10 @@ impl CanSkip {
         }
         // One that is called like a file is taken for that.
         let untitled = listed.matches.is_untitled(test) || super::is_js_file(&name);
-        if is_around || untitled || !listed.complete || !self.has_all_runs {
+        // One that is in the list, and was left out since it can be of another
+        // project, is not missing.
+        let is_there = listed.times.contains_key(&name);
+        if is_there || is_around || untitled || !listed.complete || !self.has_all_runs {
             return Some(Skipped::Unlisted);
         }
         let why = "Node's list of the tests that ran does not have it";

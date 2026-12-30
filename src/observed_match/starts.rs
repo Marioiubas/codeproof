@@ -194,14 +194,21 @@ impl Walk {
 
     /// Where a file that this shell reads (`. ./env.sh`) can leave it.
     fn sourced(&mut self, file: Option<&Word>, from: Vec<Place>, depth: usize) -> Vec<Place> {
-        // The script of a virtual environment stays.
-        if file.is_some_and(|f| name_of(&f.text) == "activate") {
-            return from;
-        }
         let dir = from.first().and_then(|p| p.dir.clone());
         let is_one = from.iter().all(|p| p.dir == dir);
         let path = dir.filter(|_| is_one).zip(file);
-        match path.and_then(|(d, f)| read(&d.join(&f.text))) {
+        let text = path.and_then(|(d, f)| read(&d.join(&f.text)));
+        // The script of a virtual environment stays, also of one that is not
+        // there yet.
+        let moves = |t: &String| {
+            let mut words = t.split(|c: char| !c.is_alphanumeric() && c != '_');
+            words.any(|w| ["cd", "pushd"].contains(&w))
+        };
+        if file.is_some_and(|f| name_of(&f.text) == "activate") && !text.as_ref().is_some_and(moves)
+        {
+            return from;
+        }
+        match text {
             Some(text) => self.after(&text, from, depth + 1),
             None => vec![Place::default()],
         }

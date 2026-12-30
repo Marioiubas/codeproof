@@ -474,6 +474,8 @@ fn a_go_package_with_two_blocks_credits_no_name_with_a_skip() {
         let subs: String = rows.iter().map(sub).collect();
         block(a, "PASS").replace(line, &format!("{line}{subs}"))
     };
+    let helper = "=== RUN   TestHelper\n--- PASS: TestHelper (0.00s)\nPASS\n".repeat(2);
+    let own = format!("=== RUN   TestExec\n{helper}--- PASS: TestExec (0.01s)\n");
     let program = |block: String| block.replace(&format!("ok  \t{a}\t0.002s\n"), "");
     let event = |package: &str, action: &str| {
         let begun =
@@ -535,6 +537,19 @@ fn a_go_package_with_two_blocks_credits_no_name_with_a_skip() {
             (
                 "two programs, the pass first",
                 program(rows(&[("lin", "PASS")])) + &program(rows(&[("win", "SKIP")])),
+                false,
+            ),
+            // A test that starts its own binary twice, which is no other
+            // program: it has not ended.
+            (
+                "a test that starts itself",
+                block(a, "PASS").replace("PASS\nok", &format!("{own}PASS\nok")),
+                true,
+            ),
+            (
+                "a test that starts itself, and another program",
+                program(block(a, "PASS").replace("PASS\nok", &format!("{own}PASS\nok")))
+                    + &program(rows(&[("win", "SKIP")])),
                 false,
             ),
             // Controls.
@@ -649,10 +664,10 @@ fn check_remarks(cases: &[(&str, Files<'_>, &str)]) {
         }
         let tap = "TAP version 13\\n# Subtest: refund\\nok 1 - refund\\n  ---\\n  duration_ms: 1\\n  type: \\047test\\047\\n  ...\\n1..1\\n# tests 1\\n# pass 1\\n";
         let tool = format!(
-            "#!/bin/sh\n[ -z \"$TAP\" ] || {{ printf '{tap}'; exit; }}\n[ -z \"$V\" ] || printf '==== test session starts ====\\nrootdir: %s\\n' \"$V\"\nprintf 'PASSED {ID}\\n1 passed in 0.01s\\n'\n"
+            "#!/bin/sh\n[ -z \"$LIST\" ] || exec cat \"$LIST\"\n[ -z \"$TAP\" ] || {{ printf '{tap}'; exit; }}\n[ -z \"$V\" ] || printf '==== test session starts ====\\nrootdir: %s\\n' \"$V\"\nprintf 'PASSED {ID}\\n1 passed in 0.01s\\n'\n"
         );
         for name in [
-            "pytest", "make", "npm", "uv", "pip", "python3", "docker", "sudo",
+            "pytest", "make", "npm", "uv", "pip", "python3", "docker", "sudo", "node",
         ] {
             write(&bin, name, &tool);
             make_executable(&bin.join(name));
@@ -975,6 +990,12 @@ fn make_has_no_remark_when_the_file_beside_has_no_such_test() {
         // Controls: it has one, or can have it.
         (PY_TWIN, "beside"),
         ("from shared import *\n", "beside"),
+        ("from cases import TestShared\n", "beside"),
+        (
+            "def test_other():\n    pass\n\nclass TestWeb(Shared):\n    pass\n",
+            "beside",
+        ),
+        ("import cases\n", "beside"),
     ]
     .map(|(beside, said)| ([("Makefile", py), ("b/tests/test_app.py", beside)], said));
     let js_twins = [
@@ -983,6 +1004,18 @@ fn make_has_no_remark_when_the_file_beside_has_no_such_test() {
         ("for (const n of all) test(n, () => {});", "beside"),
         ("test(`re${'fund'}`, () => {});", "beside"),
         ("require('../../shared/tests.js')(test);", "beside"),
+        (
+            "test('login', () => {});\nrequire('../cases.js').run();",
+            "beside",
+        ),
+        (
+            "const { run } = require('../cases.js');\ntest('login', () => {});\nrun();",
+            "beside",
+        ),
+        (
+            "const { pay } = require('../src/pay.js');\ntest('login', () => {\n  pay(4);\n});",
+            "tested",
+        ),
     ]
     .map(|(beside, said)| (twin(beside), said));
     let js = js_twins.each_ref().map(|(beside, said)| {
@@ -1000,6 +1033,114 @@ fn make_has_no_remark_when_the_file_beside_has_no_such_test() {
         .iter()
         .map(|(files, said)| ("TAP=1 make -s -C .. test", &files[..], *said));
     check_remarks(&py.chain(js).collect::<Vec<_>>());
+}
+
+// M-1: a test that is in Node's list, and is not credited since it can be that
+// of the other member, was refused as one that the list does not have.
+// @req(CP-80)
+#[cfg(unix)]
+#[test]
+fn a_test_in_nodes_list_that_can_be_of_two_members_is_not_missing_from_it() {
+    let own = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { refund } = require('../src/shop.js');\n\n// @req(A-1)\ntest('refund', () => {\n  assert.strictEqual(refund(9, 5), 4);\n});\n";
+    let twin =
+        "const test = require('node:test');\ntest('refund', () => {});\ntest('login', () => {});\n";
+    let sums = |n: usize| {
+        [
+            ("tests", n),
+            ("suites", 0),
+            ("pass", n),
+            ("fail", 0),
+            ("cancelled", 0),
+            ("skipped", 0),
+            ("todo", 0),
+            ("duration_ms", 50),
+        ]
+    };
+    let spec = |names: &[&str]| {
+        let rows: String = names.iter().map(|n| format!("✔ {n} (0.61ms)\n")).collect();
+        rows + &sums(names.len())
+            .map(|(k, n)| format!("ℹ {k} {n}\n"))
+            .concat()
+    };
+    let junit = |names: &[&str]| {
+        let row =
+            |n: &&str| format!("\t<testcase name=\"{n}\" time=\"0.000612\" classname=\"test\"/>\n");
+        let rows: String = names.iter().map(row).collect();
+        let sums = sums(names.len())
+            .map(|(k, n)| format!("\t<!-- {k} {n} -->\n"))
+            .concat();
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n{rows}{sums}</testsuites>\n"
+        )
+    };
+    let mut cases = Vec::new();
+    for (reporter, list) in [
+        ("spec", &spec as &dyn Fn(&[&str]) -> String),
+        ("junit", &junit),
+    ] {
+        let run = format!("LIST=list.txt node --test --test-reporter={reporter}");
+        let both = format!("{run} && cd ../b && {run}");
+        let files = format!("{run} test/index.test.js ../b/test/index.test.js");
+        for (command, here, there, said) in [
+            (&both, &["refund"][..], &["refund", "login"][..], "traced"),
+            (&both, &["refund"], &["login"], "traced"),
+            (&files, &["refund", "refund", "login"], &[], "traced"),
+            // Controls: no list has it, or the file ended before its test.
+            (&both, &["pay"], &["login"], "none"),
+            (&both, &["test/index.test.js"], &["refund", "login"], "none"),
+            (&files, &["pay", "login"], &[], "none"),
+        ] {
+            cases.push((command.clone(), list(here), list(there), said));
+        }
+    }
+    let files = |(_, here, there, _): &(String, String, String, &str)| {
+        [
+            ("a/tests/test_app.py", String::new()),
+            (
+                "a/src/shop.js",
+                "exports.refund = (a, b) => a - b;\n".into(),
+            ),
+            ("a/test/index.test.js", own.into()),
+            ("b/test/index.test.js", twin.into()),
+            ("a/list.txt", here.clone()),
+            ("b/list.txt", there.clone()),
+        ]
+    };
+    let files: Vec<_> = cases.iter().map(files).collect();
+    let files: Vec<_> = { files.iter() }
+        .map(|f| f.each_ref().map(|(path, text)| (*path, text.as_str())))
+        .collect();
+    let cases = cases.iter().zip(&files);
+    let cases = cases.map(|((command, _, _, said), files)| (&**command, &files[..], *said));
+    check_remarks(&cases.collect::<Vec<_>>());
+}
+
+// L-3: a file called `activate` was taken for that of a virtual environment,
+// whatever it does.
+// @req(CP-80)
+#[cfg(unix)]
+#[test]
+fn a_script_called_activate_that_goes_elsewhere_is_followed() {
+    let direct = ". .venv/bin/activate && pytest -q -rA";
+    let make = "make -s -C .. test";
+    let recipe = "test:\n\tcd a && . ../ci/activate && pytest -q -rA\n";
+    let venv = "deactivate () {\n    cd /\n}\nVIRTUAL_ENV=/x\nexport VIRTUAL_ENV\n";
+    let at = |path: &'static str, text: &'static str| [("Makefile", recipe), (path, text)];
+    let (away, pushed) = (
+        at("a/.venv/bin/activate", "cd ../b\n"),
+        at("a/.venv/bin/activate", "pushd ../b\n"),
+    );
+    let (stays, none) = (at("a/.venv/bin/activate", venv), at("a/x", ""));
+    let (make_away, make_stays) = (at("ci/activate", "cd ../b\n"), at("ci/activate", venv));
+    check_remarks(&[
+        (direct, &away, "none"),
+        (direct, &pushed, "none"),
+        (make, &make_away, "none"),
+        // Controls: one that stays, and one that is not there yet.
+        (direct, &stays, "tested"),
+        (make, &none, "tested"),
+        (make, &make_stays, "tested"),
+    ]);
 }
 
 // A `rootdir` below `/tmp` that is gone was taken for a directory of this

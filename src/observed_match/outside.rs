@@ -26,6 +26,7 @@
 //! remark ([`Outside::may_be_elsewhere`]), and makes a path unclear that is
 //! there twice if the command names a place outside ([`Start::strays`]).
 
+use super::beside::Named;
 use super::made::Made;
 use super::parts;
 use super::starts::{MAX_BESIDE, Start, starts_of};
@@ -36,7 +37,6 @@ use crate::run_outcome::By;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 /// Whose a result is, where that is certain.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,8 +103,8 @@ pub(super) struct Outside {
     words: RefCell<HashMap<PathBuf, Option<BTreeSet<String>>>>,
     /// The modules and crates in each directory outside that Go or Cargo runs.
     names: RefCell<HashMap<PathBuf, Vec<String>>>,
-    /// The text of those that say what each of their tests is called.
-    texts: RefCell<HashMap<PathBuf, Option<String>>>,
+    /// The names of those that say what each of their tests is called.
+    named: RefCell<HashMap<PathBuf, Option<Named>>>,
     beside: OnceCell<Vec<PathBuf>>,
     /// Which of them have a directory of this path: few do, and a project has
     /// many files in each.
@@ -357,39 +357,23 @@ impl Outside {
     /// Whether a file outside has a test that is called like `test`, or can
     /// have one for all that is seen.
     fn has_like(&self, file: &Path, test: &TestCase, lang: Language) -> bool {
-        /// Titles that are made, and tests that are written elsewhere.
-        static MADE: LazyLock<regex::Regex> = LazyLock::new(|| {
-            let made = [
-                r#"\$\{|#\{|\.each\b|\\['"`ux]|['"`]\s*\+|\+\s*['"`]"#,
-                r#"\b(?:test|it|describe|context|suite)(?:\.\w+)*\(\s*[^'"`\s)]"#,
-                r#"['"](?:\./|[^'"\s]*(?:/tests?/|spec|shared|common|helper|suite|contract))[^'"]*['"]"#,
-                r"\b(?:extends|include|include_examples|it_behaves_like|require_relative|define_method|eval)\b",
-                r"(?i)displayname|TestFactory|\bclass\s+\w+(?:\([^)]*\))?\s*:",
-            ];
-            regex::Regex::new(&made.join("|")).expect("a valid pattern")
-        });
+        let mut named = self.named.borrow_mut();
+        let named = { named.entry(file.to_path_buf()) }
+            .or_insert_with(|| Named::read(&super::starts::read(file)?, lang));
+        let Some(named) = named else {
+            return true;
+        };
         if lang == Language::Python {
             // A class can have it from another one.
-            let class = test.scope.last().into_iter();
-            let last = |n: &str| n.rsplit(['.', ':']).next().map(String::from);
-            let mut names = last(&test.name).into_iter().chain(class.cloned());
-            return names.any(|n| self.can_have(file, &n));
+            let last = test.name.rsplit(['.', ':']).next();
+            return { last.into_iter() }
+                .chain(test.scope.last().map(String::as_str))
+                .any(|n| named.has(n));
         }
-        // Rails calls `test "refund it"` `test_refund_it`.
-        let plain = |s: &str| s.replace(' ', "_");
-        let is_in = |t: &String, n: &str| t.contains(plain(n).trim_start_matches("test_"));
-        let mut texts = self.texts.borrow_mut();
-        let text = texts.entry(file.to_path_buf()).or_insert_with(|| {
-            let text = super::starts::read(file);
-            text.filter(|t| !MADE.is_match(t)).map(|t| plain(&t))
-        });
-        let mut names = { std::iter::once(&test.name) }
+        test.kind == TestKind::Parameterised || { std::iter::once(&test.name) }
             .chain(&test.titles)
-            .chain(&test.reported_as);
-        test.kind == TestKind::Parameterised
-            || text
-                .as_ref()
-                .is_none_or(|t| names.any(|n| n.contains("${") || is_in(t, n)))
+            .chain(&test.reported_as)
+            .any(|n| named.has(n))
     }
 
     /// Whether a runner of `lang` is given what is put together when it runs,
