@@ -654,9 +654,13 @@ fn review_a_handler_that_hands_the_error_on_does_not_drop_it() {
         "src/test/java/ATest.java",
         Language::Java,
         "class ATest {\n  @Test void a() { BODY }\n}\n",
-        &["try { assertEquals(3, Calc.add(1, 2)); } catch (Throwable t) { t.printStackTrace(); }"],
         &[
+            "try { assertEquals(3, Calc.add(1, 2)); } catch (Throwable t) { t.printStackTrace(); }",
+            // Nobody reads it (since 1.0.0-rc.13).
             "Throwable[] err = new Throwable[1]; try { assertEquals(3, Calc.add(1, 2)); } catch (Throwable t) { err[0] = t; }",
+        ],
+        &[
+            "Throwable[] err = new Throwable[1]; try { assertEquals(3, Calc.add(1, 2)); } catch (Throwable t) { err[0] = t; } if (err[0] != null) throw new Error(err[0]);",
             "pool.submit(() -> { try { assertEquals(3, Calc.add(1, 2)); } catch (Throwable t) { done.completeExceptionally(t); } });",
             "waitFor(() -> { try { assertEquals(3, Calc.add(1, 2)); return true; } catch (Throwable t) { return false; } });",
         ],
