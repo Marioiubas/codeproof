@@ -816,7 +816,7 @@ pub fn verify(
         .measure("files", p.files.len() as f64);
         if !valid_name(&p.name) || !valid_version(&p.version) {
             checks.push(c.verdict(CheckVerdict::Fail).reason(format!(
-                "{LOCK_FILE} has a pack {:?} of version {:?}, which no pack can be: nothing of it was read; install the pack again",
+                "{LOCK_FILE} has a pack {:?} of version {:?}, which no pack can be: nothing of it was read; delete this entry from the lock, and install the pack that was meant",
                 p.name, p.version
             )));
             continue;

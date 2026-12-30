@@ -301,6 +301,14 @@ fn entries(dir: &Path) -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     Ok((files, below))
 }
 
+/// Digest of what a report says, and when: without its seal, and without the
+/// file it was read from, which is the last of its sources.
+fn said(report: &AcceptanceReport) -> Option<String> {
+    let mut bare = report.clone();
+    bare.sources.pop();
+    bare.content_digest().ok()
+}
+
 /// What to say of the subdirectories of `dir` that are not `listed` as
 /// repositories themselves and have a report that is not older than the
 /// latest here. Reading them in would change what is known as this history;
@@ -309,9 +317,22 @@ fn newer_below(dir: &Path, latest: Option<&Point>, listed: &[PathBuf]) -> Vec<St
     let last = latest.and_then(|p| p.generated_at.parse::<jiff::Timestamp>().ok());
     let (_, below) = entries(dir).unwrap_or_default();
     let named = |sub: &PathBuf| sub.canonicalize().is_ok_and(|s| listed.contains(&s));
+    // The same report twice hides nothing: `latest.json` beside a history, or
+    // `--output` beside `.codeproof/report.json`.
+    let here = std::cell::OnceCell::new();
+    let known = |r: &AcceptanceReport| {
+        let here = here.get_or_init(|| {
+            let (files, _) = entries(dir).unwrap_or_default();
+            let all = files
+                .iter()
+                .filter_map(|f| load_report_checked(f, None).ok());
+            all.filter_map(|(r, _)| said(&r)).collect::<Vec<_>>()
+        });
+        said(r).is_some_and(|r| here.contains(&r))
+    };
     let newer = |f: &PathBuf| {
         load_report_checked(f, None)
-            .is_ok_and(|(r, _)| last.is_none_or(|last| r.generated_at >= last))
+            .is_ok_and(|(r, _)| last.is_none_or(|last| r.generated_at >= last) && !known(&r))
     };
     let found = below.into_iter().filter(|sub| !named(sub)).filter_map(|sub| {
         let (files, _) = entries(&sub).ok()?;
