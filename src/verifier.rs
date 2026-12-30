@@ -171,13 +171,14 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let unread_handlers = lines_of(&analyses, |a| &a.unread_handlers);
     let by_keyword = lines_of(&analyses, |a| &a.by_keyword);
     let unsure_output = lines_of(&analyses, |a| &a.unsure_output);
-    let mut remarks: BTreeMap<(String, usize), Vec<String>> = BTreeMap::new();
-    for a in &analyses {
-        for (line, text) in &a.remarks {
-            let of = remarks.entry((a.path.clone(), *line)).or_default();
-            of.push(text.clone());
-        }
-    }
+    let of = |a: &crate::model::FileAnalysis| {
+        let of = a
+            .rebound
+            .iter()
+            .map(|(at, by)| ((a.path.clone(), *at), *by));
+        of.collect::<Vec<_>>()
+    };
+    let rebound = analyses.iter().flat_map(of).collect();
     let of = |a: &crate::model::FileAnalysis| {
         let tags = a.loose_tags.clone().into_iter();
         tags.map(|t| (a.path.clone(), t)).collect::<Vec<_>>()
@@ -464,7 +465,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             unread_handlers,
             by_keyword,
             unsure_output,
-            remarks,
+            rebound,
             loose,
             focuses,
             skips,
@@ -1346,8 +1347,9 @@ struct Beside<'a> {
     unread_handlers: BTreeSet<(String, usize)>,
     by_keyword: BTreeSet<(String, usize)>,
     unsure_output: BTreeSet<(String, usize)>,
-    /// What else cannot be told of a test.
-    remarks: BTreeMap<(String, usize), Vec<String>>,
+    /// The tests that may not be what runs under their name, and the line that
+    /// may give it another meaning.
+    rebound: BTreeMap<(String, usize), usize>,
     /// The tags that bind to no test, by their files.
     loose: Vec<(String, crate::analyzer::LooseTag)>,
     root: &'a Path,
@@ -2129,6 +2131,12 @@ fn evaluate_single_requirement(
         }
     }
 
+    // What takes the place of a test has its name in the results too. One that
+    // nothing may replace still speaks for the requirement.
+    let rebound = |t: &&TestCase| beside.rebound.contains_key(&(t.file.clone(), t.line));
+    let in_doubt = !active_tests.is_empty() && active_tests.iter().all(|t| rebound(t));
+    per_test_confirmed &= !in_doubt;
+
     for t in &active_tests {
         let note = observed.and_then(|(_, m)| m.note(t, spec));
         if let Some(why) = note.filter(|_| !(force_not_tested || force_inconclusive)) {
@@ -2145,7 +2153,7 @@ fn evaluate_single_requirement(
         }
         if beside.unread_handlers.contains(&(t.file.clone(), t.line)) {
             limitations.push(format!(
-                "{} ({}:{}) checks only where a promise or a `try` hands a failure to a function that was not read; if that does not throw, the test passes whatever the code does. Leave the handler out, or fail the test in it.",
+                "{} ({}:{}) checks only inside a promise that hands a failure to a function that was not read; if that does not throw, the test passes whatever the code does. Leave the handler out, or write it in the test.",
                 t.name, t.file, t.line
             ));
         }
@@ -2155,13 +2163,11 @@ fn evaluate_single_requirement(
                 t.name, t.file, t.line
             ));
         }
-        for why in beside
-            .remarks
-            .get(&(t.file.clone(), t.line))
-            .into_iter()
-            .flatten()
-        {
-            limitations.push(format!("{} ({}:{}) {why}", t.name, t.file, t.line));
+        if let Some(by) = beside.rebound.get(&(t.file.clone(), t.line)) {
+            limitations.push(format!(
+                "{} ({}:{}) may not be the test that runs: line {by} may give its name another meaning, so a result under that name earns no more than the evidence level `traced`. Define it once, and bind its name nowhere else.",
+                t.name, t.file, t.line
+            ));
         }
         if beside.unsure_output.contains(&(t.file.clone(), t.line)) {
             limitations.push(format!(
@@ -2399,6 +2405,7 @@ fn evaluate_single_requirement(
                 _ if left_out_in_source => {
                     " (a test of it is skipped, commented out, or declared in a way CodeProof does not read, see the limitations: let it run, declare it with `test` or `it` itself, or take the requirement off it)"
                 }
+                _ if in_doubt => " (something else may run under the name of its test, see the limitations)",
                 EvidenceLevel::Confirmed => " (run with --mutate or add behavioural contracts)",
                 EvidenceLevel::Tested => " (use a runner output that names each test)",
                 _ => "",

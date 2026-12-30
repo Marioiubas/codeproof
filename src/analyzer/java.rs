@@ -259,7 +259,9 @@ fn prod_issues_at(
             let compact: String = txt.chars().filter(|c| !c.is_whitespace()).collect();
             let bare_unsupported = compact.contains("UnsupportedOperationException()");
             // Of Commons Lang: it has no other use.
-            let not_written = compact.contains("NotImplementedException(");
+            let thrown = compact.split('(').next().unwrap_or("");
+            let thrown = thrown.trim_start_matches("thrownew").rsplit('.').next();
+            let not_written = thrown == Some("NotImplementedException");
             // NetBeans writes `"Not supported yet."` into the methods it generates.
             let netbeans = compact.contains("UnsupportedOperationException(\"Notsupportedyet");
             if contains_placeholder_phrase(txt)
@@ -355,7 +357,6 @@ fn count_java_assertions(
             Some((Some(node), in_class || node.kind() == "class_body"))
         },
     );
-    inert.note(body, count, out);
     (count, count > 0 && count == keywords)
 }
 

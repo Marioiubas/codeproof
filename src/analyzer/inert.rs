@@ -35,16 +35,13 @@
 //!
 //! Anything undecided keeps its credit: a handler that stores the error,
 //! passes it on or returns a value to a caller, a closure passed somewhere, a
-//! condition that can hold, a statement the build may leave out. Where all
-//! checks of a test are in a `try` that hands the error to a function that was
-//! not read, the requirement says so ([`Inert::note`]).
+//! condition that can hold, a statement the build may leave out.
 
 use super::decl::{encloses, outermost};
 use super::node_text;
 use super::rejected::{self, Does};
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
-use crate::model::FileAnalysis;
 use crate::walk::{Visit, preorder, preorder_with};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -67,10 +64,8 @@ pub(crate) struct Inert<'s> {
     dropped: Vec<(Span, Span)>,
     /// The end of each such handler's call, by where its chain starts.
     chains: HashMap<usize, usize>,
-    /// The code whose failures go to a function that is not known.
+    /// The promises whose failures go to a function that is not known.
     unread: Vec<Span>,
-    /// How many of the assertions that count are in none of that.
-    sure: std::cell::Cell<usize>,
 }
 
 /// The names through which this test can fail.
@@ -246,7 +241,12 @@ fn literal_condition(
 ) -> Option<bool> {
     let text = short(n, source).filter(|t| !t.is_empty())?;
     let mut said = String::new();
-    if !constants.is_empty() && words(text).any(|w| constants.contains_key(w)) {
+    // `X is None` and `f(X)` ask for more than whether it holds.
+    let python = family == Family::Python;
+    let more = python
+        && (text.contains(['=', '<', '>', '(', '[', ','])
+            || words(text).any(|w| matches!(w, "is" | "in")));
+    if !more && !constants.is_empty() && words(text).any(|w| constants.contains_key(w)) {
         // The names are put in as what they hold; a member of the same name
         // (`cfg.strict`) is something else, and so is one in a string.
         if text.contains(['"', '\'', '`']) {
@@ -255,31 +255,11 @@ fn literal_condition(
         let mut rest = text;
         while let Some(w) = words(rest).next() {
             let at = rest.find(w).unwrap_or(0);
-            // `X is None` and `f(X)` ask for more than whether it holds.
-            let asked = family != Family::Python || {
-                let (before, after) = (&rest[..at], rest[at + w.len()..].trim_start());
-                let before = said.clone() + before;
-                let before = before.trim_end();
-                let last = before.rsplit([' ', '(']).next().unwrap_or("");
-                let call = before.strip_suffix('(').is_some_and(|b| {
-                    b.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | ')' | ']'))
-                });
-                let next = words(after).next().filter(|w| after.starts_with(w));
-                matches!(last, "" | "not" | "and" | "or")
-                    && !call
-                    && (after.is_empty()
-                        || after.starts_with([')', ':'])
-                        || matches!(next, Some("and" | "or")))
-            };
-            let member = rest[..at].ends_with(['.', ':']) || !asked;
-            let (yes, no) = match family {
-                Family::Python => ("True", "False"),
-                _ => ("true", "false"),
-            };
+            let member = rest[..at].ends_with(['.', ':']);
             said.push_str(&rest[..at]);
             match constants.get(w).filter(|_| !member) {
-                Some(true) => said.push_str(yes),
-                Some(false) => said.push_str(no),
+                Some(true) => said.push_str(if python { "True" } else { "true" }),
+                Some(false) => said.push_str(if python { "False" } else { "false" }),
                 None => said.push_str(w),
             }
             rest = &rest[at + w.len()..];
@@ -474,10 +454,16 @@ pub(crate) fn constants(root: Node<'_>, source: &str) -> BTreeMap<String, bool> 
             binds = (l.start_byte(), l.end_byte().max(binds.1));
         } else if kind.contains("parameter") || kind.contains("pattern") {
             binds = (n.start_byte(), n.end_byte().max(binds.1));
-        } else if (["assignment", "augmented", "short_var", "range_clause"]
-            .iter()
-            .any(|k| kind.starts_with(k)))
-            && let Some(l) = n.child_by_field_name("left")
+        } else if ([
+            "assignment",
+            "augmented",
+            "update",
+            "short_var",
+            "range_clause",
+        ]
+        .iter()
+        .any(|k| kind.starts_with(k)))
+            && let Some(l) = part("left").or(part("argument"))
         {
             binds = (l.start_byte(), l.end_byte().max(binds.1));
         }
@@ -492,26 +478,15 @@ pub(crate) fn constants(root: Node<'_>, source: &str) -> BTreeMap<String, bool> 
 /// The same in Python: a name that is given `False`, `None`, `0`, `True` or
 /// `1` by a statement of the module or of a function itself, under no
 /// condition, and that nothing gives anything else: no other statement, no
-/// `global`, no parameter, and no text that has the name (`monkeypatch`).
+/// `global`, no parameter, and no text that has the name (`monkeypatch`). None
+/// in a file that takes all names of another, or has `exec`.
 fn python_constants(root: Node<'_>, source: &str) -> BTreeMap<String, bool> {
-    if !["False", "None", "True", "= 0", "= 1"]
-        .iter()
-        .any(|w| source.contains(w))
-    {
-        return BTreeMap::new();
-    }
-    #[derive(Clone, Copy, PartialEq)]
-    enum In {
-        Function,
-        Body,
-        Statement,
-        Other,
-    }
     let mut found: BTreeMap<&str, Option<bool>> = BTreeMap::new();
     let mut others: HashSet<&str> = HashSet::new();
     // Up to where names are given something.
     let mut binds = (0, 0);
-    preorder_with(root, In::Other, |n, at| {
+    let mut open = false;
+    preorder_with(root, false, |n, &may| {
         let field = |of: &str| n.child_by_field_name(of);
         let kind = n.kind();
         if n.child_count() == 0 {
@@ -530,7 +505,7 @@ fn python_constants(root: Node<'_>, source: &str) -> BTreeMap<String, bool> {
                     Some("True" | "1") => Some(true),
                     _ => None,
                 };
-                match name.filter(|_| holds.is_some() && *at == In::Statement) {
+                match name.filter(|_| holds.is_some() && !may) {
                     Some(name) => {
                         let same = |h: &mut Option<bool>| *h = h.filter(|h| Some(*h) == holds);
                         let name = node_text(name, source);
@@ -555,6 +530,14 @@ fn python_constants(root: Node<'_>, source: &str) -> BTreeMap<String, bool> {
             | "import_statement"
             | "import_from_statement"
             | "case_pattern" => Some(n),
+            "wildcard_import" => {
+                open = true;
+                None
+            }
+            "call" => {
+                open |= field("function").is_some_and(|f| is(f, source, "exec"));
+                None
+            }
             "string" => {
                 let text = short(n, source).unwrap_or("");
                 others.extend(words(text).filter(|_| !text.contains(char::is_whitespace)));
@@ -565,14 +548,14 @@ fn python_constants(root: Node<'_>, source: &str) -> BTreeMap<String, bool> {
         if let Some(g) = gives {
             binds = (g.start_byte(), g.end_byte().max(binds.1));
         }
-        Some(match (kind, at) {
-            ("module", _) | ("block", In::Function) => In::Body,
-            ("function_definition", _) => In::Function,
-            ("expression_statement", In::Body) => In::Statement,
-            _ => In::Other,
-        })
+        // A class has names of its own.
+        let decides = words(
+            "class_definition if_statement for_statement while_statement try_statement with_statement match_statement",
+        );
+        Some(kind != "function_definition" && (may || decides.into_iter().any(|k| k == kind)))
     });
-    let all = found.into_iter().filter(|(name, _)| !others.contains(name));
+    let all = found.into_iter().filter(|_| !open);
+    let all = all.filter(|(name, _)| !others.contains(name));
     all.filter_map(|(name, holds)| Some((name.to_string(), holds?)))
         .collect()
 }
@@ -1048,90 +1031,24 @@ pub(super) fn only_writes(callee: &str) -> bool {
     let (receiver, method) = callee.rsplit_once(['.', ':']).unwrap_or(("", callee));
     let method = method.trim().to_ascii_lowercase();
     let method = method.replace('_', "");
-    if matches!(
-        method.as_str(),
-        "log"
-            | "print"
-            | "println"
-            | "printf"
-            | "eprint"
-            | "eprintln"
-            | "printexc"
-            | "printexception"
-            | "printstacktrace"
-            | "puts"
-            | "pp"
-            | "write"
-            | "writeline"
-            | "debug"
-            | "info"
-            | "warn"
-            | "warning"
-            | "trace"
-            | "traceerror"
-            | "tracewarning"
-            | "traceinformation"
-            | "exception"
-            | "echo"
-            | "secho"
-            | "captureexception"
-            | "capturemessage"
-    ) {
+    if words("log print println printf eprint eprintln printexc printexception printstacktrace puts pp write writeline debug info warn warning trace traceerror tracewarning traceinformation exception echo secho captureexception capturemessage")
+        .any(|w| w == method)
+    {
         return true;
     }
-    let level = matches!(
-        method.strip_prefix("log").unwrap_or(&method),
-        "error"
-            | "err"
-            | "e"
-            | "w"
-            | "i"
-            | "d"
-            | "v"
-            | "wtf"
-            | "warning"
-            | "warn"
-            | "information"
-            | "debug"
-            | "trace"
-            | "exception"
-            | "fatal"
-            | "critical"
-            | "crit"
-            | "severe"
-            | "alert"
-            | "emerg"
-            | "emergency"
-            | "notice"
-            | "fine"
-            | "finer"
-            | "finest"
-            | "verbose"
-            | "silly"
-            | "success"
-            | "fail"
-    );
+    let level = method.strip_prefix("log").unwrap_or(&method);
+    let level = words("error err e w i d v wtf warning warn information debug trace exception fatal critical crit severe alert emerg emergency notice fine finer finest verbose silly success fail")
+        .any(|w| w == level);
     // `_logger?.LogError(…)`: there the receiver is not part of the name.
     if level && callee.contains('.') && method.starts_with("log") {
         return true;
     }
     // The last name of the receiver, without what it is given, and the first.
-    let mut last = receiver.trim_end_matches(['?', '!', ':', '.', ' ']);
-    while last.ends_with(')') {
-        let mut open = 0;
-        let from = last.char_indices().rev().find(|&(_, c)| {
-            open += i32::from(c == ')') - i32::from(c == '(');
-            open == 0
-        });
-        last = last[..from.map_or(0, |(i, _)| i)].trim_end();
-    }
+    let receiver = receiver.split('(').next().unwrap_or("");
     let ends = |c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$'));
-    let last = last.rsplit(ends).find(|w| !w.is_empty()).unwrap_or("");
+    let last = receiver.rsplit(ends).find(|w| !w.is_empty()).unwrap_or("");
     let first = receiver.split(ends).next().unwrap_or("");
-    if [first, last]
-        .iter()
-        .any(|r| r.eq_ignore_ascii_case("console"))
-    {
+    if first == "console" || last.eq_ignore_ascii_case("console") {
         return true;
     }
     level && [first, last].iter().any(|r| says_that_it_logs(r))
@@ -1139,44 +1056,13 @@ pub(super) fn only_writes(callee: &str) -> bool {
 
 /// `log`, `LOGGER`, `_logger`, `appLog`, `Timber`; not `dialog` or `catalog`.
 fn says_that_it_logs(name: &str) -> bool {
+    let name = name.trim_matches(['_', '$']);
     let lower = name.to_ascii_lowercase();
-    if ["logger", "logging"].iter().any(|w| lower.ends_with(w))
-        || matches!(
-            lower.trim_matches(['_', '$']),
-            "timber"
-                | "kermit"
-                | "napier"
-                | "trace"
-                | "winston"
-                | "pino"
-                | "signale"
-                | "consola"
-                | "sentry"
-                | "loguru"
-                | "bunyan"
-                | "log4js"
-                | "slog"
-                | "syslog"
-                | "extenttest"
-        )
-    {
-        return true;
-    }
-    // A word of the name: `app_log`, `testLog`.
-    let mut before = '_';
-    let mut starts = name.char_indices().filter_map(|(i, c)| {
-        let new = !before.is_alphanumeric() || (before.is_lowercase() && c.is_uppercase());
-        before = c;
-        new.then_some(i)
-    });
-    starts.any(|i| {
-        let rest = &name[i..];
-        ["log", "Log", "LOG"].iter().any(|w| {
-            rest.strip_prefix(w).is_some_and(|r| {
-                !r.starts_with(|c: char| c.is_alphabetic() && (c.is_lowercase() || *w == "LOG"))
-            })
-        })
-    })
+    lower == "log"
+        || ["logger", "logging"].iter().any(|w| lower.ends_with(w))
+        || ["Log", "_log", "_LOG"].iter().any(|w| name.ends_with(w))
+        || words("timber kermit napier trace winston pino signale consola sentry loguru bunyan log4js slog syslog extenttest")
+            .any(|w| w == lower)
 }
 
 /// What reading one test body needs to know.
@@ -1761,17 +1647,18 @@ struct Found<'t> {
     made: Vec<Made<'t>>,
     /// Where those are named, to be given it.
     targets: HashSet<usize>,
-    /// Uses of a name as what a function is given that is not known.
-    given: HashSet<usize>,
-    /// The loops that go on until a condition says otherwise: all of the loop,
-    /// the condition, and whether the loop ends by nothing else.
-    until: Vec<(Span, Span, bool)>,
-    /// The conditions of `if`s.
-    asked: Vec<Span>,
-    /// Where those start whose condition always holds.
-    endless: HashSet<usize>,
+    loops: Vec<Loop<'t>>,
     /// Starts of all `break`s.
     breaks: Vec<usize>,
+    /// What gives a variable, a field or a counter another value.
+    stores: Vec<Store<'t>>,
+    /// Whether each name that the body declares is its own.
+    own: HashMap<&'t str, bool>,
+    /// How often each of those is named to do so, where its new value is not
+    /// asked for as well.
+    stored: HashMap<&'t str, usize>,
+    /// What reports a failure, and what gives a function's caller its value.
+    checks: Vec<Span>,
     /// Starts of `return`s in a function of the body's own that give their
     /// caller a value.
     results: Vec<usize>,
@@ -1918,6 +1805,26 @@ struct Made<'t> {
     value: Span,
     /// Declared in the block it is in, and known only there.
     local: bool,
+    /// See [`Store::outside`].
+    outside: bool,
+}
+
+struct Store<'t> {
+    at: usize,
+    name: &'t str,
+    /// The body does not declare it (a field, a variable of the module or of
+    /// the suite), so that others may ask for it once the body is through.
+    outside: bool,
+}
+
+struct Loop<'t> {
+    all: Span,
+    /// How many conditionals and loops enclose it.
+    depth: u16,
+    /// Its condition always holds.
+    endless: bool,
+    /// The one name that its condition asks for: `while (!ok)`.
+    flag: Option<&'t str>,
 }
 
 /// Code whose failure a handler receives, and drops if nothing it does says
@@ -1968,7 +1875,16 @@ impl Guarded<'_> {
         if (inside(&f.reports) && !self.any) || inside(&f.results) {
             return true;
         }
+        if !self.any && self.passes_on(f) {
+            return true;
+        }
         if self.does.is_none() && self.asks_later(f) {
+            return true;
+        }
+        // `failures++`, `this.failed = true`: for a teardown to ask for.
+        let i = f.stores.partition_point(|s| s.at < start);
+        let stores = f.stores[i..].iter().take_while(|s| s.at < end).take(64);
+        if stores.into_iter().any(|s| f.kept_outside(s)) {
             return true;
         }
         // Reaching the end is what fails this test, so an assertion that
@@ -1985,89 +1901,96 @@ impl Guarded<'_> {
             .any(|(_, name)| f.reads(name, end, usize::MAX).next().is_some())
     }
 
-    /// Whether the test goes on otherwise where the code went through: it
-    /// returns or leaves the loop from there, and fails if it did not; or it
-    /// sets a variable behind the assertion, which is read later.
+    /// Whether the test cannot end well where the code did not go through: it
+    /// returns or leaves a loop only from there and fails otherwise, or asks
+    /// for a variable that is set only behind the assertion.
     fn asks_later(&self, f: &Found<'_>) -> bool {
         let (start, end) = self.code;
-        let within = |at: &[usize]| {
-            let i = at.partition_point(|&p| p < start);
-            at.get(i).copied().filter(|&p| p < end)
+        let first = |at: &[usize], from: usize, to: usize| {
+            let i = at.partition_point(|&p| p < from);
+            at.get(i).copied().filter(|&p| p < to)
         };
-        let returns = within(&f.returns).filter(|p| f.results.binary_search(p).is_err());
-        if returns.is_some() && f.reports.last().is_some_and(|&p| p >= self.handler.1) {
-            return true;
-        }
-        let around = || f.loops(start).filter(|(all, _, _)| self.handler.1 <= all.1);
-        let leaves = returns.or(within(&f.breaks));
-        if leaves.is_some()
-            && around().any(|(whole, _, only)| {
-                // `while (true)`, which ends by nothing but this.
-                let ends = |at: &[usize]| {
-                    let i = at.partition_point(|&p| p < whole.0);
-                    let mut all = at[i..].iter().take_while(|p| **p < whole.1).take(64);
-                    all.any(|p| *p < start || *p >= end)
-                };
-                *only && f.endless.contains(&whole.0) && !ends(&f.returns) && !ends(&f.breaks)
-            })
-        {
-            return true;
-        }
-        // What comes behind the `break` in the loop runs only without it, and
-        // so does Python's `else`.
-        if leaves.is_some()
-            && around().any(|(whole, _, _)| {
-                let i = f.reports.partition_point(|&p| p < self.handler.1);
-                f.reports.get(i).is_some_and(|&p| p < whole.1)
-            })
-        {
-            return true;
-        }
-        let Some(checked) = within(&f.reports) else {
+        let Some(checked) = first(&f.reports, start, end) else {
             return false;
         };
-        let i = f.assigned.partition_point(|&(p, _)| p < checked);
-        let set = f.assigned[i..].iter().take_while(|&&(p, _)| p < end);
-        set.take(16).any(|(_, name)| {
-            // `while (!ok)`, and not `while (!ok && tries++ < 3)`.
-            let asked = around()
-                .any(|(_, (from, to), only)| *only && f.reads(name, *from, *to).next().is_some());
-            asked
-                || (f.reads(name, self.handler.1, usize::MAX).take(16))
-                    .any(|p| !f.loops(p).any(|(_, c, _)| c.0 <= p && p < c.1))
+        let leaves = |from, to| first(&f.returns, from, to).or(first(&f.breaks, from, to));
+        let returns =
+            first(&f.returns, checked, end).is_some_and(|p| f.results.binary_search(&p).is_err());
+        // `fail("never")`, which nothing goes around.
+        let fails = |to: usize, depth: u16| {
+            let i = f.fails.partition_point(|x| x.at < self.handler.1);
+            let mut all = f.fails[i..].iter().take_while(|x| x.at < to).take(64);
+            all.any(|x| x.depth <= depth && leaves(end, x.at).is_none())
+        };
+        if returns && fails(usize::MAX, 0) {
+            return true;
+        }
+        let i = f.loops.partition_point(|l| l.all.0 <= start);
+        let around = f.loops[..i].iter().rev().take(16);
+        let around: Vec<&Loop<'_>> = around.filter(|l| self.handler.1 <= l.all.1).collect();
+        let from = around.last().map_or(start, |l| l.all.0);
+        let all = Some(&f.stores[..]).filter(|all| all.len() < 1024);
+        let all = all.unwrap_or_default();
+        let behind = |s: &Store<'_>| checked <= s.at && s.at < end;
+        let only_there = |name: &str, to: usize| {
+            let mut all = all.iter().filter(|s| s.name == name);
+            all.all(|s| behind(s) || s.at < from || s.at >= to)
+        };
+        around.iter().any(|l| {
+            // What comes behind the `break` in the loop runs only without it,
+            // and so does Python's `else`.
+            if leaves(checked, end).is_some() && fails(l.all.1, l.depth + 1) {
+                return true;
+            }
+            let ends = leaves(l.all.0, checked).or(leaves(end, l.all.1)).is_some();
+            !ends
+                && (l.endless
+                    || (l.flag).is_some_and(|name| {
+                        all.iter().any(|s| s.name == name && behind(s)) && only_there(name, l.all.1)
+                    }))
+        }) || all.iter().filter(|s| behind(s)).take(16).any(|s| {
+            let asked = |p: usize| {
+                let i = f.checks.partition_point(|c| c.0 <= p);
+                let j = f.ifs.partition_point(|(c, _)| c.0 <= p);
+                f.checks[..i].iter().rev().take(8).any(|c| p < c.1)
+                    || f.ifs[..j]
+                        .iter()
+                        .rev()
+                        .take(4)
+                        .any(|&(c, to)| p < c.1 && first(&f.reports, c.1, to).is_some())
+            };
+            f.kept_outside(s) && only_there(s.name, usize::MAX)
+                || (f.reads(s.name, self.handler.1, usize::MAX).take(16))
+                    .any(|p| asked(p) && only_there(s.name, p))
         })
     }
 
     /// Whether the handler gives the error, or what is made of it, to anything
-    /// but a log: `None` when it does not, and otherwise whether that is known.
-    fn passes_on(&self, f: &Found<'_>) -> Option<bool> {
-        let mut known = None;
-        let mut names = vec![(self.error?, self.handler)];
+    /// but a log.
+    fn passes_on(&self, f: &Found<'_>) -> bool {
+        let mut names: Vec<_> = self.error.map(|e| (e, self.handler)).into_iter().collect();
         let mut seen: Vec<usize> = Vec::new();
         while let Some((name, (from, to))) = names.pop() {
             for p in f.reads(name, from, to) {
-                // `String text = "failed: " + e;`: another name for it.
-                let i = f.asked.partition_point(|c| c.0 <= p);
+                let i = f.ifs.partition_point(|(c, _)| c.0 <= p);
                 // `if (e.code === "ECONNREFUSED")`: it goes nowhere.
-                if f.asked[..i].iter().rev().take(4).any(|c| p < c.1) {
+                if f.ifs[..i].iter().rev().take(4).any(|(c, _)| p < c.1) {
                     continue;
                 }
+                // `String text = "failed: " + e;`: another name for it.
                 let i = f.made.partition_point(|m| m.value.0 <= p);
                 let made = f.made[..i].iter().rev().take(8).find(|m| p < m.value.1);
-                match made {
-                    Some(m) if seen.len() < 32 => {
-                        if !seen.contains(&m.value.0) {
-                            seen.push(m.value.0);
-                            let to = if m.local { self.handler.1 } else { usize::MAX };
-                            names.push((m.name, (m.value.1, to)));
-                        }
-                    }
-                    None if f.given.contains(&p) => known = known.or(Some(false)),
-                    _ => return Some(true),
+                let Some(m) = made.filter(|m| seen.len() < 32 && !m.outside) else {
+                    return true;
+                };
+                if !seen.contains(&m.value.0) {
+                    seen.push(m.value.0);
+                    let to = if m.local { self.handler.1 } else { usize::MAX };
+                    names.push((m.name, (m.value.1, to)));
                 }
             }
         }
-        known
+        false
     }
 
     /// What of the code is dropped. Not the steps of a chain that ends in
@@ -2173,10 +2096,6 @@ struct At {
     statement: bool,
     /// In a call that only logs.
     logged: bool,
-    /// The call around it is of a function of which nothing is known.
-    unknown: bool,
-    /// And it is what that is given.
-    given: bool,
     /// In a function or closure declared in the body.
     nested: bool,
     /// How many conditionals, loops and handlers enclose it.
@@ -2400,8 +2319,6 @@ impl<'s> Inert<'s> {
             decorated: true,
             statement: true,
             logged: false,
-            unknown: false,
-            given: false,
             nested: false,
             depth: 0,
             func: body.start_byte(),
@@ -2420,13 +2337,11 @@ impl<'s> Inert<'s> {
                     f.leaves.entry(name).or_default().push(n.start_byte());
                     if !at.logged && !f.caught.contains(&n.start_byte()) {
                         f.uses.entry(name).or_default().push(n.start_byte());
-                        if at.given {
-                            f.given.insert(n.start_byte());
-                        }
                     }
                 }
                 if r.reports_failure(n) {
                     f.reports.push(n.start_byte());
+                    f.checks.push(span(n));
                 }
                 if family == Family::Ruby
                     && let Some(how) = voice.fails(n, at.bare, None, source)
@@ -2443,6 +2358,7 @@ impl<'s> Inert<'s> {
             }
             if r.reports_failure(n) {
                 f.reports.push(n.start_byte());
+                f.checks.push(span(n));
             }
             let alone = at.statement || at.line.is_some_and(|last| n.start_byte() < last);
             if super::hollow::is_hollow(n, alone, source, family, helpers) {
@@ -2508,14 +2424,6 @@ impl<'s> Inert<'s> {
                 decorated: kind == "decorated_definition" && !only_gives_inputs(n, source, helpers),
                 statement: is_block(kind) || (at.statement && kind == "expression_statement"),
                 logged: at.logged || r.is_log_call(n),
-                unknown: callee(n).is_some_and(|c| {
-                    let on = ["object", "receiver"].map(|of| n.child_by_field_name(of));
-                    !keeps_it(tail(c, source), on.iter().any(Option::is_some))
-                }),
-                given: match kind {
-                    "arguments" | "argument_list" | "value_arguments" => at.unknown,
-                    _ => at.given && !own_function,
-                },
                 nested: at.nested || own_function,
                 func: if own_function && !at.inline.holds(n) {
                     n.start_byte()
@@ -2568,22 +2476,11 @@ impl<'s> Inert<'s> {
             .guarded
             .iter()
             .filter(|g| {
-                if g.may_report(&f) {
-                    if g.does == Some(Does::Unread) {
-                        unread.push(g.code);
-                    }
-                    return false;
-                }
-                // A promise's handler is read as a whole.
-                let dropped = g.any
-                    || g.does == Some(Does::Drops)
-                    || g.keeps.is_some_and(|name| f.names_twice(name));
-                let passed = g.passes_on(&f).filter(|_| !dropped);
-                let not_read = passed == Some(false) || g.does == Some(Does::Unread);
-                if not_read {
+                let drops = !g.may_report(&f);
+                if g.does == Some(Does::Unread) && !drops {
                     unread.push(g.code);
                 }
-                passed.is_none() && !not_read
+                drops
             })
             .flat_map(|g| g.lost(&f, &voice).into_iter().map(move |code| (g, code)))
             .flat_map(|(g, code)| {
@@ -2714,7 +2611,6 @@ impl<'s> Inert<'s> {
             dropped: handled,
             chains,
             unread: outermost(unread),
-            sure: Default::default(),
         }
     }
 
@@ -2780,18 +2676,7 @@ impl<'s> Inert<'s> {
         }
         let counts = !(self.covers(n) || self.needs_failure(n));
         super::reading::note_assertion(n, counts);
-        if counts && !self.is_unread(n) {
-            self.sure.set(self.sure.get() + 1);
-        }
         if counts { count } else { 0 }
-    }
-
-    /// Notes for the test around `body` that all `count` assertions of it hand
-    /// their failure to a function that is not known.
-    pub(crate) fn note(&self, body: Node<'_>, count: usize, out: &mut FileAnalysis) {
-        if count > 0 && self.sure.get() == 0 {
-            out.unread_handlers.push(body.start_position().row + 1);
-        }
     }
 }
 
@@ -2901,10 +2786,8 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             f.returns.push(n.start_byte());
             if at.nested && n.named_child_count() > 0 {
                 f.results.push(n.start_byte());
+                f.checks.push(span(n));
             }
-        }
-        "if_statement" | "if_expression" => {
-            f.asked.extend(n.child_by_field_name("condition").map(span));
         }
         "for_statement" | "for_in_statement" | "enhanced_for_statement" | "foreach_statement" => {
             // Go's `for false { … }` names its condition by nothing.
@@ -2917,25 +2800,33 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             if never && let Some(b) = n.child_by_field_name("body") {
                 f.inert.push(span(b));
             }
-            let c = n.child_by_field_name("condition");
-            let c = c.filter(|c| c.kind() != "empty_statement");
-            f.until.push((span(n), c.map_or((0, 0), span), c.is_none()));
             // `for (;;)`
-            if c.is_none() && short_head(n, source).contains(";;") {
-                f.endless.insert(n.start_byte());
-            }
+            let body = n
+                .child_by_field_name("body")
+                .map_or(n.end_byte(), |b| b.start_byte());
+            let head = source.get(n.start_byte()..body).unwrap_or("");
+            let endless = head.split_whitespace().collect::<String>().contains(";;");
+            f.loops.push(Loop {
+                all: span(n),
+                depth: at.depth,
+                endless,
+                flag: None,
+            });
         }
         "break_statement" | "break" if n.is_named() => f.breaks.push(n.start_byte()),
         "while_statement" | "while_expression" | "do_statement" | "while" | "until"
             if n.is_named() =>
         {
             if let Some(c) = n.child_by_field_name("condition") {
-                let text = short(c, source).unwrap_or("&&");
-                let only = !text.contains("&&") && !words(text).any(|w| w == "and");
-                f.until.push((span(n), span(c), only));
-                if r.holds(c) == Some(true) {
-                    f.endless.insert(n.start_byte());
-                }
+                let text = short(c, source).unwrap_or("");
+                let not = ["not", "false", "False", "true", "True", "is"];
+                let mut names = words(text).filter(|w| !not.contains(w));
+                f.loops.push(Loop {
+                    all: span(n),
+                    depth: at.depth,
+                    endless: r.holds(c) == Some(true),
+                    flag: names.next().filter(|_| names.next().is_none()),
+                });
             }
             if let (Some(c), Some(b)) = (
                 n.child_by_field_name("condition"),
@@ -3106,8 +2997,27 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
         let at = name.as_ptr() as usize - source.as_ptr() as usize;
         f.targets.insert(at);
         let (value, local) = (span(value), !kind.starts_with("assignment"));
-        f.made.push(Made { name, value, local });
+        let outside = !local && f.is_outside(name, false, r.family);
+        f.made.push(Made {
+            name,
+            value,
+            local,
+            outside,
+        });
     }
+    let named_so = kind.ends_with("declarator") || kind == "variable_declaration";
+    let name = n.child_by_field_name("name").or_else(|| n.named_child(0));
+    let name = name
+        .filter(|_| named_so)
+        .map(|name| node_text(name, source));
+    let python = matches!(r.family, Family::Python | Family::Ruby);
+    let given = made
+        .map(|(name, _)| name)
+        .filter(|_| python || !kind.starts_with("assignment"));
+    for name in name.into_iter().chain(given) {
+        f.own.entry(name).or_insert(true);
+    }
+    store(n, at, r, f);
     if let Some(name) = declares_function(n, at, r) {
         f.declared.push((name, span(n)));
     }
@@ -3393,25 +3303,50 @@ fn leaves_the_value(call: Node<'_>, source: &str) -> bool {
     }
 }
 
-/// `for(;;)`, without spaces, for a loop that has it: what is before its body.
-fn short_head(n: Node<'_>, source: &str) -> String {
-    let to = n
-        .child_by_field_name("body")
-        .map_or(n.end_byte(), |b| b.start_byte());
-    let head = source.get(n.start_byte()..to.min(n.start_byte() + SHORT));
-    head.unwrap_or("").split_whitespace().collect()
-}
-
-/// Whether what is called so keeps what it is given, for someone to look at.
-/// `on`: that it is called on something, which `callee` may not say.
-fn keeps_it(callee: &str, on: bool) -> bool {
-    let method = callee.rsplit(['.', ':']).next().unwrap_or(callee);
-    let method = method.to_ascii_lowercase();
-    const KEEPS: &[&str] = &[
-        "add", "push", "append", "put", "set", "offer", "send", "emit", "store", "collect",
-        "record", "complete", "insert", "enqueue", "on",
-    ];
-    (on || callee.contains(['.', ':'])) && KEEPS.iter().any(|k| method.starts_with(k))
+/// Notes what gives a variable, a field or a counter another value.
+fn store<'s>(n: Node<'s>, at: At, r: &Reader<'s, '_>, f: &mut Found<'s>) {
+    let (kind, source) = (n.kind(), r.source);
+    if matches!(kind, "global_statement" | "nonlocal_statement") {
+        for name in named(n) {
+            let name = node_text(name, source);
+            *f.stored.entry(name).or_default() += 1;
+            f.own.entry(name).or_insert(false);
+        }
+    }
+    let first = n.child_by_field_name("left").or_else(|| n.named_child(0));
+    let whole = short(n, source).unwrap_or("");
+    let steps = |o: &&str| whole.starts_with(*o) || whole.ends_with(*o);
+    let to = if kind.contains("assignment") || kind == "compound_assignment_expr" {
+        first
+    } else if ["update", "fix", "unary"].iter().any(|k| kind.contains(k)) {
+        first.filter(|_| ["++", "--"].iter().any(steps))
+    } else {
+        // `failures.incrementAndGet()`: Java names the method alone.
+        let counts = |c: &Node<'_>| tail(*c, source).to_ascii_lowercase().contains("increment");
+        let c = callee(n).filter(counts);
+        c.and_then(|c| {
+            ["object", "receiver"]
+                .iter()
+                .find_map(|f| n.child_by_field_name(f))
+                .or(c.named_child(0))
+        })
+    };
+    let text = to
+        .and_then(|to| short(unwrap_list(to), source))
+        .unwrap_or("");
+    let text = text.split(['[', '(']).next().unwrap_or("");
+    let (Some(root), Some(name)) = (words(text).next(), words(text).last()) else {
+        return;
+    };
+    if at.statement || at.bare {
+        *f.stored.entry(name).or_default() += words(whole).filter(|w| *w == name).count().max(1);
+    }
+    let outside = f.is_outside(root, text.contains(['.', '@', '$']), r.family);
+    f.stores.push(Store {
+        at: n.start_byte(),
+        name,
+        outside,
+    });
 }
 
 /// `(e) => errors.push(e)`, `(e) => { error = e; }`: the variable.
@@ -3490,10 +3425,18 @@ impl Found<'_> {
         at.filter(|p| !self.targets.contains(p)).take(256)
     }
 
-    /// The loops that may be around `at`, the innermost first.
-    fn loops(&self, at: usize) -> impl Iterator<Item = &(Span, Span, bool)> {
-        let i = self.until.partition_point(|(all, _, _)| all.0 <= at);
-        self.until[..i].iter().rev().take(16)
+    /// Whether the body does not declare `name`, or of `name.x` its first
+    /// part. To give a name a value declares it in Python and Ruby.
+    fn is_outside(&self, name: &str, member: bool, family: Family) -> bool {
+        let python = matches!(family, Family::Python | Family::Ruby);
+        self.own.get(name).map_or(member || !python, |own| !own)
+    }
+
+    /// Whether what is stored stays when the body is through, and the body
+    /// itself never asks for it.
+    fn kept_outside(&self, s: &Store<'_>) -> bool {
+        let named = self.leaves.get(s.name).map_or(0, Vec::len);
+        s.outside && self.stored.get(s.name).is_some_and(|n| *n >= named)
     }
 
     /// Whether a variable of the test is named where it is declared, and once

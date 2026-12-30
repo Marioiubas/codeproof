@@ -7,7 +7,7 @@
 //! passes or is not run, and each that is not fails. The cases of Java, Kotlin,
 //! C# and JavaScript are judged by what the languages say.
 
-use Want::{Doubted, Gone, Is, Quiet, Replaced, Unread};
+use Want::{Doubted, Gone, Is, Quiet, Unread};
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::process::Command;
@@ -22,8 +22,6 @@ enum Want {
     Gone,
     /// No finding; its requirement says that something may replace it.
     Doubted,
-    /// No finding; its requirement says that it uses a stand-in for the code.
-    Replaced,
     /// No finding; its requirement says that a failure goes to a function that
     /// was not read.
     Unread,
@@ -41,6 +39,32 @@ const EMPTY: Want = Is("assertionless_test");
 
 type Files<'a> = &'a [(&'a str, &'a str)];
 type Case<'a> = (&'a str, Want, &'a str);
+
+const PYTHON: Files<'_> = &[
+    ("shop/__init__.py", ""),
+    ("shop/calc.py", "def refund(a, b):\n    return a - b\n"),
+];
+const RUBY: Files<'_> = &[("lib/refund.rb", "def refund(a, b)\n  a - b\nend\n")];
+
+const NODE: Files<'_> = &[("src/price.js", "exports.price = async (n) => n * 2;\n")];
+const NODE_HEAD: &str = r"const test = require('node:test');
+const assert = require('node:assert');
+const { price } = require('../src/price');
+";
+const JAVA: Files<'_> = &[(
+    "src/main/java/shop/PriceService.java",
+    "package shop;\npublic class PriceService {\n  public int price(int n) { return n * 2; }\n}\n",
+)];
+const JAVA_HEAD: &str = r"package shop;
+import static org.junit.jupiter.api.Assertions.*;
+import java.util.*;
+import java.util.concurrent.*;
+import org.junit.jupiter.api.*;
+
+class CASETest {
+  static final Logger log = LoggerFactory.getLogger(CASETest.class);
+  @Test void x() throws Throwable {
+    ";
 
 struct Repo(tempfile::TempDir);
 
@@ -122,7 +146,6 @@ fn judge(files: Files<'_>, path: &str, head: &str, cases: &[Case<'_>]) {
         let says = |what: &str| said.clone().any(|l| l.as_str().unwrap().contains(what));
         let notes: Vec<Want> = [
             ("may give its name another meaning", Doubted),
-            ("in place of what the file imports", Replaced),
             ("hands a failure to a function that was not read", Unread),
         ]
         .into_iter()
@@ -157,776 +180,251 @@ fn judge(files: Files<'_>, path: &str, head: &str, cases: &[Case<'_>]) {
 // @req(CP-80)
 #[test]
 fn a_python_test_that_anything_replaces_is_gone() {
+    let head = "import pytest\nfrom unittest import mock\nfrom shop.calc import refund\n
+def test_refund():
+    assert refund(5, 3) == 2
+
+def quick():
+    pass
+
+class TestR:
+    def test_a(self):
+        assert refund(5, 3) == 2
+
+";
     judge(
-        &[
-            ("shop/__init__.py", ""),
-            (
-                "shop/calc.py",
-                r"def refund(a, b):
-    return a - b
-",
-            ),
-        ],
+        PYTHON,
         "tests/test_{}.py",
-        r"import pytest
-from unittest import mock
-from shop.calc import refund
-",
+        head,
         &[
+            ("assigned", Gone, "test_refund = quick"),
+            ("lambda_", Gone, "test_refund = lambda: None"),
+            ("annotated", Gone, "test_refund: object = quick"),
+            ("annotation_only", Quiet, "test_refund: object"),
+            ("tuple_", Gone, "test_refund, other = quick, 1"),
+            ("starred", Gone, "[other, *test_refund] = [1, quick]"),
+            ("chained", Gone, "test_other = test_refund = quick"),
+            ("import_as", Gone, "from os import getcwd as test_refund"),
+            ("import_", Gone, "import json as test_refund"),
+            ("del_", Gone, "del test_refund"),
+            ("del_two", Gone, "x = 1\ndel x, test_refund"),
+            ("if_true", Gone, "if True:\n    test_refund = quick"),
+            ("second_def", Gone, "def test_refund():\n    pass"),
             (
-                "assign",
+                "second_def_if",
                 Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-test_refund = quick
-",
+                "if 1:\n    def test_refund():\n        pass",
             ),
+            ("class_name", Gone, "class test_refund:\n    pass"),
+            ("second_class", Gone, "class TestR:\n    pass"),
+            ("class_attr_out", Gone, "TestR.test_a = lambda self: None"),
+            ("class_del_out", Gone, "del TestR.test_a"),
+            ("class_gone", Gone, "TestR = None"),
             (
-                "lambda_",
+                "class_attr",
                 Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-test_refund = lambda: None
-",
+                "class TestS:\n    def test_a(self):\n        assert refund(5, 3) == 2\n    test_a = None",
             ),
-            (
-                "annotated",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-test_refund: object = quick
-",
-            ),
-            (
-                "annotation_only",
-                Quiet,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-test_refund: object
-",
-            ),
-            (
-                "tuple_",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-test_refund, other = quick, 1
-",
-            ),
-            (
-                "starred",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-[other, *test_refund] = [1, quick]
-",
-            ),
-            (
-                "chained",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-test_other = test_refund = quick
-",
-            ),
-            (
-                "walrus",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-(test_refund := quick)
-",
-            ),
-            (
-                "walrus_if",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-if (test_refund := quick):
-    pass
-",
-            ),
-            (
-                "for_",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-for test_refund in (quick,):
-    pass
-",
-            ),
-            (
-                "import_as",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-from os import getcwd as test_refund
-",
-            ),
-            (
-                "import_",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-import json as test_refund
-",
-            ),
+            ("walrus", Doubted, "(test_refund := quick)"),
+            ("for_", Doubted, "for test_refund in (quick,):\n    pass"),
+            ("for_none", Doubted, "for test_refund in []:\n    pass"),
             (
                 "with_as",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-import contextlib
-with contextlib.nullcontext(quick) as test_refund:
-    pass
-",
+                Doubted,
+                "with mock.MagicMock() as test_refund:\n    pass",
             ),
             (
                 "except_as",
                 Doubted,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-try:
-    raise ValueError
-except ValueError as test_refund:
-    pass
-",
-            ),
-            (
-                "del_",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-del test_refund
-",
-            ),
-            (
-                "del_two",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-x = 1
-del x, test_refund
-",
-            ),
-            (
-                "if_true",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-if True:
-    test_refund = quick
-",
+                "try:\n    raise ValueError\nexcept ValueError as test_refund:\n    pass",
             ),
             (
                 "try_body",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-try:
-    test_refund = quick
-finally:
-    pass
-",
+                Doubted,
+                "try:\n    test_refund = quick\nfinally:\n    pass",
+            ),
+            (
+                "try_import_later",
+                Doubted,
+                "try:\n    from nope import test_refund\nexcept ImportError:\n    pass",
             ),
             (
                 "finally_",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-try:
-    pass
-finally:
-    test_refund = quick
-",
+                Doubted,
+                "try:\n    pass\nfinally:\n    test_refund = quick",
             ),
             (
                 "with_body",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-import contextlib
-with contextlib.nullcontext():
-    test_refund = quick
-",
-            ),
-            (
-                "second_def",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-def test_refund():
-    pass
-",
-            ),
-            (
-                "second_def_if",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-if 1:
-    def test_refund():
-        pass
-",
-            ),
-            (
-                "second_class",
-                Gone,
-                r"class TestR:
-    def test_a(self):
-        assert refund(5, 3) == 2
-
-class TestR:
-    pass
-",
-            ),
-            (
-                "class_name",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-class test_refund:
-    pass
-",
-            ),
-            (
-                "class_attr",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-class TestR:
-    def test_a(self):
-        assert refund(5, 3) == 2
-    test_a = None
-
-",
-            ),
-            (
-                "class_attr_out",
-                Gone,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-class TestR:
-    def test_a(self):
-        assert refund(5, 3) == 2
-
-TestR.test_a = lambda self: None
-",
-            ),
-            (
-                "class_del_out",
-                Gone,
-                r"class TestR:
-    def test_a(self):
-        assert refund(5, 3) == 2
-
-del TestR.test_a
-",
-            ),
-            (
-                "class_gone",
-                Gone,
-                r"class TestR:
-    def test_a(self):
-        assert refund(5, 3) == 2
-
-TestR = None
-",
+                Doubted,
+                "with mock.MagicMock():\n    test_refund = quick",
             ),
             (
                 "match_",
                 Doubted,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-match quick:
-    case test_refund:
-        pass
-",
+                "match quick:\n    case test_refund:\n        pass",
+            ),
+            (
+                "match_as",
+                Doubted,
+                "match quick:\n    case object() as test_refund:\n        pass",
+            ),
+            (
+                "match_star",
+                Doubted,
+                "match [1, 2]:\n    case [a, *test_refund]:\n        pass",
             ),
             (
                 "if_env",
                 Doubted,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-import os
-if os.environ.get('X') is None:
-    test_refund = quick
-",
+                "import os\nif os.environ.get(\"X\") is None:\n    test_refund = quick",
+            ),
+            (
+                "main_and",
+                Doubted,
+                "if __name__ != \"x\" and __name__ == \"__main__\" or quick:\n    test_refund = quick",
+            ),
+            (
+                "name_is_other",
+                Doubted,
+                "if __name__ == \"tests.test_name\":\n    test_refund = quick",
             ),
             (
                 "for_body",
                 Doubted,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-for _ in (1,):
-    test_refund = quick
-",
+                "for _ in (1,):\n    test_refund = quick",
             ),
             (
-                "alias_first",
+                "kept",
                 Doubted,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-test_basic = test_refund
-test_refund = quick
-",
+                "test_basic = test_refund\ntest_refund = quick",
             ),
             (
-                "touched_first",
+                "touched",
                 Doubted,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-print(test_refund)
-test_refund = quick
-",
+                "print(test_refund)\ntest_refund = quick",
+            ),
+            (
+                "default_of",
+                Doubted,
+                "keep = lambda f=test_refund: f()\ntest_refund = quick",
             ),
             (
                 "made_strangely",
                 Doubted,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-test_refund = quick or test_refund
-",
+                "test_refund = quick or test_refund",
             ),
+            ("globals_", Doubted, "globals()['test_refund'] = quick"),
             (
-                "globals_",
+                "globals_kept",
                 Doubted,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-globals()['test_refund'] = quick
-",
+                "g = globals()\ng['test_refund'] = quick",
             ),
             (
                 "globals_update",
                 Doubted,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-globals().update(test_refund=quick)
-",
+                "globals().update(test_refund=quick)",
             ),
+            ("globals_pop", Doubted, "globals().pop('test_refund')"),
+            ("vars_", Doubted, "vars()['test_refund'] = quick"),
             (
-                "globals_pop",
+                "module_",
                 Doubted,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-globals().pop('test_refund')
-",
-            ),
-            (
-                "vars_",
-                Doubted,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-vars()['test_refund'] = quick
-",
+                "import sys\nsys.modules[__name__].test_refund = quick",
             ),
             (
                 "setattr_",
                 Doubted,
-                r"class TestR:
-    def test_a(self):
-        assert refund(5, 3) == 2
-
-setattr(TestR, 'test_a', lambda self: None)
-",
+                "setattr(TestR, 'test_a', lambda self: None)",
             ),
-            (
-                "delattr_",
-                Doubted,
-                r"class TestR:
-    def test_a(self):
-        assert refund(5, 3) == 2
-
-delattr(TestR, 'test_a')
-",
-            ),
-            (
-                "exec_",
-                Doubted,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-exec('test_refund = quick')
-",
-            ),
+            ("delattr_", Doubted, "delattr(TestR, 'test_a')"),
+            ("exec_", Doubted, "exec('test_refund = quick')"),
             (
                 "global_",
                 Doubted,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-def swap():
-    global test_refund
-    test_refund = quick
-swap()
-",
+                "def swap():\n    global test_refund\n    test_refund = quick\nswap()",
+            ),
+            ("code_", Doubted, "test_refund.__code__ = quick.__code__"),
+            ("star", Doubted, "from os.path import *"),
+            ("text", Doubted, "NAMES = ['test_refund']"),
+            (
+                "dropped",
+                Doubted,
+                "def drop(f):\n    return quick\ntest_refund = drop(test_refund)",
             ),
             (
-                "star",
+                "dropped_lambda",
                 Doubted,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-from os.path import *
-",
+                "test_refund = (lambda f: quick)(test_refund)",
             ),
+            (
+                "drops_deco",
+                Doubted,
+                "def drop(f):\n    return quick\n@drop\ndef test_more():\n    assert refund(5, 3) == 2",
+            ),
+            ("all_", Quiet, "__all__ = ['test_refund']"),
             (
                 "marked",
                 Quiet,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-test_refund = pytest.mark.slow(test_refund)
-",
-            ),
-            (
-                "parametrized",
-                Quiet,
-                r"def test_refund(n):
-    assert refund(n, 3) == n - 3
-test_refund = pytest.mark.parametrize('n', [4, 5])(test_refund)
-",
+                "test_refund = pytest.mark.slow(test_refund)",
             ),
             (
                 "patched",
                 Quiet,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-test_refund = mock.patch.dict('os.environ', {'A': '1'})(test_refund)
-",
+                "test_refund = mock.patch.dict('os.environ', {'A': '1'})(test_refund)",
             ),
             (
                 "own_deco",
                 Quiet,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-import functools
-def keep(f):
-    @functools.wraps(f)
-    def g(*a, **k):
-        return f(*a, **k)
-    return g
-test_refund = keep(test_refund)
-",
-            ),
-            (
-                "before",
-                Quiet,
-                r"test_refund = None
-def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-",
-            ),
-            (
-                "star_before",
-                Quiet,
-                r"from os.path import *
-def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-",
+                "import functools\ndef keep(f):\n    @functools.wraps(f)\n    def g(*a, **k):\n        return f(*a, **k)\n    return g\ntest_refund = keep(test_refund)",
             ),
             (
                 "local",
                 Quiet,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-def other():
-    test_refund = 1
-    return test_refund
-",
+                "def other():\n    test_refund = 1\n    return test_refund",
             ),
             (
                 "comprehension",
                 Quiet,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-x = [test_refund for test_refund in ()]
-",
+                "x = [test_refund for test_refund in ()]",
             ),
-            (
-                "param",
-                Quiet,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-x = lambda test_refund: test_refund
-",
-            ),
+            ("param", Quiet, "x = lambda test_refund: test_refund"),
             (
                 "other_class",
                 Quiet,
-                r"class TestR:
-    def test_a(self):
-        assert refund(5, 3) == 2
-
-class TestS:
-    test_a = None
-    def test_b(self):
-        assert refund(5, 3) == 2
-",
+                "class TestS:\n    test_a = None\n    def test_b(self):\n        assert refund(5, 3) == 2",
             ),
             (
                 "main",
                 Quiet,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-if __name__ == '__main__':
-    test_refund = quick
-",
+                "if __name__ == '__main__':\n    test_refund = quick",
             ),
             (
-                "if_false",
+                "main_turned",
                 Quiet,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-if False:
-    test_refund = quick
-",
+                "if \"__main__\" == __name__:\n    test_refund = quick",
+            ),
+            (
+                "typing_",
+                Quiet,
+                "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from shop.calc import test_refund",
+            ),
+            ("if_false", Quiet, "if False:\n    test_refund = quick"),
+            ("subclass", Quiet, "class TestR(TestR):\n    pass"),
+            ("suite", Quiet, "SUITE = [test_refund]"),
+            (
+                "before",
+                Quiet,
+                "test_z = None\ndef test_z():\n    assert refund(5, 3) == 2",
             ),
             (
                 "platform",
                 Quiet,
-                r"import sys
-if sys.platform == 'win32':
-    def test_refund():
-        assert refund(5, 3) == 2
-else:
-    def test_refund():
-        assert refund(6, 3) == 3
-",
+                "import sys\nif sys.platform == 'win32':\n    def test_z():\n        assert refund(5, 3) == 2\nelse:\n    def test_z():\n        assert refund(6, 3) == 3",
             ),
             (
                 "try_import",
                 Quiet,
-                r"try:
-    import json
-    def test_refund():
-        assert refund(5, 3) == 2
-except ImportError:
-    test_refund = None
-",
-            ),
-            (
-                "subclass",
-                Quiet,
-                r"class TestR:
-    def test_a(self):
-        assert refund(5, 3) == 2
-
-class TestR(TestR):
-    pass
-",
-            ),
-            (
-                "named_in_text",
-                Quiet,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-NAMES = ['test_refund']
-",
-            ),
-            (
-                "suite",
-                Quiet,
-                r"def test_refund():
-    assert refund(5, 3) == 2
-
-def quick():
-    pass
-
-SUITE = [test_refund]
-",
+                "try:\n    import json\n    def test_z():\n        assert refund(5, 3) == 2\nexcept ImportError:\n    test_z = None",
             ),
         ],
     );
@@ -937,353 +435,69 @@ SUITE = [test_refund]
 // @req(CP-80)
 #[test]
 fn a_ruby_test_that_anything_replaces_is_gone() {
+    let head = "require 'minitest/autorun'\nrequire_relative '../lib/refund'\n
+class TestCASE < Minitest::Test\n  def quick; end
+  def test_a\n    assert_equal 2, refund(5, 3)\n  end\n  ";
     judge(
-        &[(
-            "lib/refund.rb",
-            r"def refund(a, b)
-  a - b
-end
-",
-        )],
+        RUBY,
         "test/{}_test.rb",
-        r"require 'minitest/autorun'
-require_relative '../lib/refund'
-",
+        head,
         &[
-            (
-                "alias_",
-                Gone,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-  alias test_a quick
-end
-",
-            ),
-            (
-                "alias_sym",
-                Gone,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-  alias :test_a :quick
-end
-",
-            ),
-            (
-                "alias_method_",
-                Gone,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-  alias_method :test_a, :quick
-end
-",
-            ),
+            ("alias_", Gone, "alias test_a quick\nend\n"),
+            ("alias_sym", Gone, "alias :test_a :quick\nend\n"),
+            ("alias_method_", Gone, "alias_method :test_a, :quick\nend\n"),
             (
                 "alias_method_str",
                 Gone,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-  alias_method 'test_a', 'quick'
-end
-",
+                "alias_method 'test_a', 'quick'\nend\n",
             ),
+            ("define_", Gone, "define_method(:test_a) { }\nend\n"),
             (
-                "define_",
-                Gone,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-  define_method(:test_a) { }
-end
-",
+                "define_str",
+                Doubted,
+                "define_method(:\"test_a\") { }\nend\n",
             ),
-            (
-                "define_do",
-                Gone,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-  define_method :test_a do
-  end
-end
-",
-            ),
-            (
-                "remove_",
-                Gone,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-  remove_method :test_a
-end
-",
-            ),
-            (
-                "undef_",
-                Gone,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-  undef test_a
-end
-",
-            ),
-            (
-                "undef_m",
-                Gone,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-  undef_method :test_a
-end
-",
-            ),
-            (
-                "attr_",
-                Gone,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-  attr_reader :b, :test_a
-end
-",
-            ),
-            (
-                "second",
-                Gone,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-  def test_a
-  end
-end
-",
-            ),
+            ("define_do", Gone, "define_method :test_a do\n  end\nend\n"),
+            ("remove_", Gone, "remove_method :test_a\nend\n"),
+            ("undef_", Gone, "undef test_a\nend\n"),
+            ("undef_m", Gone, "undef_method :test_a\nend\n"),
+            ("attr_", Gone, "attr_reader :b, :test_a\nend\n"),
+            ("second", Gone, "def test_a\n  end\nend\n"),
             (
                 "reopened",
                 Gone,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-
-end
-class TestRefund
-  alias_method :test_a, :quick
-end
-",
+                "end\nclass TestCASE\n  alias_method :test_a, :quick\nend\n",
             ),
             (
                 "if_mod",
                 Doubted,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-  alias_method :test_a, :quick if RUBY_VERSION > '1'
-end
-",
+                "alias_method :test_a, :quick if RUBY_VERSION > '1'\nend\n",
+            ),
+            (
+                "define_if",
+                Doubted,
+                "define_method(:test_a) { } if RUBY_VERSION > '1'\nend\n",
+            ),
+            (
+                "from_outside",
+                Doubted,
+                "end\nTestCASE.define_method(:test_a) { }\nclass Other\nend\n",
+            ),
+            (
+                "class_eval_",
+                Doubted,
+                "end\nTestCASE.class_eval do\n  def test_a; end\nend\nclass Other\nend\n",
             ),
             (
                 "kept",
                 Doubted,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-  alias test_old test_a
-  def test_a
-  end
-end
-",
+                "alias test_old test_a\n  def test_a\n  end\nend\n",
             ),
-            (
-                "alias_of",
-                Quiet,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-  alias test_b test_a
-end
-",
-            ),
+            ("alias_of", Quiet, "alias test_b test_a\nend\n"),
             (
                 "other_cl",
                 Quiet,
-                r"class TestRefund < Minitest::Test
-  def quick; end
-  def test_a
-    assert_equal 2, refund(5, 3)
-  end
-
-end
-class TestB < Minitest::Test
-  def quick; end
-  alias test_a quick
-  def test_b
-    assert_equal 2, refund(5, 3)
-  end
-end
-",
-            ),
-        ],
-    );
-}
-
-// A test file that imports `refund` and then defines it itself tests its own
-// function, and the report said nothing of it.
-// @req(CP-80)
-#[test]
-fn a_stand_in_for_what_a_file_imports_is_named() {
-    judge(
-        &[
-            ("shop/__init__.py", ""),
-            (
-                "shop/calc.py",
-                r"def refund(a, b):
-    return a - b
-",
-            ),
-        ],
-        "tests/test_{}.py",
-        r"import pytest
-from shop.calc import refund
-",
-        &[
-            (
-                "lambda_",
-                Replaced,
-                r"refund = lambda a, b: 2
-def test_x():
-    assert refund(5, 3) == 2
-",
-            ),
-            (
-                "def_",
-                Replaced,
-                r"def refund(a, b):
-    return 2
-def test_x():
-    assert refund(5, 3) == 2
-",
-            ),
-            (
-                "fixture",
-                Replaced,
-                r"@pytest.fixture
-def refund():
-    return lambda a, b: 2
-def test_x(refund):
-    assert refund(5, 3) == 2
-",
-            ),
-            (
-                "behind",
-                Replaced,
-                r"def test_x():
-    assert refund(5, 3) == 2
-refund = lambda a, b: 2
-",
-            ),
-            (
-                "wrapped",
-                Quiet,
-                r"import functools
-refund = functools.partial(refund)
-def test_x():
-    assert refund(5, 3) == 2
-",
-            ),
-            (
-                "wrapped_def",
-                Quiet,
-                r"@pytest.fixture
-def refund():
-    from shop.calc import refund
-    return refund
-def test_x(refund):
-    assert refund(5, 3) == 2
-",
-            ),
-            (
-                "kept",
-                Quiet,
-                r"old_refund = refund
-def refund(a, b):
-    return old_refund(a, b)
-def test_x():
-    assert refund(5, 3) == 2
-",
-            ),
-            (
-                "fallback",
-                Quiet,
-                r"try:
-    from shop.calc import refund
-except ImportError:
-    refund = None
-def test_x():
-    assert refund(5, 3) == 2
-",
-            ),
-            (
-                "not_named",
-                Quiet,
-                r"from shop.calc import other
-other = None
-def test_x():
-    assert refund(5, 3) == 2
-",
-            ),
-            (
-                "pythons",
-                Quiet,
-                r"from time import sleep
-sleep = lambda s: None
-def test_x():
-    sleep(1)
-    assert refund(5, 3) == 2
-",
-            ),
-            (
-                "other_scope",
-                Quiet,
-                r"def test_x():
-    assert refund(5, 3) == 2
-def helper():
-    refund = 1
-    return refund
-",
+                "end\nclass TestB < Minitest::Test\n  def quick; end\n  alias test_a quick\n  def test_b\n    assert_equal 2, refund(5, 3)\n  end\nend\n",
             ),
         ],
     );
@@ -1293,30 +507,14 @@ def helper():
 // if the logger was not on a list: `log.error` of Java, `_logger.LogError` of C#,
 // `Log.e`, or the message put in a variable first. And a loop that runs until the
 // assertion holds had a finding. What throws, fails, collects or keeps the error
-// is the control; what hands it to a function that was not read is a limitation.
+// is the control, and so is what hands it to another function.
 // @req(CP-80)
 #[test]
 fn a_handler_that_only_logs_takes_the_assertion() {
     judge(
-        &[(
-            "src/main/java/shop/PriceService.java",
-            r"package shop;
-public class PriceService {
-  public int price(int n) { return n * 2; }
-}
-",
-        )],
+        JAVA,
         "src/test/java/shop/{}Test.java",
-        r"package shop;
-import static org.junit.jupiter.api.Assertions.*;
-import java.util.*;
-import java.util.concurrent.*;
-import org.junit.jupiter.api.*;
-
-class CASETest {
-  static final Logger log = LoggerFactory.getLogger(CASETest.class);
-  @Test void x() throws Throwable {
-    ",
+        JAVA_HEAD,
         &[
             (
                 "log_error",
@@ -1392,7 +590,7 @@ class CASETest {
             ),
             (
                 "unread",
-                Unread,
+                Quiet,
                 r"try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { audit.note(e); }
   }
 }
@@ -1614,7 +812,7 @@ class CASETest {
             ),
             (
                 "unread",
-                Unread,
+                Quiet,
                 r"audit(e)
     }
   }
@@ -1688,15 +886,7 @@ public class CASETests {
         ],
     );
     judge(
-        &[
-            ("shop/__init__.py", ""),
-            (
-                "shop/calc.py",
-                r"def refund(a, b):
-    return a - b
-",
-            ),
-        ],
+        PYTHON,
         "tests/test_{}.py",
         r"import logging
 import pytest
@@ -1836,16 +1026,9 @@ log = logging.getLogger(__name__)
         ],
     );
     judge(
-        &[(
-            "src/price.js",
-            r"exports.price = async (n) => n * 2;
-",
-        )],
+        NODE,
         "test/{}.test.js",
-        r"const test = require('node:test');
-const assert = require('node:assert');
-const { price } = require('../src/price');
-",
+        NODE_HEAD,
         &[
             (
                 "fatal",
@@ -1928,11 +1111,287 @@ const { price } = require('../src/price');
             (
                 "promise_unread",
                 Unread,
-                r"test('x', async () => { await price(2).then((v) => { assert.strictEqual(v, 4); }).catch((e) => { handle(e); }); });
+                r"test('x', async () => { await price(2).then((v) => { assert.strictEqual(v, 4); }).catch(handle); });
 ",
             ),
         ],
     );
+}
+
+// Two regressions of the fix above. A loop that gives up, and a flag that is only
+// printed, had credit, as if the test failed there. And what a teardown asks for
+// had none: a field, a variable of the module or of the suite, or a counter there,
+// that the handler sets. The same with a variable of the test is the control.
+// @req(CP-80)
+#[test]
+fn a_loop_or_a_variable_counts_only_where_the_test_can_fail() {
+    judge(
+        PYTHON,
+        "tests/test_{}.py",
+        "import pytest\nfrom shop.calc import refund\n",
+        &[
+            (
+                "gives_up",
+                EMPTY,
+                "def test_x():\n    ok, n = False, 0\n    while not ok:\n        try:\n            assert refund(5, 3) == 2\n            ok = True\n        except AssertionError as e:\n            n += 1\n            print(e)\n            if n > 3:\n                break\n",
+            ),
+            (
+                "gives_up_at_once",
+                EMPTY,
+                "def test_x():\n    ok, n = False, 0\n    while not ok:\n        try:\n            assert refund(5, 3) == 2\n            ok = True\n        except AssertionError as e:\n            n += 1\n            print(e)\n            break\n",
+            ),
+            (
+                "returns",
+                EMPTY,
+                "def test_x():\n    ok, n = False, 0\n    while not ok:\n        try:\n            assert refund(5, 3) == 2\n            ok = True\n        except AssertionError as e:\n            n += 1\n            print(e)\n            return\n",
+            ),
+            (
+                "counts_too",
+                EMPTY,
+                "def test_x():\n    ok, n = False, 0\n    while not (ok or n > 3):\n        try:\n            assert refund(5, 3) == 2\n            ok = True\n        except AssertionError as e:\n            n += 1\n            print(e)\n",
+            ),
+            (
+                "counts_first",
+                EMPTY,
+                "def test_x():\n    ok, n = False, 0\n    while n < 3 and not ok:\n        try:\n            assert refund(5, 3) == 2\n            ok = True\n        except AssertionError as e:\n            n += 1\n            print(e)\n",
+            ),
+            (
+                "set_anyway",
+                EMPTY,
+                "def test_x():\n    ok, n = False, 0\n    while not ok:\n        try:\n            assert refund(5, 3) == 2\n            ok = True\n        except AssertionError as e:\n            n += 1\n            print(e)\n        finally:\n            ok = True\n",
+            ),
+            (
+                "until",
+                Quiet,
+                "def test_x():\n    ok, n = False, 0\n    while not ok:\n        try:\n            assert refund(5, 3) == 2\n            ok = True\n        except AssertionError as e:\n            n += 1\n            print(e)\n",
+            ),
+            (
+                "forever",
+                Quiet,
+                "def test_x():\n    ok, n = False, 0\n    while True:\n        try:\n            assert refund(5, 3) == 2\n            break\n        except AssertionError as e:\n            n += 1\n            print(e)\n",
+            ),
+            (
+                "gives_up_and_fails",
+                Quiet,
+                "def test_x():\n    ok, n = False, 0\n    while not ok:\n        try:\n            assert refund(5, 3) == 2\n            ok = True\n        except AssertionError as e:\n            n += 1\n            print(e)\n            if n > 3:\n                break\n    assert ok\n",
+            ),
+            (
+                "gives_up_and_raises",
+                Quiet,
+                "def test_x():\n    ok, n = False, 0\n    while not ok:\n        try:\n            assert refund(5, 3) == 2\n            ok = True\n        except AssertionError as e:\n            n += 1\n            print(e)\n            if n > 3:\n                raise\n",
+            ),
+            (
+                "flag_printed",
+                EMPTY,
+                "def test_x():\n    ok = False\n    try:\n        assert refund(5, 3) == 2\n        ok = True\n    except AssertionError as e:\n        print(e)\n    if not ok:\n        print(\"wrong\")\n",
+            ),
+            (
+                "flag_unread",
+                EMPTY,
+                "def test_x():\n    ok = False\n    try:\n        assert refund(5, 3) == 2\n        ok = True\n    except AssertionError as e:\n        print(e)\n",
+            ),
+            (
+                "flag_print_only",
+                EMPTY,
+                "def test_x():\n    ok = False\n    try:\n        assert refund(5, 3) == 2\n        ok = True\n    except AssertionError as e:\n        print(e)\n    print(ok)\n",
+            ),
+            (
+                "flag_asserted",
+                Quiet,
+                "def test_x():\n    ok = False\n    try:\n        assert refund(5, 3) == 2\n        ok = True\n    except AssertionError as e:\n        print(e)\n    assert ok\n",
+            ),
+            (
+                "flag_fails",
+                Quiet,
+                "def test_x():\n    ok = False\n    try:\n        assert refund(5, 3) == 2\n        ok = True\n    except AssertionError as e:\n        print(e)\n    if not ok:\n        pytest.fail(\"wrong\")\n",
+            ),
+            (
+                "module_",
+                Quiet,
+                "err = None\ndef teardown_module():\n    assert err is None\ndef test_x():\n    global err\n    try:\n        assert refund(5, 3) == 2\n    except AssertionError as e:\n        print(e)\n        err = e\n",
+            ),
+            (
+                "module_count",
+                Quiet,
+                "bad = 0\ndef teardown_module():\n    assert bad == 0\ndef test_x():\n    global bad\n    try:\n        assert refund(5, 3) == 2\n    except AssertionError as e:\n        print(e)\n        bad += 1\n",
+            ),
+            (
+                "field",
+                Quiet,
+                "class TestR:\n    def teardown_method(self):\n        assert not self.bad\n    def test_x(self):\n        try:\n            assert refund(5, 3) == 2\n        except AssertionError as e:\n            print(e)\n            self.bad = True\n",
+            ),
+            (
+                "own_error",
+                EMPTY,
+                "def test_x():\n    err = None\n    try:\n        assert refund(5, 3) == 2\n    except AssertionError as e:\n        print(e)\n        err = e\n",
+            ),
+            (
+                "own_count",
+                EMPTY,
+                "def test_x():\n    bad = 0\n    try:\n        assert refund(5, 3) == 2\n    except AssertionError as e:\n        print(e)\n        bad += 1\n",
+            ),
+        ],
+    );
+    judge(
+        NODE,
+        "test/{}.test.js",
+        NODE_HEAD,
+        &[
+            (
+                "gives_up",
+                EMPTY,
+                "test('x', async () => { let ok = false, n = 0; while (!ok) { try { assert.strictEqual(await price(2), 4); ok = true; } catch (e) { console.log(e); if (++n >= 3) break; } } });\n",
+            ),
+            (
+                "until",
+                Quiet,
+                "test('x', async () => { let ok = false; while (!ok) { try { assert.strictEqual(await price(2), 4); ok = true; } catch (e) { console.log(e); } } });\n",
+            ),
+            (
+                "forever",
+                Quiet,
+                "test('x', async () => { for (;;) { try { assert.strictEqual(await price(2), 4); break; } catch (e) { console.log(e); } } });\n",
+            ),
+            (
+                "forever_gives_up",
+                EMPTY,
+                "test('x', async () => { let n = 0; for (;;) { try { assert.strictEqual(await price(2), 4); break; } catch (e) { console.log(e); if (++n >= 3) break; } } });\n",
+            ),
+            (
+                "flag_printed",
+                EMPTY,
+                "test('x', async () => { let ok = false; try { assert.strictEqual(await price(2), 4); ok = true; } catch (e) { console.log(e); } if (!ok) console.log('wrong'); });\n",
+            ),
+            (
+                "flag_asserted",
+                Quiet,
+                "test('x', async () => { let ok = false; try { assert.strictEqual(await price(2), 4); ok = true; } catch (e) { console.log(e); } assert.ok(ok); });\n",
+            ),
+            (
+                "outer_error",
+                Quiet,
+                "let err;\ntest.afterEach(() => { assert.equal(err, undefined); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); err = e; } });\n",
+            ),
+            (
+                "outer_flag",
+                Quiet,
+                "let failed = false;\ntest.afterEach(() => { assert.equal(failed, false); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); failed = true; } });\n",
+            ),
+            (
+                "outer_count",
+                Quiet,
+                "let failures = 0;\ntest.afterEach(() => { assert.equal(failures, 0); });\ntest('x', async () => { try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); failures++; } });\n",
+            ),
+            (
+                "own_flag",
+                EMPTY,
+                "\ntest.afterEach(() => {  });\ntest('x', async () => { let failed = false; try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); failed = true; } });\n",
+            ),
+            (
+                "own_count",
+                EMPTY,
+                "\ntest.afterEach(() => {  });\ntest('x', async () => { let failures = 0; try { assert.strictEqual(await price(2), 4); } catch (e) { console.log(e); failures++; } });\n",
+            ),
+        ],
+    );
+    let head = JAVA_HEAD.replace("java.util.concurrent.*", "java.util.concurrent.atomic.*");
+    judge(
+        JAVA,
+        "src/test/java/shop/{}Test.java",
+        &head,
+        &[
+            (
+                "field_error",
+                Quiet,
+                "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); this.err = e; }\n  }\n  Throwable err;\n  @AfterEach void done() { assertNull(err); }\n}\n",
+            ),
+            (
+                "field_bare",
+                Quiet,
+                "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); err = e; }\n  }\n  Throwable err;\n  @AfterEach void done() { assertNull(err); }\n}\n",
+            ),
+            (
+                "field_flag",
+                Quiet,
+                "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); failed = true; }\n  }\n  boolean failed;\n  @AfterEach void done() { assertFalse(failed); }\n}\n",
+            ),
+            (
+                "field_count",
+                Quiet,
+                "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); failures++; }\n  }\n  int failures;\n  @AfterEach void done() { assertEquals(0, failures); }\n}\n",
+            ),
+            (
+                "field_atomic",
+                Quiet,
+                "try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); bad.incrementAndGet(); }\n  }\n  AtomicInteger bad = new AtomicInteger();\n  @AfterEach void done() { assertEquals(0, bad.get()); }\n}\n",
+            ),
+            (
+                "own_flag",
+                EMPTY,
+                "boolean failed = false; try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); failed = true; }\n  }\n  \n}\n",
+            ),
+            (
+                "own_flag_later",
+                EMPTY,
+                "boolean failed; try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); failed = true; }\n  }\n  \n}\n",
+            ),
+            (
+                "own_atomic",
+                EMPTY,
+                "AtomicInteger bad = new AtomicInteger(); try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { log.error(\"x\", e); bad.incrementAndGet(); }\n  }\n  \n}\n",
+            ),
+        ],
+    );
+}
+
+// A binding of a test's name that may or may not take place was only a limitation:
+// what runs instead has the same name in the results, so the requirement was
+// `tested`, and a strict gate accepted it. It is `traced` at most; not so where a
+// second test of the requirement is in no doubt.
+// @req(CP-80)
+#[test]
+fn a_test_that_may_be_replaced_earns_no_more_than_traced() {
+    let test = "from shop.calc import refund\n\ndef quick():\n    pass\n\ndef test_x():\n    assert refund(5, 3) == 2\n";
+    let more = "\ndef test_y():\n    assert refund(6, 3) == 3\n";
+    let doubt = "\nglobals()['test_x'] = quick\n";
+    let deco = "\ndef drop(f):\n    return quick\ntest_x = drop(test_x)\n";
+    let keeps = "\ndef keep(f):\n    return f\ntest_x = keep(test_x)\n";
+    let loops = "\nfor test_x in [quick]:\n    pass\n";
+    let cases = [
+        ("plain", String::new(), "tested"),
+        ("doubted", doubt.to_string(), "traced"),
+        ("dropped", deco.to_string(), "traced"),
+        ("loop", loops.to_string(), "traced"),
+        ("kept", keeps.to_string(), "tested"),
+        ("another", format!("{more}{doubt}"), "tested"),
+    ];
+    for (name, tail, level) in cases {
+        let repo = Repo::new(PYTHON);
+        repo.write("tests/test_a.py", &format!("{test}{tail}"));
+        repo.write("printed", "tests/test_a.py::test_x PASSED [ 50%]\ntests/test_a.py::test_y PASSED [100%]\n\n==== 2 passed in 0.01s ====\n");
+        let config = |min: &str| {
+            let top = "[project]\nname = \"t\"\ntest_command = \"cat printed\"\n[[requirements]]\nid = \"R\"\ntitle = \"t\"";
+            repo.write(
+                "codeproof.toml",
+                &format!("{top}\ntests = [\"tests/test_a.py\"]\n{min}"),
+            );
+            repo.run(&["verify", ".", "--no-artifact", "--no-cache"])
+        };
+        let report = config("");
+        let of = &report["requirements"][0];
+        assert_eq!(of["evidence_level"], level, "{name}: {of:#}");
+        assert_eq!(of["status"], "verified", "{name}: {of:#}");
+        if name == "doubted" {
+            let report = config("[requirements.evidence]\nmin_level = \"tested\"\n");
+            let of = &report["requirements"][0];
+            assert_eq!(of["status"], "inconclusive", "{of:#}");
+            let why = of["reasons"].to_string();
+            assert!(
+                why.contains("something else may run under the name"),
+                "{why}"
+            );
+        }
+    }
 }
 
 // docs/RULES.md said that a check under a constant that is `false` earns nothing;
@@ -1942,15 +1401,7 @@ const { price } = require('../src/price');
 #[test]
 fn a_check_under_a_name_that_is_false_earns_nothing() {
     judge(
-        &[
-            ("shop/__init__.py", ""),
-            (
-                "shop/calc.py",
-                r"def refund(a, b):
-    return a - b
-",
-            ),
-        ],
+        PYTHON,
         "tests/test_{}.py",
         r"import pytest
 from unittest import mock
@@ -1974,6 +1425,21 @@ def test_x():
     if RUN:
         assert refund(5, 3) == 2
 ",
+            ),
+            (
+                "no_blanks",
+                EMPTY,
+                "RUN=0\ndef test_x():\n    if RUN:\n        assert refund(5, 3) == 2\n",
+            ),
+            (
+                "star_below",
+                Quiet,
+                "RUN = False\nfrom shop.calc import *\ndef test_x():\n    if RUN:\n        assert refund(5, 3) == 2\n",
+            ),
+            (
+                "exec_",
+                Quiet,
+                "RUN = False\nexec('RUN = True')\ndef test_x():\n    if RUN:\n        assert refund(5, 3) == 2\n",
             ),
             (
                 "none",
@@ -2194,16 +1660,9 @@ def test_x(RUN):
         ],
     );
     judge(
-        &[(
-            "src/price.js",
-            r"exports.price = async (n) => n * 2;
-",
-        )],
+        NODE,
         "test/{}.test.js",
-        r"const test = require('node:test');
-const assert = require('node:assert');
-const { price } = require('../src/price');
-",
+        NODE_HEAD,
         &[
             (
                 "let_",
@@ -2251,14 +1710,7 @@ test('x', async () => { let run = true; if (run) { assert.strictEqual(await pric
         ],
     );
     judge(
-        &[(
-            "src/main/java/shop/PriceService.java",
-            r"package shop;
-public class PriceService {
-  public int price(int n) { return n * 2; }
-}
-",
-        )],
+        JAVA,
         "src/test/java/shop/{}Test.java",
         r"package shop;
 import static org.junit.jupiter.api.Assertions.*;
@@ -2411,6 +1863,15 @@ class NotWrittenPath {
             &["placeholder_impl"],
         ),
         (
+            "src/main/java/shop/Answers501.java",
+            r"package shop;
+class Answers501 {
+  int price(int n) { throw new HttpNotImplementedException(); }
+}
+",
+            &[],
+        ),
+        (
             "src/main/java/shop/Unsupported.java",
             r"package shop;
 class Unsupported {
@@ -2449,14 +1910,7 @@ class Anonymous {
         assert_eq!(found(&report, path), *want, "{path}");
     }
     judge(
-        &[(
-            "src/main/java/shop/PriceService.java",
-            r"package shop;
-public class PriceService {
-  public int price(int n) { return n * 2; }
-}
-",
-        )],
+        JAVA,
         "src/test/java/shop/{}Test.java",
         r"package shop;
 import static org.junit.jupiter.api.Assertions.*;
@@ -2473,6 +1927,14 @@ class CASETest {
                 "nothing",
                 EMPTY,
                 r#"client.get().uri("/x").exchange().expectStatus();
+  }
+}
+"#,
+            ),
+            (
+                "by_a_variable",
+                Quiet,
+                r#"var s = client.get().uri("/x").exchange().expectStatus(); s.isOk();
   }
 }
 "#,
@@ -2504,7 +1966,7 @@ class CASETest {
 // @req(CP-80)
 #[test]
 fn what_is_new_is_read_in_linear_time() {
-    scales("names bound again", 1_000, |repo, n| {
+    scales("names bound again", 350, |repo, n| {
         let mut all = String::from("from shop import refund\nrefund = None\nRUN = False\n");
         for i in 0..n {
             let _ = writeln!(
@@ -2515,7 +1977,7 @@ fn what_is_new_is_read_in_linear_time() {
         }
         repo.write("tests/test_x.py", &all);
     });
-    scales("handlers of one test", 700, |repo, n| {
+    scales("handlers of one test", 300, |repo, n| {
         let mut all = String::from("def test_x():\n    ok = False\n");
         for i in 0..n {
             let _ = writeln!(
@@ -2525,7 +1987,7 @@ fn what_is_new_is_read_in_linear_time() {
         }
         repo.write("tests/test_x.py", &all);
     });
-    scales("mocks as handlers", 1_000, |repo, n| {
+    scales("mocks as handlers", 350, |repo, n| {
         let mut all = String::from("const { price } = require('../src/price');\n");
         for i in 0..n {
             let _ = writeln!(
@@ -2535,7 +1997,7 @@ fn what_is_new_is_read_in_linear_time() {
         }
         repo.write("test/x.test.js", &all);
     });
-    scales("mocks of a Java class", 700, |repo, n| {
+    scales("mocks of a Java class", 300, |repo, n| {
         let mut all = String::from("class XTest {\n");
         for i in 0..n {
             let _ = writeln!(

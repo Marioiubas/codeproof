@@ -1,16 +1,18 @@
 //! Python and Ruby: tests whose name means something else once the file is
 //! read, so that a runner, which looks a test up by its name, never runs them.
 //!
-//! The rule: in the scope that a test (or its class) is defined in, a later
-//! binding of its name replaces it, whatever form binds it: a second `def` or
-//! class, an assignment, a loop, an import, `with … as`, `del`, `alias_method`.
-//! Alternatives (`if`/`else`, `try`/`except`) do not replace each other. What
-//! is made of the old value by a call (`test_x = slow(test_x)`) is that test,
-//! as it is under a decorator.
+//! The rule: in the scope that a test (or its class) is defined in, a plain
+//! statement at the same level (a second `def` or class, an assignment, an
+//! import, `del`, `alias_method`) that gives its name another meaning replaces
+//! it. The arms of one `if` or `try` do not replace each other. What a call
+//! makes of the old value (`test_x = slow(test_x)`) is that test, as it is
+//! under a decorator, unless this file has the function and it does not name
+//! what it is given.
 //!
-//! Where it cannot be told (the binding is under a condition, the old value is
-//! kept somewhere first, `globals()["test_x"]`, a star import), there is no
-//! finding, and the requirement says so.
+//! All else that has the name as a target or as a text is a doubt: a binding
+//! under a condition or in a loop, the old value kept somewhere,
+//! `globals()["test_x"]`, a star import. Then there is no finding, and the
+//! test alone earns its requirement no more than `traced`.
 
 use super::inert::{Span, named, short, span, words};
 use super::node_text;
@@ -26,51 +28,34 @@ pub(super) struct Rebound {
     pub perhaps: BTreeMap<usize, usize>,
 }
 
-/// Whether the code of a block runs when the file is read.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Runs {
-    Always,
-    Perhaps,
-    Never,
-}
-
-/// A block, or an arm of an `if` or a `try`.
+/// Code that a condition, a loop or an error decides about.
+#[derive(Default)]
 struct Block {
-    parent: usize,
-    depth: usize,
-    /// The statement that it is an arm of, and which.
-    arm: Option<(usize, usize)>,
-    runs: Runs,
+    /// The arms around it, from without: of which statement, and which.
+    path: Vec<(usize, usize)>,
+    never: bool,
 }
 
 /// How deep blocks are told apart, and how many alternatives of a name.
 const MOST: usize = 64;
 
-/// How two blocks stand to each other: whether the code of `later` runs too
-/// where that of `first` did.
-fn after(blocks: &[Block], first: usize, later: usize) -> Runs {
-    if blocks[first].depth > MOST || blocks[later].depth > MOST {
-        return Runs::Perhaps;
+/// Whether `later` runs where `first` did, `None` when it cannot be told.
+fn runs(first: &Block, later: &Block) -> Option<bool> {
+    let (before, behind) = (&first.path, &later.path);
+    let same = before
+        .iter()
+        .zip(behind)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let other = before.get(same).zip(behind.get(same));
+    match other.is_some_and(|(a, b)| a.0 == b.0) || later.never {
+        true => Some(false),
+        false => (same == behind.len()).then_some(true),
     }
-    let up = |from: usize| {
-        std::iter::successors(Some(from), |b| (*b > 0).then(|| blocks[*b].parent)).take(MOST + 1)
-    };
-    let around: Vec<usize> = up(first).collect();
-    let mut runs = Runs::Always;
-    for b in up(later).take_while(|b| !around.contains(b)) {
-        let other = |a: &usize| match (blocks[*a].arm, blocks[b].arm) {
-            (Some((of, i)), Some((same, j))) => of == same && i != j,
-            _ => false,
-        };
-        if around.iter().any(other) {
-            return Runs::Never;
-        }
-        runs = runs.max(blocks[b].runs);
-    }
-    runs
 }
 
-/// Something that gives a name a meaning.
+/// A plain statement that gives a name a meaning.
+#[derive(Default)]
 struct Bind<'s> {
     scope: usize,
     name: &'s str,
@@ -87,16 +72,7 @@ struct Bind<'s> {
     class: Option<usize>,
 }
 
-struct Def {
-    line: usize,
-    end: usize,
-    block: usize,
-    plain: bool,
-    class: Option<usize>,
-    doubted: bool,
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct At {
     /// `None` in a function: what it binds is its own.
     scope: Option<usize>,
@@ -104,10 +80,11 @@ struct At {
     /// Of the definition that is read next: where its decorators start, and
     /// whether they are of a library that keeps no function.
     decorated: Option<(usize, bool)>,
-    /// In a call that sets names by their text.
-    by_text: bool,
+    /// In what sets names by their text, or only reads them.
+    by_text: Option<bool>,
 }
 
+#[derive(Default)]
 struct Reading<'s> {
     source: &'s str,
     ruby: bool,
@@ -120,13 +97,20 @@ struct Reading<'s> {
     binds: Vec<Bind<'s>>,
     /// The names that a function or class was defined under so far.
     known: HashSet<&'s str>,
-    /// Where those are named, but not to give them a meaning.
+    /// The functions of the file itself that do not name what they are given.
+    drops: HashSet<&'s str>,
+    /// Where names are read, and where they are bound.
     uses: HashMap<&'s str, Vec<usize>>,
     targets: HashSet<usize>,
-    /// Names that something may bind by their text, or in a function; from
-    /// where on in the file, and its line.
-    by_text: Vec<(&'s str, usize, usize)>,
+    /// Names that something else may bind; from where on in the file, and its
+    /// line.
+    doubts: Vec<(&'s str, usize, usize)>,
     star: Option<(usize, usize)>,
+}
+
+fn part<'s>(n: Node<'_>, field: &str, source: &'s str) -> &'s str {
+    let part = n.child_by_field_name(field);
+    part.map_or("", |p| node_text(p, source))
 }
 
 fn line(n: Node<'_>) -> usize {
@@ -134,84 +118,104 @@ fn line(n: Node<'_>) -> usize {
 }
 
 impl<'s> Reading<'s> {
-    fn open(&mut self, parent: usize, arm: Option<(usize, usize)>, runs: Runs) -> usize {
-        let depth = self.blocks[parent].depth + 1;
-        self.blocks.push(Block {
-            parent,
-            depth,
-            arm,
-            runs,
-        });
-        self.blocks.len() - 1
+    fn open(&mut self, parent: usize, arm: Option<(usize, usize)>, never: bool) -> usize {
+        let own = self.blocks.len();
+        let around = &self.blocks[parent];
+        let mut path = around.path.clone();
+        path.truncate(MOST);
+        path.push(arm.filter(|_| path.len() < MOST).unwrap_or((own, 0)));
+        let never = never || around.never;
+        self.blocks.push(Block { path, never });
+        own
     }
 
     /// Notes which children of a statement run only under a condition.
     fn branch(&mut self, n: Node<'s>, block: usize) {
-        let family = if self.ruby {
-            Family::Ruby
-        } else {
-            Family::Python
-        };
+        let family = [Family::Python, Family::Ruby][usize::from(self.ruby)];
         let holds = n.child_by_field_name("condition").and_then(|c| {
             let text = short(c, self.source)?;
+            let sides = text.split_once("==").map(|(a, b)| (a.trim(), b.trim()));
+            let main = |s: &str| matches!(s, "\"__main__\"" | "'__main__'");
             // Not so for a runner, which imports the file.
-            if words(text).any(|w| matches!(w, "__name__" | "TYPE_CHECKING")) {
-                return (!text.contains("not ") && !text.contains("!=")).then_some(false);
+            if text == "TYPE_CHECKING"
+                || sides
+                    .is_some_and(|(a, b)| a == "__name__" && main(b) || b == "__name__" && main(a))
+            {
+                return Some(false);
             }
             truth(family, text).map(|t| t != n.kind().starts_with("unless"))
         });
-        let of = n.id();
-        let mut after_false = holds == Some(false);
+        let kind = n.kind();
+        let others = "else else_clause elif_clause elsif except_clause except_group_clause rescue when in_clause";
         for (i, c) in named(n).into_iter().enumerate() {
-            let (arm, runs) = match (n.kind(), c.kind()) {
-                (_, "comment") => continue,
-                // The code of a `try`, and what runs when it is through.
-                ("try_statement", "block" | "else_clause") => (Some(0), Runs::Always),
-                ("try_statement", "finally_clause") => (None, Runs::Always),
-                (_, "except_clause" | "except_group_clause" | "rescue") => {
-                    (Some(i + 1), Runs::Perhaps)
-                }
-                (_, "case_clause" | "when" | "in_clause") => (Some(i + 1), Runs::Perhaps),
-                (_, "else" | "else_clause" | "elif_clause" | "elsif") => {
-                    let runs = match holds {
-                        Some(true) => Runs::Never,
-                        _ if after_false && c.kind().starts_with("else") => Runs::Always,
-                        _ => Runs::Perhaps,
-                    };
-                    after_false &= !c.kind().starts_with("el") || c.kind().starts_with("else");
-                    (Some(i + 1), runs)
-                }
-                (_, "block" | "then" | "do") => match holds {
-                    Some(true) => (Some(0), Runs::Always),
-                    Some(false) => (Some(0), Runs::Never),
-                    None => (Some(0), Runs::Perhaps),
-                },
-                (kind, _) if kind.ends_with("_modifier") => (None, Runs::Perhaps),
+            let first = matches!(c.kind(), "block" | "then" | "do") || kind.ends_with("_modifier");
+            let arm = match c.kind() {
+                _ if first && holds == Some(true) => continue,
+                _ if first => Some(0),
+                // It runs behind the code, and not instead of it.
+                "else_clause" if kind == "try_statement" => Some(0),
+                "finally_clause" | "ensure" => None,
+                other if words(others).any(|k| k == other) => Some(i + 1),
                 _ => continue,
             };
-            let own = self.open(block, arm.map(|i| (of, i)), runs);
+            let own = self.open(block, arm.map(|i| (n.id(), i)), holds == Some(!first));
             self.arms.insert(c.id(), own);
         }
     }
 
+    /// Notes that something may give `name` another meaning: in a function,
+    /// whenever that is called.
+    fn doubt(&mut self, name: &'s str, by: Node<'s>, at: &At) {
+        if !self.blocks[at.block].never {
+            let from = at.scope.map_or(usize::MAX, |_| by.start_byte());
+            self.doubts.push((name, from, line(by)));
+        }
+    }
+
+    /// Whether `callee` may leave out what it is given.
+    fn drops_it(&self, callee: Node<'s>) -> bool {
+        match callee.kind() {
+            "identifier" => self.drops.contains(node_text(callee, self.source)),
+            kind => !matches!(kind, "attribute" | "call"),
+        }
+    }
+
     /// Notes that `target`, a name or several, gets another meaning in the
-    /// statement `by`, made of what `value` says.
-    fn bind(&mut self, target: Node<'s>, by: Node<'s>, value: Option<Node<'s>>, at: &At) {
-        let Some(scope) = at.scope else { return };
+    /// statement `by`, made of what `value` says; plainly, or in a form that
+    /// may not do so.
+    fn bind(
+        &mut self,
+        target: Node<'s>,
+        by: Node<'s>,
+        value: Option<Node<'s>>,
+        plain: bool,
+        at: &At,
+    ) {
+        let source = self.source;
         let mut open = vec![target];
         while let Some(t) = open.pop() {
-            let text = node_text(t, self.source);
+            let text = node_text(t, source);
             let (scope, name) = match t.kind() {
-                "identifier" | "constant" => (Some(scope), text),
-                "simple_symbol" => (Some(scope), text.trim_start_matches(':')),
-                "string" => (Some(scope), text.trim_matches(['"', '\''])),
-                // `TestX.test_y = …`, `del TestX.test_y`
+                "identifier" | "constant" => (at.scope, text),
+                "simple_symbol" => (at.scope, text.trim_start_matches(':')),
+                "string" => (at.scope, text.trim_matches(['"', '\''])),
                 "attribute" => {
-                    let part = |f| t.child_by_field_name(f).map(|p| node_text(p, self.source));
-                    let class = part("object").and_then(|c| self.classes.get(&(scope, c)));
-                    (class.copied(), part("attribute").unwrap_or(""))
+                    let of = part(t, "object", source);
+                    let name = part(t, "attribute", source);
+                    let class = at.scope.and_then(|s| self.classes.get(&(s, of)).copied());
+                    // `TestX.test_y = …`; and `module.test_x = …`
+                    if class.is_none() && of != "self" {
+                        let code = name == "__code__";
+                        self.doubt(if code { of } else { name }, by, at);
+                    }
+                    (class, name)
                 }
-                "subscript" => continue,
+                "subscript" => {
+                    for key in named(t).into_iter().filter(|k| k.kind() == "string") {
+                        self.doubt(node_text(key, source).trim_matches(['"', '\'']), by, at);
+                    }
+                    continue;
+                }
                 _ => {
                     open.extend(named(t));
                     continue;
@@ -221,14 +225,20 @@ impl<'s> Reading<'s> {
                 continue;
             };
             self.targets.insert(t.start_byte());
-            let given = value
-                .filter(|v| v.kind() == "call")
-                .and_then(|v| v.child_by_field_name("arguments"));
-            let made_of_it = given.is_some_and(|g| {
+            if !plain {
+                self.doubt(name, by, at);
+                continue;
+            }
+            let call = value.filter(|v| v.kind() == "call");
+            let given = call.and_then(|v| v.child_by_field_name("arguments"));
+            let named_there = given.is_some_and(|g| {
                 let all = named(g);
                 let mut all = all.iter().take(MOST);
-                all.any(|a| short(*a, self.source) == Some(text))
+                all.any(|a| short(*a, source) == Some(text))
             });
+            let callee = call.and_then(|v| v.child_by_field_name("function"));
+            let made_of_it = named_there && callee.is_some_and(|f| !self.drops_it(f))
+                || value.is_some_and(|v| v != t && short(v, source) == Some(text));
             self.binds.push(Bind {
                 scope,
                 name,
@@ -237,8 +247,7 @@ impl<'s> Reading<'s> {
                 line: line(by),
                 value: value.map_or((0, 0), span),
                 made_of_it,
-                def: None,
-                class: None,
+                ..Bind::default()
             });
         }
     }
@@ -246,10 +255,13 @@ impl<'s> Reading<'s> {
     /// Notes a function or a class, and gives the scope of the latter.
     fn define(&mut self, n: Node<'s>, at: &At) -> Option<usize> {
         let source = self.source;
-        let scope = at.scope?;
         let name = n.child_by_field_name("name")?;
         self.targets.insert(name.start_byte());
         let name = node_text(name, source);
+        if at.by_text == Some(true) {
+            self.doubt(name, n, at);
+        }
+        let scope = at.scope?;
         let is_class = n.child_by_field_name("body").is_some()
             && matches!(n.kind(), "class_definition" | "class" | "module");
         let (from, plain) = at.decorated.unwrap_or((n.start_byte(), true));
@@ -283,67 +295,70 @@ impl<'s> Reading<'s> {
     }
 
     fn read_python(&mut self, n: Node<'s>, at: &mut At) {
+        let source = self.source;
         let field = |f| n.child_by_field_name(f);
         match n.kind() {
             "decorated_definition" => {
-                let all = named(n);
-                let mut all = all.iter().filter(|d| d.kind() == "decorator");
-                // Another library's decorator may keep the function.
-                let plain = all.all(|d| {
-                    let d = crate::dataflow::helpers::python_decorator(*d, self.source);
-                    let root = words(d).next().unwrap_or("");
-                    matches!(
-                        root,
-                        "pytest"
-                            | "mock"
-                            | "patch"
-                            | "unittest"
-                            | "given"
-                            | "settings"
-                            | "hypothesis"
-                    )
-                });
+                let mut plain = true;
+                for d in named(n).into_iter().filter(|d| d.kind() == "decorator") {
+                    // Another library's decorator may keep the function.
+                    let text = crate::dataflow::helpers::python_decorator(d, source);
+                    let known = "pytest mock patch unittest given settings hypothesis";
+                    let of = words(text).next().unwrap_or("");
+                    plain &= words(known).any(|k| k == of);
+                    let by = d.named_child(0).filter(|b| b.kind() == "identifier");
+                    let name = field("definition").and_then(|f| f.child_by_field_name("name"));
+                    if let (Some(by), Some(name)) = (by, name)
+                        && self.drops_it(by)
+                    {
+                        let inside = At { scope: None, ..*at };
+                        self.doubt(node_text(name, source), d, &inside);
+                    }
+                }
                 at.decorated = Some((n.start_byte(), plain));
                 return;
             }
-            "class_definition" => {
-                at.scope = self.define(n, at);
-                at.block = self.open(at.block, None, Runs::Always);
-            }
+            // Marks and checks name a test and leave it alone.
+            "decorator" | "assert_statement" => at.by_text = Some(false),
+            "class_definition" => at.scope = self.define(n, at),
             "function_definition" => {
                 self.define(n, at);
+                let given: HashSet<&str> = words(part(n, "parameters", source)).collect();
+                if at.scope == Some(0) && !words(part(n, "body", source)).any(|w| given.contains(w))
+                {
+                    self.drops.insert(part(n, "name", source));
+                }
                 if let Some(body) = field("body") {
                     self.arms.insert(body.id(), usize::MAX);
                 }
             }
-            "lambda" => at.scope = None,
-            "assignment" | "augmented_assignment" => {
+            "assignment" => {
                 if let (Some(left), value @ Some(_)) = (field("left"), field("right")) {
-                    self.bind(left, n, value, at);
+                    self.bind(left, n, value, true, at);
+                    if short(left, source) == Some("__all__") {
+                        at.by_text = Some(false);
+                    }
                 }
             }
-            "for_statement" | "type_alias_statement" => {
+            "delete_statement" => self.bind(n, n, None, true, at),
+            "augmented_assignment" | "for_statement" | "type_alias_statement" => {
                 if let Some(left) = field("left") {
-                    self.bind(left, n, None, at);
+                    self.bind(left, n, None, false, at);
+                }
+                if n.kind() == "for_statement" {
+                    self.branch(n, at.block);
                 }
             }
-            "named_expression" => {
-                if let Some(name) = field("name") {
-                    self.bind(name, n, field("value"), at);
+            "named_expression" | "as_pattern" => {
+                if let Some(name) = field("name").or(field("alias")) {
+                    self.bind(name, n, None, false, at);
                 }
             }
-            "as_pattern" => {
-                if let Some(name) = field("alias") {
-                    self.bind(name, n, None, at);
+            "case_clause" => {
+                for c in named(n).into_iter().filter(|c| c.kind() == "case_pattern") {
+                    self.bind(c, n, None, false, at);
                 }
-            }
-            "delete_statement" => self.bind(n, n, None, at),
-            // `case test_x:`
-            "case_pattern" => {
-                let name = n.named_child(0).filter(|c| c.kind() == "dotted_name");
-                if let Some(name) = name.filter(|d| d.named_child_count() == 1) {
-                    self.bind(name, n, None, at);
-                }
+                at.block = self.open(at.block, Some((at.block, n.id())), false);
             }
             "import_statement" | "import_from_statement" => {
                 let mut w = n.walk();
@@ -351,58 +366,60 @@ impl<'s> Reading<'s> {
                 for name in names {
                     let own = name.child_by_field_name("alias");
                     // `import a.b` binds `a`.
-                    self.bind(own.or(name.named_child(0)).unwrap_or(name), n, None, at);
+                    let own = own.or(name.named_child(0)).unwrap_or(name);
+                    self.bind(own, n, None, true, at);
                 }
                 if named(n).iter().any(|c| c.kind() == "wildcard_import")
                     && at.scope.is_some()
-                    && self.blocks[at.block].runs != Runs::Never
+                    && !self.blocks[at.block].never
                 {
                     self.star = Some((n.start_byte(), line(n)));
                 }
             }
             "global_statement" => {
                 for name in named(n) {
-                    self.named_by_text(node_text(name, self.source), n, at);
+                    self.doubt(node_text(name, source), n, at);
                 }
             }
-            "call" | "subscript" => {
-                let of = field("function").or(field("value"));
-                let of = of.map_or("", |f| super::inert::head(f, self.source));
-                let table = ["globals()", "locals()", "vars("];
-                at.by_text |= matches!(of, "setattr" | "delattr" | "exec")
-                    || table.iter().any(|t| of.starts_with(t));
+            "call" => {
+                let f = field("function");
+                let f = f.map(|f| f.child_by_field_name("attribute").unwrap_or(f));
+                self.set_by_text(n, f.map_or("", |f| node_text(f, source)), at);
             }
-            "keyword_argument" if at.by_text => {
+            "keyword_argument" if at.by_text == Some(true) => {
                 if let Some(name) = field("name") {
-                    self.named_by_text(node_text(name, self.source), n, at);
+                    self.doubt(node_text(name, source), n, at);
                 }
             }
-            "string" if at.by_text => self.named_by_text(node_text(n, self.source), n, at),
+            "if_statement" | "while_statement" | "try_statement" | "match_statement"
+            | "with_statement" => self.branch(n, at.block),
             _ => {}
-        }
-        if matches!(
-            n.kind(),
-            "if_statement"
-                | "elif_clause"
-                | "for_statement"
-                | "while_statement"
-                | "try_statement"
-                | "match_statement"
-        ) {
-            self.branch(n, at.block);
         }
         at.decorated = None;
     }
 
-    fn named_by_text(&mut self, text: &'s str, by: Node<'s>, at: &At) {
-        // In a function, whenever that is called.
-        let from = at.scope.map_or(usize::MAX, |_| by.start_byte());
-        for name in words(text) {
-            self.by_text.push((name, from, line(by)));
+    /// Notes a call that can set a name by its text, wherever it stands.
+    fn set_by_text(&mut self, call: Node<'s>, method: &str, at: &mut At) {
+        let sets = if self.ruby {
+            "define_method alias_method remove_method undef_method send public_send class_eval class_exec module_eval instance_eval prepend"
+        } else {
+            "setattr delattr exec update setdefault pop __setitem__ __delitem__ setitem"
+        };
+        if at.by_text.is_some() || !words(sets).any(|m| m == method) {
+            return;
+        }
+        at.by_text = Some(true);
+        if let Some(code) = call.child_by_field_name("arguments")
+            && (method == "exec" || method.ends_with("_eval"))
+        {
+            for name in words(node_text(code, self.source)) {
+                self.doubt(name, call, at);
+            }
         }
     }
 
     fn read_ruby(&mut self, n: Node<'s>, at: &mut At) {
+        let source = self.source;
         let field = |f| n.child_by_field_name(f);
         match n.kind() {
             "class" | "module" if n.is_named() => at.scope = self.define(n, at),
@@ -419,12 +436,13 @@ impl<'s> Reading<'s> {
             }
             "alias" => {
                 if let Some(name) = field("name") {
-                    self.bind(name, n, field("alias"), at);
+                    self.bind(name, n, field("alias"), true, at);
                 }
+                at.by_text = Some(false);
             }
-            "undef" => self.bind(n, n, None, at),
+            "undef" => self.bind(n, n, None, true, at),
             "call" => {
-                let method = field("method").map_or("", |m| node_text(m, self.source));
+                let method = part(n, "method", source);
                 let given = field("arguments").map(named).unwrap_or_default();
                 let all = match method {
                     "alias_method" | "define_method" => 1,
@@ -433,10 +451,19 @@ impl<'s> Reading<'s> {
                     }
                     _ => 0,
                 };
-                let own = field("receiver").is_none_or(|r| node_text(r, self.source) == "self");
-                for name in given.iter().take(if own { all } else { 0 }) {
-                    let value = given.get(1).filter(|_| all == 1).copied();
-                    self.bind(*name, n, value, at);
+                if all > 0
+                    && at.scope.is_some()
+                    && field("receiver").is_none_or(|r| node_text(r, source) == "self")
+                {
+                    for name in given.iter().take(all) {
+                        let value = given.get(1).filter(|_| all == 1).copied();
+                        self.bind(*name, n, value, true, at);
+                    }
+                    if method == "alias_method" {
+                        at.by_text = Some(false);
+                    }
+                } else {
+                    self.set_by_text(n, method, at);
                 }
             }
             "if" | "unless" | "elsif" | "while" | "until" | "case" | "begin" | "body_statement"
@@ -449,12 +476,31 @@ impl<'s> Reading<'s> {
         }
     }
 
+    /// A name or a text that nothing else has read.
+    fn leaf(&mut self, n: Node<'s>, at: &At) {
+        let symbol = n.kind() == "simple_symbol";
+        let name = node_text(n, self.source).trim_start_matches(':');
+        if self.targets.contains(&n.start_byte()) {
+            return;
+        }
+        if at.scope.is_some()
+            && (symbol || matches!(n.kind(), "identifier" | "constant"))
+            && self.known.contains(name)
+        {
+            self.uses.entry(name).or_default().push(n.start_byte());
+        }
+        if (symbol || n.kind() == "string_content")
+            && at.by_text.unwrap_or(at.scope.is_some())
+            && name.len() < MOST * 4
+        {
+            self.doubt(name, n, at);
+        }
+    }
+
     /// Goes through what was read, in the order of the file.
     fn settle(self) -> Rebound {
         let mut out = Rebound::default();
-        let mut alive: HashMap<(usize, &str), Vec<Def>> = HashMap::new();
-        // The names in each class, to replace what a class holds with it.
-        let mut within: HashMap<usize, Vec<&str>> = HashMap::new();
+        let mut alive: Alive<'_, 's> = BTreeMap::new();
         let named_in = |name: &str, from: usize, to: usize| {
             self.uses.get(name).is_some_and(|at| {
                 let first = at.partition_point(|&p| p < from);
@@ -462,71 +508,68 @@ impl<'s> Reading<'s> {
             })
         };
         for b in &self.binds {
-            let mut gone = Vec::new();
+            let mut hit = Vec::new();
             let defs = alive.entry((b.scope, b.name)).or_default();
-            defs.retain_mut(|d| {
-                let mut runs = after(&self.blocks, d.block, b.block);
-                let kept = b.made_of_it || (b.def.is_some() && !d.plain);
-                if runs == Runs::Never || kept {
+            defs.retain(|d| {
+                let runs = runs(&self.blocks[d.block], &self.blocks[b.block]);
+                if runs == Some(false) || b.made_of_it || b.def.is_some() && d.def != Some(true) {
                     return true;
                 }
-                if named_in(b.name, b.value.0, b.value.1) || named_in(b.name, d.end, b.at.0) {
-                    runs = Runs::Perhaps;
-                }
-                if runs == Runs::Always || !d.doubted {
-                    gone.push((d.class, d.line, runs));
-                }
-                d.doubted = true;
-                runs != Runs::Always
+                let sure = runs == Some(true)
+                    && !named_in(b.name, b.value.0, b.value.1)
+                    && !named_in(b.name, d.at.1, b.at.0);
+                hit.push((*d, sure));
+                !sure
             });
-            if let Some(plain) = b.def {
+            if b.def.is_some() {
                 // More alternatives than anybody writes: the first is let go.
                 if defs.len() >= MOST {
-                    gone.push((defs[0].class, defs[0].line, Runs::Perhaps));
-                    defs.remove(0);
+                    hit.push((defs.remove(0), false));
                 }
-                defs.push(Def {
-                    line: b.line,
-                    end: b.at.1,
-                    block: b.block,
-                    plain,
-                    class: b.class,
-                    doubted: false,
-                });
-                within.entry(b.scope).or_default().push(b.name);
+                defs.push(b);
             }
-            while let Some((class, line, runs)) = gone.pop() {
-                match runs {
-                    Runs::Always => out.surely.insert(line, b.line),
-                    _ => out.perhaps.insert(line, b.line),
-                };
-                let Some(class) = class else { continue };
-                let names = within.get(&class).map_or(&[][..], |n| n);
-                for name in names {
-                    for d in alive.get(&(class, *name)).into_iter().flatten() {
-                        gone.push((d.class, d.line, runs));
-                    }
-                }
-                if runs == Runs::Always {
-                    within.remove(&class);
-                }
+            for (d, sure) in hit {
+                out.note(d, sure, b.line, &alive);
             }
         }
-        let mut by_text: HashMap<&str, (usize, usize)> = HashMap::new();
-        for (name, from, line) in self.by_text {
-            let last = by_text.entry(name).or_insert((from, line));
-            *last = (*last).max((from, line));
+        let mut doubts: HashMap<&str, (usize, usize)> = HashMap::new();
+        for (name, from, line) in &self.doubts {
+            let last = doubts.entry(name).or_insert((*from, *line));
+            *last = (*last).max((*from, *line));
         }
         for ((_, name), defs) in &alive {
-            let named = by_text.get(name).copied();
             for d in defs {
-                let all = named.into_iter().chain(self.star);
-                if let Some((_, by)) = all.filter(|(from, _)| *from >= d.end).max() {
-                    out.perhaps.entry(d.line).or_insert(by);
+                let all = doubts.get(name).copied().into_iter().chain(self.star);
+                if let Some((_, by)) = all.filter(|(from, _)| *from >= d.at.1).max() {
+                    out.note(d, false, by, &alive);
                 }
             }
         }
         out
+    }
+}
+
+/// The definitions so far, by their scope and name.
+type Alive<'b, 's> = BTreeMap<(usize, &'s str), Vec<&'b Bind<'s>>>;
+
+impl Rebound {
+    /// Notes what the line `by` does to a definition, and to all in it.
+    fn note(&mut self, d: &Bind<'_>, sure: bool, by: usize, alive: &Alive<'_, '_>) {
+        let mut open = vec![d];
+        while let Some(d) = open.pop() {
+            let lines = match sure {
+                true => &mut self.surely,
+                false => &mut self.perhaps,
+            };
+            if lines.contains_key(&d.line) {
+                continue;
+            }
+            lines.insert(d.line, by);
+            if let Some(class) = d.class {
+                let held = alive.range((class, "")..(class + 1, ""));
+                open.extend(held.flat_map(|(_, defs)| defs));
+            }
+        }
     }
 }
 
@@ -535,27 +578,12 @@ pub(super) fn rebound(root: Node<'_>, source: &str, ruby: bool) -> Rebound {
     let mut r = Reading {
         source,
         ruby,
-        blocks: vec![Block {
-            parent: 0,
-            depth: 0,
-            arm: None,
-            runs: Runs::Always,
-        }],
-        arms: HashMap::new(),
-        classes: HashMap::new(),
-        scopes: 0,
-        binds: Vec::new(),
-        known: HashSet::new(),
-        uses: HashMap::new(),
-        targets: HashSet::new(),
-        by_text: Vec::new(),
-        star: None,
+        blocks: vec![Block::default()],
+        ..Reading::default()
     };
     let top = At {
         scope: Some(0),
-        block: 0,
-        decorated: None,
-        by_text: false,
+        ..At::default()
     };
     preorder_with(root, top, |n, at| {
         let mut at = *at;
@@ -565,14 +593,7 @@ pub(super) fn rebound(root: Node<'_>, source: &str, ruby: bool) -> Rebound {
             None => {}
         }
         if n.child_count() == 0 {
-            let name = node_text(n, source).trim_start_matches(':');
-            if at.scope.is_some()
-                && matches!(n.kind(), "identifier" | "constant" | "simple_symbol")
-                && r.known.contains(name)
-                && !r.targets.contains(&n.start_byte())
-            {
-                r.uses.entry(name).or_default().push(n.start_byte());
-            }
+            r.leaf(n, &at);
             return None;
         }
         match ruby {
@@ -582,82 +603,4 @@ pub(super) fn rebound(root: Node<'_>, source: &str, ruby: bool) -> Rebound {
         Some(at)
     });
     r.settle()
-}
-
-/// The modules of Python's own that a test file replaces something of without
-/// a word on the code under test.
-const NOT_THE_CODES: &[&str] = &[
-    "__future__",
-    "asyncio",
-    "builtins",
-    "collections",
-    "datetime",
-    "functools",
-    "io",
-    "json",
-    "logging",
-    "os",
-    "pathlib",
-    "pytest",
-    "random",
-    "subprocess",
-    "sys",
-    "time",
-    "typing",
-    "unittest",
-    "uuid",
-];
-
-/// The names that a Python file imports from elsewhere and then defines
-/// itself, as a statement of its own and not made of the old one, and where:
-/// what a test calls by such a name is not what was imported.
-pub(super) fn stand_ins<'s>(root: Node<'_>, source: &'s str) -> Vec<(&'s str, usize)> {
-    let mut imported: HashSet<&str> = HashSet::new();
-    let mut out = Vec::new();
-    for n in named(root) {
-        if n.kind() == "import_from_statement" {
-            let module = n.child_by_field_name("module_name");
-            let first = module.and_then(|m| node_text(m, source).split('.').next());
-            if first.is_none_or(|m| NOT_THE_CODES.contains(&m)) {
-                continue;
-            }
-            for i in named(n).into_iter().filter(|i| Some(*i) != module) {
-                let name = i.child_by_field_name("alias").unwrap_or(i);
-                imported.insert(node_text(name, source));
-            }
-            continue;
-        }
-        let made = match n.kind() {
-            "expression_statement" => n.named_child(0).filter(|a| a.kind() == "assignment"),
-            "decorated_definition" => n.child_by_field_name("definition"),
-            _ => Some(n),
-        };
-        // `old_refund = refund`: the new one may be made of that.
-        if let Some(kept) = made.and_then(|m| m.child_by_field_name("right")) {
-            imported.remove(short(kept, source).unwrap_or(""));
-        }
-        let name = made.and_then(|m| {
-            let left = m
-                .child_by_field_name("left")
-                .filter(|_| n.kind() != "for_statement");
-            m.child_by_field_name("name").or(left)
-        });
-        let Some(name) = name.filter(|m| m.kind() == "identifier") else {
-            continue;
-        };
-        let text = node_text(name, source);
-        if imported.remove(text) {
-            let rest = [
-                (n.start_byte(), name.start_byte()),
-                (name.end_byte(), n.end_byte()),
-            ];
-            if !rest
-                .iter()
-                .any(|(a, b)| words(&source[*a..*b]).any(|w| w == text))
-            {
-                out.push((text, line(n)));
-            }
-        }
-    }
-    out
 }

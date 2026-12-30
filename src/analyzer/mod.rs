@@ -809,9 +809,7 @@ fn mark_replaced_tests(
     for t in analysis.tests.iter_mut().filter(|t| !t.skipped) {
         let Some(by) = surely.get(&t.line) else {
             if let Some(by) = perhaps.get(&t.line) {
-                analysis.remarks.push((t.line, format!(
-                    "may not be the test that runs: line {by} may give its name another meaning. Define it once, and bind its name nowhere else."
-                )));
+                analysis.rebound.push((t.line, *by));
             }
             continue;
         };
@@ -836,37 +834,6 @@ fn mark_replaced_tests(
             ),
             snippet: clip_snippet(lines.get(t.line - 1).unwrap_or(&"").trim()),
         });
-    }
-}
-
-/// Remarks each Python test that names what the file imports and then defines
-/// itself (`from shop import refund`, `refund = lambda n: 6`).
-fn mark_stand_ins(root: Node<'_>, source: &str, analysis: &mut crate::model::FileAnalysis) {
-    let all = rebound::stand_ins(root, source);
-    if all.is_empty() {
-        return;
-    }
-    let mut tests: Vec<usize> = analysis.tests.iter().map(|t| t.line).collect();
-    tests.sort_unstable();
-    let mut told = std::collections::BTreeSet::new();
-    let mut open = None;
-    for (i, text) in source.lines().enumerate() {
-        // Up to the next line that is not indented, or the next test.
-        if tests.binary_search(&(i + 1)).is_ok() {
-            open = Some(i + 1);
-        } else if text.starts_with(|c: char| c.is_alphabetic() || c == '@') {
-            open = None;
-        }
-        let Some(test) = open else { continue };
-        for w in inert::words(text) {
-            if let Some((name, by)) = all.iter().take(64).find(|(name, _)| *name == w)
-                && told.insert((test, *by))
-            {
-                analysis.remarks.push((test, format!(
-                    "uses `{name}`, which line {by} defines in place of what the file imports by that name: what it shows may be of the stand-in alone."
-                )));
-            }
-        }
     }
 }
 
@@ -1977,7 +1944,7 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
         unread_handlers: Vec::new(),
-        remarks: Vec::new(),
+        rebound: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
         loose_tags: Vec::new(),
@@ -2053,7 +2020,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
         unread_handlers: Vec::new(),
-        remarks: Vec::new(),
+        rebound: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
         loose_tags: Vec::new(),
@@ -3116,19 +3083,6 @@ fn analyze_whole(
             );
         }
     }
-    // Noted by where the body begins, and asked for by where the test does.
-    let mut around: Vec<(usize, usize)> =
-        (analysis.tests.iter().map(|t| (t.line, t.end_line))).collect();
-    around.sort_unstable();
-    for line in &mut analysis.unread_handlers {
-        let first = around.partition_point(|t| t.0 <= *line);
-        let near = around[..first].iter().rev().take(16);
-        *line = near
-            .filter(|t| *line <= t.1)
-            .map(|t| t.0)
-            .next()
-            .unwrap_or(*line);
-    }
     // What was read is still reported; what was lost makes the file partial.
     analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests)
         .or_else(|| {
@@ -3157,9 +3111,6 @@ fn analyze_whole(
     if matches!(language, Language::Python | Language::Ruby) {
         let ruby = language == Language::Ruby;
         mark_replaced_tests(root, source, rel_path, ruby, &mut analysis);
-        if !ruby {
-            mark_stand_ins(root, source, &mut analysis);
-        }
     }
     // A file read on its own knows only its own classes.
     let own;
