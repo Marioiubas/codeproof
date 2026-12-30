@@ -66,6 +66,8 @@ pub(crate) struct Inert<'s> {
     chains: HashMap<usize, usize>,
     /// The promises whose failures go to a function that is not known.
     unread: Vec<Span>,
+    /// Code whose failure is only stored, in what a hook after the test names.
+    kept: Vec<Span>,
 }
 
 /// The names through which this test can fail.
@@ -1228,7 +1230,9 @@ impl<'s> Reader<'s, '_> {
             }
             _ => {}
         }
-        let Some(f) = callee(n).filter(|_| !logs(n, self.source)) else {
+        // Nor does `failures.append(e)`.
+        let says_so = !logs(n, self.source) && stored(n, self.source).is_none();
+        let Some(f) = callee(n).filter(|_| says_so) else {
             return false;
         };
         let text = tail(f, self.source);
@@ -1239,7 +1243,7 @@ impl<'s> Reader<'s, '_> {
             .trim_end_matches('!')
             .to_ascii_lowercase();
         let lower = text.to_ascii_lowercase();
-        ["assert", "refute", "fail", "expect", "reject"]
+        ["assert", "fail", "expect", "reject"]
             .iter()
             .any(|w| lower.contains(w))
             || [
@@ -1633,6 +1637,7 @@ fn holds_for_any_error(text: &str, error: Option<&str>) -> bool {
 /// What a walk of the body found, judged once the whole of it is read.
 #[derive(Default)]
 struct Found<'t> {
+    source: &'t str,
     inert: Vec<Span>,
     /// Starts of the nodes that report a failure, in document order.
     reports: Vec<usize>,
@@ -1647,8 +1652,6 @@ struct Found<'t> {
     targets: HashSet<usize>,
     /// What gives a variable, a field or a counter another value.
     stores: Vec<Store<'t>>,
-    /// Whether each name that the body declares is its own.
-    own: HashMap<&'t str, bool>,
     /// Starts of `return`s in a function of the body's own that give their
     /// caller a value.
     results: Vec<usize>,
@@ -1797,14 +1800,10 @@ struct Made<'t> {
     local: bool,
 }
 
+/// Where something is stored: in `failed`, for `self.failed`.
 struct Store<'t> {
     at: usize,
-    /// As it is written: `self.failed`.
-    to: &'t str,
     name: &'t str,
-    /// The body does not declare it (a field, a variable of the module or of
-    /// the suite), so that others may ask for it once the body is through.
-    outside: bool,
 }
 
 /// Code whose failure a handler receives, and drops if nothing it does says
@@ -1834,7 +1833,7 @@ struct Guarded<'t> {
 impl Guarded<'_> {
     /// True when the handler, or what comes after it, may let the failure
     /// count, whatever becomes of the error itself: undecided is yes.
-    fn may_report(&self, f: &Found<'_>, asked: &dyn Fn(&Store<'_>) -> bool) -> bool {
+    fn may_report(&self, f: &Found<'_>) -> bool {
         // `errors.push(e)`, and nobody reads them.
         if self.keeps.is_some_and(|name| f.names_twice(name)) {
             return false;
@@ -1863,11 +1862,17 @@ impl Guarded<'_> {
         if inside(&f.returns) && after(&f.reports) {
             return true;
         }
-        // `failed = true`, read once the `try` is over, or by a teardown that
-        // fails by it.
+        // `failed = true`, read once the `try` is over.
+        self.stores(f)
+            .any(|s| f.reads(s.name, end, usize::MAX).next().is_some())
+    }
+
+    /// What the handler stores something in.
+    fn stores<'f, 't>(&self, f: &'f Found<'t>) -> impl Iterator<Item = &'f Store<'t>> {
+        let (start, end) = self.handler;
         let i = f.stores.partition_point(|s| s.at < start);
-        let mut set = f.stores[i..].iter().take_while(|s| s.at < end).take(64);
-        set.any(|s| f.reads(s.name, end, usize::MAX).next().is_some() || asked(s))
+        let set = f.stores[i..].iter();
+        set.take_while(move |s| s.at < end).take(64)
     }
 
     /// Whether the handler gives the error, or what is made of it, to anything
@@ -1884,14 +1889,19 @@ impl Guarded<'_> {
                 }
                 // `String text = "failed: " + e;`: another name for it.
                 let i = f.made.partition_point(|m| m.value.0 <= p);
-                let made = f.made[..i].iter().rev().take(8).find(|m| p < m.value.1);
-                let Some(m) = made.filter(|_| seen.len() < 32) else {
+                let near = f.made[..i].iter().rev().take(8);
+                let mut made = near.filter(|m| p < m.value.1).peekable();
+                if made.peek().is_none() || seen.len() >= 32 {
                     return true;
-                };
-                if !seen.contains(&m.value.0) {
-                    seen.push(m.value.0);
-                    let to = if m.local { self.handler.1 } else { usize::MAX };
-                    names.push((m.name, (m.value.1, to)));
+                }
+                // `self.error, self.place = e, "refund"`
+                for m in made {
+                    let of = place(m.name, f.source);
+                    if !seen.contains(&of) {
+                        seen.push(of);
+                        let to = if m.local { self.handler.1 } else { usize::MAX };
+                        names.push((m.name, (m.value.1, to)));
+                    }
                 }
             }
         }
@@ -2214,7 +2224,10 @@ impl<'s> Inert<'s> {
             keeps: helpers.keeps_failures,
         };
         let voice = Voice::of(body, source, family);
-        let mut f = Found::default();
+        let mut f = Found {
+            source,
+            ..Found::default()
+        };
         settled(body, source, &mut f);
         let mut idle = super::idle::Idle::default();
         let top = At {
@@ -2326,7 +2339,7 @@ impl<'s> Inert<'s> {
                 ) || (at.in_class && kind == "block"),
                 decorated: kind == "decorated_definition" && !only_gives_inputs(n, source, helpers),
                 statement: is_block(kind) || (at.statement && kind == "expression_statement"),
-                logged: at.logged || logs(n, source),
+                logged: at.logged || logs(n, source) || super::stored::gives_hook(n, source),
                 nested: at.nested || own_function,
                 func: if own_function && !at.inline.holds(n) {
                     n.start_byte()
@@ -2372,33 +2385,36 @@ impl<'s> Inert<'s> {
             })
         });
         f.resolve_held(source);
+        // Of `text.append(a).append(b)`, the last call is met first.
+        f.made.sort_by_key(|m| m.value.0);
         let mut handled: Vec<(Span, Span)> = Vec::new();
         let mut chains = HashMap::new();
         let mut unread = Vec::new();
-        let fails = |n: Node<'_>| {
-            let of = callee(n).or((n.child_count() == 0).then_some(n));
-            let of = of.map_or("", |of| tail(of, source)).to_ascii_lowercase();
-            // `failed shouldBe false`
-            let should = n.kind() == "infix_expression" && node_text(n, source).contains(" should");
-            should || !of.contains("skip") && r.reports_failure(n)
-        };
-        let asked = |s: &Store<'_>| {
-            let to = (s.to, s.outside);
-            super::stored::asked(&helpers.names, body, source, to, family, &fails)
-        };
+        let mut kept = Vec::new();
         let dropped: Vec<Span> = f
             .guarded
             .iter()
             .filter(|g| {
-                let drops = !g.may_report(&f, &asked);
+                let drops = !g.may_report(&f);
                 if g.does == Some(Does::Unread) && !drops {
                     unread.push(g.code);
                 }
                 drops
             })
-            .flat_map(|g| g.lost(&f, &voice).into_iter().map(move |code| (g, code)))
-            .flat_map(|(g, code)| {
-                if g.does.is_some() {
+            .map(|g| {
+                // It is not known which tests call a helper.
+                let asked = !in_helper
+                    && (g.stores(&f)).any(|s| {
+                        super::stored::asked(&helpers.names, body, source, family, s.name)
+                    });
+                (g, asked)
+            })
+            .flat_map(|(g, asked)| {
+                let lost = g.lost(&f, &voice).into_iter();
+                lost.map(move |code| (g, asked, code))
+            })
+            .flat_map(|(g, asked, code)| {
+                if g.does.is_some() && !asked {
                     handled.push((code, g.by));
                     // One that starts there and ends later has it within.
                     let end = chains.entry(code.0).or_insert(usize::MAX);
@@ -2415,13 +2431,16 @@ impl<'s> Inert<'s> {
                             && !r.type_receives(g.types, x)
                     })
                     .map(|x| x.at);
-                let kept = f.kept[f.kept.partition_point(|at| *at < code.0)..].iter();
-                let kept = kept.take_while(|at| **at < code.1).copied();
+                let noted = f.kept[f.kept.partition_point(|at| *at < code.0)..].iter();
+                let noted = noted.take_while(|at| **at < code.1).copied();
                 let mut parts = vec![code];
-                for at in through.chain(kept).take(64) {
+                for at in through.chain(noted).take(64) {
                     let last = parts.len() - 1;
                     let end = std::mem::replace(&mut parts[last].1, at);
                     parts.push((at + 1, end));
+                }
+                if asked {
+                    kept.append(&mut parts);
                 }
                 parts
             })
@@ -2525,6 +2544,7 @@ impl<'s> Inert<'s> {
             dropped: handled,
             chains,
             unread: outermost(unread),
+            kept: outermost(kept),
         }
     }
 
@@ -2549,10 +2569,14 @@ impl<'s> Inert<'s> {
 
     /// Whether a failure at `n` goes to a function that is not known.
     pub(super) fn is_unread(&self, n: Node<'_>) -> bool {
+        Self::is_of(&self.unread, n)
+    }
+
+    fn is_of(all: &[Span], n: Node<'_>) -> bool {
         // `expect(p).resolves.toBe(4).catch(report)` is counted at its end.
-        let from = self.unread.partition_point(|s| s.0 < n.start_byte());
-        encloses(&self.unread, n, false)
-            || (self.unread.get(from)).is_some_and(|s| s.0 == n.start_byte() && s.1 <= n.end_byte())
+        let from = all.partition_point(|s| s.0 < n.start_byte());
+        encloses(all, n, false)
+            || (all.get(from)).is_some_and(|s| s.0 == n.start_byte() && s.1 <= n.end_byte())
     }
 
     /// True when a failure at `n` cannot fail the test.
@@ -2590,6 +2614,10 @@ impl<'s> Inert<'s> {
         }
         let counts = !(self.covers(n) || self.needs_failure(n));
         super::reading::note_assertion(n, counts);
+        if counts {
+            let of = (n.start_position().row + 1, Self::is_of(&self.kept, n));
+            super::stored::COUNTED.with_borrow_mut(|all| all.push(of));
+        }
         if counts { count } else { 0 }
     }
 }
@@ -2868,43 +2896,45 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
         }
         _ => {}
     }
-    let mut made = super::idle::binding(n, source);
-    let several = |l: Node<'_>| {
-        ["list", "tuple", "pattern"]
-            .iter()
-            .any(|k| l.kind().contains(k))
-    };
-    if kind.starts_with("assignment")
-        && let Some(l) = n.child_by_field_name("left").or_else(|| n.named_child(0))
-        && !several(unwrap_list(l))
-        && let Some(to) = stored(n, source)
-    {
-        let name = last_part(to);
-        let value = named(n).last().copied();
-        made = value.map(|v| (name, v)).filter(|(_, v)| *v != l);
-    }
+    let given = stored(n, source);
+    let made = super::idle::binding(n, source).filter(|_| given.is_none());
     if let Some((name, value)) = made {
-        f.targets.insert(super::stored::place(name, source));
+        f.targets.insert(place(name, source));
         f.made.push(Made {
             name,
             value: span(value),
-            local: !kind.starts_with("assignment"),
+            local: true,
         });
     }
-    let named_so = kind.ends_with("declarator") || kind == "variable_declaration";
-    let name = n.child_by_field_name("name").or_else(|| n.named_child(0));
-    let name = name
-        .filter(|_| named_so)
-        .map(|name| node_text(name, source));
-    let python = matches!(r.family, Family::Python | Family::Ruby);
-    let is_whole = |name: &str| stored(n, source).is_some_and(|to| to.len() == name.len());
-    let given = made
-        .map(|(name, _)| name)
-        .filter(|name| !kind.starts_with("assignment") || python && is_whole(name));
-    for name in name.into_iter().chain(given) {
-        f.own.entry(name).or_insert(true);
+    if let Some((to, value)) = given {
+        let several = ["list", "tuple", "pattern"];
+        let all = match several.iter().any(|k| to.kind().contains(k)) {
+            true => named(to),
+            false => vec![to],
+        };
+        for to in all {
+            let whole = node_text(to, source);
+            // `bad[0] = e`, but `type(self).bad = e`
+            let part = whole.ends_with([']', ')']);
+            let name = whole.split(['[', '(']).next().filter(|_| part);
+            let name = name.unwrap_or(whole);
+            // The first of `text.append(a).append(b)`.
+            let before = name.rsplit_once('.').filter(|(_, last)| {
+                callee(to).is_some() && words(ADDS).any(|w| w.eq_ignore_ascii_case(last))
+            });
+            let name = last_part(before.map_or(name, |(on, _)| on));
+            f.targets.insert(place(name, source));
+            f.stores.push(Store {
+                at: n.start_byte(),
+                name,
+            });
+            f.made.extend(value.map(|value| Made {
+                name,
+                value: span(value),
+                local: false,
+            }));
+        }
     }
-    store(n, r, f);
     if let Some(name) = declares_function(n, at, r) {
         f.declared.push((name, span(n)));
     }
@@ -3190,49 +3220,50 @@ fn leaves_the_value(call: Node<'_>, source: &str) -> bool {
     }
 }
 
-/// The variable, field or counter that a statement gives another value.
-pub(super) fn stored<'s>(n: Node<'_>, source: &'s str) -> Option<&'s str> {
+/// The calls that put what they are given in a list, a map or the like.
+const ADDS: &str = "add append push unshift set put";
+
+/// The variable, field, counter or list that a statement or a call gives
+/// another value or one more, and what that is.
+fn stored<'t>(n: Node<'t>, source: &str) -> Option<(Node<'t>, Option<Node<'t>>)> {
     let kind = n.kind();
     let first = n.child_by_field_name("left").or_else(|| n.named_child(0));
-    let whole = node_text(n, source);
-    let to = if kind.contains("assignment") || kind == "compound_assignment_expr" {
+    let last = || n.named_child(n.named_child_count().checked_sub(1)?);
+    // `errors << e`
+    let appends = kind == "binary" && n.child(1).is_some_and(|o| o.kind() == "<<");
+    // `type(self).failed = True` is read as the statement `type`.
+    let odd = matches!(kind, "compound_assignment_expr" | "type_alias_statement");
+    let to = if kind.contains("assignment") || odd || appends {
         first
     } else if ["update", "fix", "unary"].iter().any(|k| kind.contains(k)) {
+        let whole = node_text(n, source);
         let steps = |o: &&str| whole.starts_with(*o) || whole.ends_with(*o);
-        first.filter(|_| ["++", "--"].iter().any(steps))
+        return first
+            .filter(|_| ["++", "--"].iter().any(steps))
+            .map(|to| (to, None));
     } else {
         // `failures.incrementAndGet()`: Java names the method alone.
-        let c = callee(n).filter(|c| tail(*c, source).contains("ncrement"))?;
-        let mut on = ["object", "receiver"].iter();
-        let on = on.find_map(|f| n.child_by_field_name(f));
+        let c = callee(n)?;
+        let name = words(tail(c, source)).last()?;
+        let adds = words(ADDS).any(|w| w.eq_ignore_ascii_case(name));
+        if !adds && !name.contains("ncrement") {
+            return None;
+        }
+        let on = n.child_by_field_name("object");
+        let on = on.or_else(|| n.child_by_field_name("receiver"));
         on.or_else(|| c.named_child(0))
     };
-    let text = node_text(unwrap_list(to?), source);
-    text.split(['[', '(']).next()
+    let to = unwrap_list(to?);
+    Some((to, last().filter(|v| v.id() != to.id())))
 }
 
-/// Notes such a statement.
-fn store<'s>(n: Node<'s>, r: &Reader<'s, '_>, f: &mut Found<'s>) {
-    if matches!(n.kind(), "global_statement" | "nonlocal_statement") {
-        for name in named(n) {
-            f.own.entry(node_text(name, r.source)).or_insert(false);
-        }
-    }
-    if let Some(to) = stored(n, r.source) {
-        let root = words(to).next().unwrap_or("");
-        f.targets
-            .insert(super::stored::place(last_part(to), r.source));
-        f.stores.push(Store {
-            at: n.start_byte(),
-            to,
-            name: last_part(to),
-            outside: f.is_outside(root, to.contains(['.', '@', '$']), r.family),
-        });
-    }
+/// Where in the file a part of its text is.
+fn place(part: &str, source: &str) -> usize {
+    part.as_ptr() as usize - source.as_ptr() as usize
 }
 
 /// `this.failed`: the field.
-pub(super) fn last_part(to: &str) -> &str {
+fn last_part(to: &str) -> &str {
     let part = to.contains(['.', ',']).then(|| words(to).last()).flatten();
     part.unwrap_or(to.trim())
 }
@@ -3311,13 +3342,6 @@ impl Found<'_> {
         let at = &at[at.partition_point(|p| *p < from)..];
         let at = at.iter().copied().take_while(move |p| *p < to);
         at.filter(|p| !self.targets.contains(p)).take(256)
-    }
-
-    /// Whether the body does not declare `name`, or of `name.x` its first
-    /// part. To give a name a value declares it in Python and Ruby.
-    fn is_outside(&self, name: &str, member: bool, family: Family) -> bool {
-        let python = matches!(family, Family::Python | Family::Ruby);
-        self.own.get(name).map_or(member || !python, |own| !own)
     }
 
     /// Whether a variable of the test is named where it is declared, and once

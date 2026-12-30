@@ -631,11 +631,12 @@ fn count_in_rows<'t>(
         let f = (n.kind() == "call_expression")
             .then(|| n.child_by_field_name("function"))
             .flatten()
-            .filter(|f| f.kind() == "identifier" && inert.credit(n, 1) > 0);
-        if let Some(f) = f {
-            let name = node_text(f, source);
-            called.extend(names.iter().position(|n| *n == Some(name)));
-        }
+            .filter(|f| f.kind() == "identifier");
+        let of = f.and_then(|f| {
+            let name = Some(node_text(f, source));
+            names.iter().position(|n| *n == name)
+        });
+        called.extend(of.filter(|_| inert.credit(n, 1) > 0));
         Visit::Descend
     });
     if called.is_empty() {

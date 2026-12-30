@@ -793,6 +793,20 @@ fn placeholder_lost_to_syntax_errors(root: Node<'_>, source: &str) -> Option<Str
     lost
 }
 
+/// Notes each test all of whose assertions only store that they fail.
+/// `counted` are those of the file, each with whether it does.
+fn doubt_stored(mut counted: Vec<(usize, bool)>, analysis: &mut crate::model::FileAnalysis) {
+    counted.sort_unstable();
+    for t in &analysis.tests {
+        let first = counted.partition_point(|(line, _)| *line < t.line);
+        let of = counted[first..].iter();
+        let mut of = of.take_while(|(line, _)| *line <= t.end_line).peekable();
+        if of.peek().is_some() && of.all(|(_, stored)| *stored) {
+            analysis.rebound.push((t.line, 0));
+        }
+    }
+}
+
 /// Marks each Python or Ruby test that a later binding of its name replaces.
 fn mark_replaced_tests(
     root: Node<'_>,
@@ -3003,6 +3017,7 @@ fn analyze_whole(
 
     let root = tree.root_node();
     use crate::dataflow::helpers;
+    let around = stored::COUNTED.take();
     // Read once for the syntax rules and the data flow.
     match language {
         Language::Rust => {
@@ -3084,6 +3099,7 @@ fn analyze_whole(
             );
         }
     }
+    doubt_stored(stored::COUNTED.replace(around), &mut analysis);
     // What was read is still reported; what was lost makes the file partial.
     analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests)
         .or_else(|| {
