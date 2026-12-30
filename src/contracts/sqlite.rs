@@ -50,6 +50,22 @@ impl ContractAdapter for SqliteContractAdapter {
             );
         }
 
+        // What SQLite makes of one depends on where it stands: a vertical tab
+        // is space after a space, and an error elsewhere. So the checks below
+        // could read another query than it does (1.0.0-rc.14).
+        let odd = |c: &char| c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\u{c}');
+        if let Some(c) = query.chars().find(odd) {
+            return error_result(
+                spec,
+                raw_db,
+                start,
+                &format!(
+                    "the query has the character U+{:04X}, a control character, which SQLite reads in ways of its own: leave it out, or write char({}) for it",
+                    c as u32, c as u32
+                ),
+            );
+        }
+
         if is_only_comments(query) {
             return error_result(
                 spec,
@@ -453,7 +469,7 @@ fn parameter(rest: &str, is_name: impl Fn(char) -> bool) -> usize {
             named = true;
             at += c.len_utf8();
         } else if c == '(' && named {
-            let ends = |c: char| c == ')' || c == '\u{b}' || c.is_ascii_whitespace();
+            let ends = |c: char| c == ')' || c.is_ascii_whitespace();
             let end = rest[at + 1..].find(ends).map(|i| at + 1 + i);
             return end.map_or(rest.len(), |i| i + usize::from(rest[i..].starts_with(')')));
         } else if rest[at..].starts_with("::") {
