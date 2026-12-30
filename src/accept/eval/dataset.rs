@@ -40,7 +40,7 @@ use crate::accept::evidence::{
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -116,6 +116,114 @@ fn item_text(v: &Value) -> String {
         leaves(v, &mut parts);
     }
     parts.join("\n")
+}
+
+/// Fields that number an item or say when it was written down, and are no part
+/// of it. Only names that leave no doubt: an `image_id`, an `item_id`, a `date`,
+/// a `timestamp` or a `sha256` can be all that tells two items apart
+/// (1.0.0-rc.13 review).
+const BOOKKEEPING: [&str; 18] = [
+    "id",
+    "uid",
+    "uuid",
+    "guid",
+    "qid",
+    "row_id",
+    "question_id",
+    "example_id",
+    "sample_id",
+    "task_id",
+    "row",
+    "index",
+    "idx",
+    "seed",
+    "hash",
+    "created",
+    "created_at",
+    "updated_at",
+];
+
+/// Not one with a list or an object: a `row` can be the whole item.
+fn bookkeeping(field: &str, v: &Value) -> bool {
+    !v.is_object() && !v.is_array() && BOOKKEEPING.iter().any(|b| field.eq_ignore_ascii_case(b))
+}
+
+/// `v` however it is spaced. `row` is given within a question: a `(#n)` at the
+/// end then counts from there, so that one that only numbers the rows is the
+/// same in each.
+fn plain(v: &Value, row: Option<usize>) -> Value {
+    match v {
+        Value::String(s) => {
+            let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            let counter = || {
+                let (rest, n) = words.strip_suffix(')')?.rsplit_once(" (#")?;
+                let n: u32 = n.parse().ok()?;
+                Some(format!("{rest} (#row{:+})", i64::from(n) - row? as i64))
+            };
+            Value::String(counter().unwrap_or(words))
+        }
+        Value::Array(a) => a.iter().map(|x| plain(x, row)).collect(),
+        Value::Object(m) => {
+            let fields = m.iter().map(|(k, x)| (k.clone(), plain(x, row)));
+            Value::Object(fields.collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// Counts the items of a set that are left when copies count once.
+#[derive(Default)]
+pub(super) struct Distinct {
+    seen: HashSet<String>,
+    rows: usize,
+    pub(super) count: usize,
+}
+
+impl Distinct {
+    /// Where in doubt, `item` is one of its own; so is one without a question
+    /// or another text of several words, of which nothing can be said.
+    pub(super) fn add(&mut self, item: &Value) {
+        let question = |k: &str| ["input", "prompt", "question"].contains(&k);
+        let given = |k: &str| question(k) || ["expected", "answer"].contains(&k);
+        let row = self.rows;
+        self.rows += 1;
+        let text = |row: Option<usize>| {
+            let mut asks = false;
+            let mut kept = serde_json::Map::new();
+            for (k, v) in item.as_object()? {
+                if given(k) || !bookkeeping(k, v) {
+                    let v = plain(v, row.filter(|_| question(k)));
+                    let mut texts = Vec::new();
+                    leaves(&v, &mut texts);
+                    asks |= question(k) || (!given(k) && texts.iter().any(|t| t.contains(' ')));
+                    kept.insert(k.clone(), v);
+                }
+            }
+            asks.then(|| sha256_hex(Value::Object(kept).to_string().as_bytes()))
+        };
+        // As it is, and with a counter of rows taken off.
+        let keys: BTreeSet<_> = [text(None), text(Some(row))]
+            .into_iter()
+            .flatten()
+            .collect();
+        let known = keys
+            .into_iter()
+            .filter(|k| !self.seen.insert(k.clone()))
+            .count();
+        self.count += usize::from(known == 0);
+    }
+}
+
+/// What the gate shows of a set of `n` items if more than a twentieth of them
+/// repeat another one. It is no error, because a set may do so on purpose.
+pub(super) fn repeats(n: usize, distinct: usize) -> Option<String> {
+    let again = n - distinct;
+    (again * 20 > n).then(|| {
+        format!(
+            "{}{again} of {n} item(s) repeat the text of another one in every field but those that only number or date an item (`id`, `row`, `seed`, `hash`, `created_at` and the like), {distinct} are distinct: they inflate the sample size, and an interval over {n} items is narrower than so few support. Leave the copies out, unless they repeat on purpose",
+            crate::limitations::MARK
+        )
+    })
 }
 
 /// What a text of an item is for.
@@ -629,6 +737,9 @@ pub fn check_dataset(
     }
     let dup_ids = ids.values().filter(|n| **n > 1).count();
     let dup_items: usize = texts.values().filter(|n| **n > 1).map(|n| n - 1).sum();
+    let mut distinct = Distinct::default();
+    items.iter().for_each(|v| distinct.add(v));
+    let distinct = distinct.count;
     let missing_ids = items.iter().filter(|v| v.get("id").is_none()).count();
     let mut wf = Check::new(
         "dataset.integrity",
@@ -640,6 +751,7 @@ pub fn check_dataset(
     .measure("duplicate_ids", dup_ids as f64)
     .measure("missing_ids", missing_ids as f64)
     .measure("duplicate_items", dup_items as f64)
+    .measure("distinct_items", distinct as f64)
     .attr("sha256", digest.clone());
     let mut wf_verdict = CheckVerdict::Pass;
     if items.is_empty() {
@@ -659,7 +771,9 @@ pub fn check_dataset(
         ));
         wf_verdict = CheckVerdict::Fail;
     }
-    if dup_items > 0 {
+    if let Some(why) = repeats(items.len(), distinct) {
+        wf = wf.reason(why);
+    } else if dup_items > 0 {
         // Duplicates inflate n and narrow intervals; a warning, not a failure.
         wf = wf.reason(format!(
             "{dup_items} item(s) repeat another item's text; they inflate the sample size"

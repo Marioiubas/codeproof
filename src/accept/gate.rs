@@ -1591,8 +1591,15 @@ fn decide_inner(
     // What the evidence does not show, whatever the rules make of it.
     let checks = reports.iter().flat_map(|r| &r.checks);
     let limitations = checks.flat_map(|c| {
+        let copies = c.id == "dataset.integrity"
+            && (c.measurements.get("duplicate_items")).is_some_and(|n| *n > 0.0);
         let reasons = c.reasons.iter();
-        let texts = reasons.filter_map(|r| r.strip_prefix(crate::limitations::MARK));
+        let texts = reasons.filter_map(move |r| {
+            // Reports from before 1.0.0-rc.13 do not mark this one.
+            let copies = copies && r.contains("item(s) repeat");
+            r.strip_prefix(crate::limitations::MARK)
+                .or(copies.then_some(r.as_str()))
+        });
         texts.map(|text| (c.id.as_str(), text))
     });
     warnings.extend(crate::limitations::by_text(limitations));
@@ -1716,9 +1723,17 @@ pub fn bind_evidence(
     let commit_id = str_at("/subject/version")
         .filter(|v| is_commit_id(v))
         .map(str::to_ascii_lowercase);
+    // A remediation is about the commit that its fresh decision judged,
+    // whatever is its subject.
+    let remediation = super::remediation::judged_by(report).filter(|j| j.code != Some(false));
+    let judged = remediation.as_ref().and_then(|j| j.commit.clone());
+    let commit_id = judged.or(commit_id);
+    // From before 1.0.0-rc.13, about a model or a cluster: there may have
+    // been code beside it.
+    let untold = remediation.as_ref().is_some_and(|j| j.code.is_none());
     let software = report.subject.kind == SubjectKind::Software;
     let configuration = is_about_configuration(report, commit_id.is_some());
-    let about_code = software || configuration;
+    let about_code = software || configuration || remediation.is_some();
     // The directory a verification report describes, original or converted,
     // when it lies inside the gated work tree. Then its files are compared,
     // whatever is known of its commit.
@@ -1735,7 +1750,11 @@ pub fn bind_evidence(
             .sources
             .iter()
             .any(|s| super::import::aegisq::is_about_code(&s.kind));
-        unplaced = if from_aegisq {
+        unplaced = if remediation.is_some() {
+            Some(format!(
+                "{named} does not say which commit its fresh decision judged: gate the fix with --diff, and run `codeproof remediation` again with that decision"
+            ))
+        } else if from_aegisq {
             Some(format!(
                 "{named} does not say which commit AegisQ scanned (import it with --commit)"
             ))
@@ -1776,6 +1795,16 @@ pub fn bind_evidence(
     if let Some(c) = &commit {
         match crate::git::resolve_commit(&owner, c) {
             Ok(resolved) if Some(&resolved) == head.as_ref() => {}
+            _ if untold => {
+                let strictly = match report.subject.kind {
+                    SubjectKind::Infrastructure => "gate the fix with `gate --strict` and ",
+                    _ => "",
+                };
+                return Ok(Some(format!(
+                    "{named} rests on a decision at commit {c}, the repository at {} is at {at}, and it does not say whether that decision was about code: {strictly}run `codeproof remediation` again",
+                    owner.display()
+                )));
+            }
             Ok(_) => stale.push(format!(
                 "the report is for commit {c}, but the repository at {} is at {at}",
                 owner.display()

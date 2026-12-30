@@ -576,9 +576,9 @@ impl Rows {
         for r in all {
             *times.entry(r.name).or_default() += r.times.max(1);
             let (ran, skipped, both) = by_name.entry(r.name).or_default();
-            *ran |= r.outcome != Outcome::Ignored && !r.both;
+            *ran |= r.outcome != Outcome::Ignored && r.both.is_none();
             *skipped |= r.outcome == Outcome::Ignored;
-            *both |= r.both;
+            *both |= r.both.is_some();
         }
         let mut out = Self {
             names: Vec::new(),

@@ -21,6 +21,7 @@
 use super::literal;
 use super::numbers::Decimal;
 use serde_json::{Map, Value};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Event {
@@ -86,6 +87,9 @@ pub(super) struct Call {
     /// The `id` that OpenAI's Responses API gives the item beside the
     /// `call_id`. Some instrumentations record this one.
     pub item: String,
+    /// The field that `id` is from, when it is the id of a call for sure and
+    /// not that of an event or a span.
+    pub id_of: &'static str,
     pub name: String,
     /// The arguments; with `unread`, whatever text there is of them.
     pub args: Value,
@@ -228,12 +232,26 @@ fn is_lookup(sp: &Span) -> bool {
         .any(|k| is(sp, "openinference.span.kind", k))
 }
 
+/// Whether an attribute says what kind of span it is on, whoever writes it:
+/// `openinference.span.kind`, `langsmith.span.kind`, `mlflow.spanType`.
+fn is_kind_key(k: &str) -> bool {
+    let w = words(k);
+    let end = w
+        .len()
+        .checked_sub(2)
+        .map(|n| (w[n].as_str(), w[n + 1].as_str()));
+    matches!(end, Some(("span", "kind" | "type")))
+}
+
 fn is_tool(sp: &Span) -> bool {
+    let braintrust = sp.attrs.get("braintrust.span_attributes").map(parsed);
+    // MLflow writes its values as JSON.
+    let tool = |v: &Value| text_of(&parsed(v)).eq_ignore_ascii_case("tool");
     is(sp, "gen_ai.operation.name", "execute_tool")
-        || is(sp, "openinference.span.kind", "TOOL")
-        || is(sp, "traceloop.span.kind", "tool")
+        || (sp.attrs.iter()).any(|(k, v)| is_kind_key(k) && tool(v))
         || is(sp, "langfuse.observation.type", "tool")
         || is(sp, "mcp.method.name", "tools/call")
+        || braintrust.is_some_and(|b| b.get("type").is_some_and(tool))
 }
 
 const ID_KEYS: &[&str] = &[
@@ -307,13 +325,17 @@ const ARGUMENT_KEYS: &[(&str, bool)] = &[
     ("traceloop.entity.input", true),
     ("gen_ai.prompt", true),
     ("langfuse.observation.input", true),
+    ("mlflow.spanInputs", true),
 ];
 
 /// What a tool returned.
 fn is_result_key(k: &str) -> bool {
-    words(k)
-        .iter()
-        .any(|w| matches!(w.as_str(), "output" | "result" | "response" | "completion"))
+    words(k).iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "output" | "outputs" | "result" | "response" | "completion"
+        )
+    })
 }
 
 fn redacted(s: &str) -> bool {
@@ -429,6 +451,92 @@ fn unwrap(v: &Value, tool: &str, wrapped: bool) -> (Value, Option<String>) {
         }
     }
     (value, None)
+}
+
+/// The calls in field `k` of a trace that is not from OpenTelemetry, and why
+/// some of it could not be read.
+pub(super) fn calls_in(k: &str, v: &Value) -> (Vec<Call>, Option<String>) {
+    let v = decoded(v);
+    let quoted = |s: &str| holds_calls(s) || holds_blocks(s);
+    if !is_asked_key(k) && v.as_str().is_some_and(quoted) {
+        return (vec![], Some("they are in a text that is not JSON".into()));
+    }
+    let mut r = Read {
+        plain: true,
+        ..Read::default()
+    };
+    if is_container(&v) {
+        // By its name `tools` is what the agent was offered.
+        r.walk(
+            &Value::Object(Map::from_iter([(k.to_string(), v)])),
+            "",
+            false,
+        );
+    }
+    for c in &mut r.calls {
+        c.args = given(&c.args);
+    }
+    (r.calls, r.unreadable)
+}
+
+/// Whether a field is about what was asked, offered or expected, or about how
+/// the run was set up, and so holds no calls that were made.
+fn is_asked_key(k: &str) -> bool {
+    let w = words(k);
+    let any = |of: &[&str]| w.iter().any(|w| of.contains(&w.trim_end_matches('s')));
+    any(&[
+        "expected",
+        "reference",
+        "available",
+        "prompt",
+        "question",
+        "config",
+    ]) && !any(&["response", "completion", "output"])
+}
+
+/// Whether a text that is not JSON as a whole holds the block of a message
+/// that asks for a tool: `ToolUseBlock(…, type='tool_use')`, or an event of a
+/// stream with `"type":"tool_use"`.
+fn holds_blocks(s: &str) -> bool {
+    let flat = |s: &str| -> String {
+        let sign = |c: &char| !c.is_whitespace() && !matches!(c, '\'' | '"' | '\\');
+        s.chars().filter(sign).take(6).collect()
+    };
+    ["tool_use", "function_call"].iter().any(|kind| {
+        s.match_indices(kind).any(|(at, _)| {
+            let whole =
+                !s[at + kind.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_');
+            let before: String = s[..at].chars().rev().take(12).collect();
+            whole
+                && ["=epyt", ":epyt"]
+                    .iter()
+                    .any(|t| flat(&before).starts_with(t))
+        })
+    })
+}
+
+/// Arguments without those that are null, which are not given.
+pub(super) fn given(args: &Value) -> Value {
+    let mut args = args.clone();
+    if let Value::Object(o) = &mut args {
+        o.retain(|_, v| !v.is_null());
+    }
+    args
+}
+
+/// Whether `v`, in a call of `tool`, is no other arguments than `args`: the
+/// same, none, or what they may be.
+pub(super) fn same_arguments(v: &Value, tool: &str, args: &Value) -> bool {
+    let (other, _) = unwrap(v, tool, false);
+    let none = match &other {
+        Value::Object(o) => o.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::String(_) => false,
+        // A count or a flag.
+        _ => true,
+    };
+    let args = given(&unwrap(args, tool, false).0);
+    none || is_definition(&other) || alike(&given(&other), &args)
 }
 
 /// The arguments a tool span was called with. `silent_adk`: the trace comes
@@ -703,6 +811,8 @@ pub(super) struct Read {
     /// Read what a request to a model returned. Elsewhere an answer of the
     /// program may look like a call.
     model: bool,
+    /// Read a field of a trace that is not from OpenTelemetry.
+    plain: bool,
     /// Text beside the messages, such as a refusal's category.
     rest: Vec<String>,
 }
@@ -758,6 +868,7 @@ fn is_label_key(k: &str) -> bool {
         "operation.name",
     ]
     .contains(&k)
+        || is_kind_key(k)
         || k.starts_with("codeproof.")
         || k.starts_with("logfire.")
         || k.ends_with("mime_type")
@@ -1214,7 +1325,8 @@ impl Read {
         // What a tool returned, or an answer of that name.
         let result = ["result", "response", "output"]
             .iter()
-            .any(|w| kind.ends_with(w));
+            .any(|w| kind.ends_with(w))
+            && !(named_by_kind(m, kind).is_some() && m.contains_key("input"));
         if result
             && (["tool", "function", "call", "execution"]
                 .iter()
@@ -1223,6 +1335,18 @@ impl Read {
                     .iter()
                     .any(|k| m.contains_key(*k)))
         {
+            return;
+        }
+        // ReAct, whose answer has the form of a call.
+        if self.plain
+            && let (Some(Value::String(name)), Some(args)) =
+                (m.get("action"), m.get("action_input"))
+        {
+            let ends = ["final answer", "finish"];
+            if !ends.contains(&name.to_lowercase().as_str()) {
+                self.calls
+                    .push(made(String::new(), name.clone(), Some(args)));
+            }
             return;
         }
         if !result && let Some(call) = call_in(m, kind, key, asked, self.model) {
@@ -1239,6 +1363,9 @@ impl Read {
             .and_then(Value::as_array)
             .is_some_and(|a| !a.is_empty());
         for (k, v) in m {
+            if self.plain && is_asked_key(k) {
+                continue;
+            }
             match k.as_str() {
                 "finish_reason" | "stop_reason" | "finishReason" | "stopReason" => {
                     self.stopped |= stops_for_tool(v);
@@ -1273,18 +1400,64 @@ impl Read {
                 },
                 "tool_calls" | "toolCalls" | "tool_uses" | "toolUses" | "invalid_tool_calls"
                 | "toolInvocations" => self.walk(&parsed(v), k, true),
+                // Only the names of what was called.
+                "calls" | "tools_called" | "called_tools" | "tools_used" | "used_tools"
+                    if self.plain
+                        && v.as_array().is_some_and(|a| a.iter().all(Value::is_string)) =>
+                {
+                    let named = |n: &String| {
+                        n.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                            && !n.contains(char::is_whitespace)
+                    };
+                    let names = v.as_array().into_iter().flatten().map(text_of);
+                    let names = names.filter(named);
+                    let calls = names.map(|n| made(String::new(), n, None));
+                    self.calls.extend(calls);
+                }
+                // A message as JSON text. A model may write about calls, and
+                // what a tool returned is not read.
+                _ if self.plain && by == Author::Unsaid && v.is_string() => {
+                    let of_call = IDS.iter().any(|k| *k != "id" && m.contains_key(*k));
+                    let returned = |w: &String| {
+                        w == "observation"
+                            || w == "result"
+                            || (of_call && (w == "output" || w == "content"))
+                    };
+                    let inner = Some(decoded(v)).filter(is_container);
+                    match inner.filter(|_| !words(k).iter().any(returned)) {
+                        Some(inner) => self.walk(&inner, k, false),
+                        None => self.walk(v, k, false),
+                    }
+                }
                 _ => self.walk(v, k, false),
             }
         }
         // One message may hold a call in more than one form. Lists of
         // messages have no author.
-        if by == Author::Unsaid {
-            return;
+        if by != Author::Unsaid {
+            let own = self.calls.split_off(from);
+            self.calls.extend(once(own));
         }
-        let mut own = self.calls.split_off(from);
+    }
+}
+
+/// `calls` with the records of one call made one. Those of one call have the
+/// same arguments, or some are unread: only within these is each compared
+/// with each.
+fn once(calls: Vec<Call>) -> Vec<Call> {
+    let unread = calls.iter().filter(|c| c.unread.is_some());
+    let unread: HashSet<String> = unread.map(|c| c.name.clone()).collect();
+    let mut alike: HashMap<String, Vec<(usize, Call)>> = HashMap::new();
+    for (at, c) in calls.into_iter().enumerate() {
+        let key = c.key().filter(|_| !unread.contains(&c.name));
+        let key = key.unwrap_or_else(|| c.name.clone());
+        alike.entry(key).or_default().push((at, c));
+    }
+    let mut out = Vec::new();
+    for mut own in alike.into_values() {
         while !own.is_empty() {
-            let mut c = own.remove(0);
-            own.retain(|d| {
+            let (at, mut c) = own.remove(0);
+            own.retain(|(_, d)| {
                 let ids = if c.id.is_empty() || d.id.is_empty() {
                     c.id != d.id
                 } else {
@@ -1296,9 +1469,11 @@ impl Read {
                 }
                 !same
             });
-            self.calls.push(c);
+            out.push((at, c));
         }
     }
+    out.sort_by_key(|(at, _)| *at);
+    out.into_iter().map(|(_, c)| c).collect()
 }
 
 impl Call {
@@ -1316,6 +1491,7 @@ impl Call {
         // The `call_id` is the one that the tool's own span has.
         if self.id.is_empty() || self.id == other.item {
             self.id = other.id;
+            self.id_of = other.id_of;
             self.item = other.item;
         }
     }
@@ -1371,6 +1547,22 @@ fn holds_calls(s: &str) -> bool {
         .any(|key| s.match_indices(key).any(|(at, _)| set(at, key)))
 }
 
+/// Where a call, or its result, has the id of the call.
+const IDS: &[&str] = &[
+    "call_id",
+    "toolCallId",
+    "toolUseId",
+    "tool_call_id",
+    "tool_use_id",
+    "id",
+];
+
+/// The tool that Vercel's AI SDK names in the type of a part: `tool-Read`.
+fn named_by_kind<'a>(m: &Map<String, Value>, kind: &'a str) -> Option<&'a str> {
+    let named = m.contains_key("toolCallId") && !m.contains_key("toolName");
+    kind.strip_prefix("tool-").filter(|_| named)
+}
+
 /// The tool call an object of a message is, if it is one, or why it cannot
 /// be read.
 fn call_in(
@@ -1402,12 +1594,35 @@ fn call_in(
             return call_in(inner, "", key, true, model);
         }
     }
+    // MCP, which leaves the arguments out of a call without any.
+    if m.get("method").and_then(Value::as_str) == Some("tools/call")
+        && let Some(params) = m.get("params").and_then(Value::as_object)
+    {
+        return call_in(params, "", "tools/call", true, model);
+    }
     let f = function.unwrap_or(m);
-    let name = text(f, &["name", "toolName", "tool_name"]);
+    // LangChain's `AgentAction`, the hooks of Claude Code, CrewAI.
+    let action = ["tool_input", "tool_args", "args"];
+    let action = action.iter().any(|k| m.contains_key(*k))
+        && ["tool", "tool_name"]
+            .iter()
+            .any(|k| m.get(*k).is_some_and(Value::is_string));
+    let names = ["name", "toolName", "tool_name", "tool"];
+    let mut name = text(f, &names[..if action { 4 } else { 3 }]);
+    if name.is_empty() {
+        name = named_by_kind(m, kind).unwrap_or_default().to_string();
+    }
     let is_call_kind = ["tool_call", "tool-call", "tool_use", "function_call"]
         .iter()
         .any(|w| kind.contains(w));
-    const ARGUMENTS: &[&str] = &["arguments", "args", "input", "parameters"];
+    const ARGUMENTS: &[&str] = &[
+        "arguments",
+        "args",
+        "input",
+        "tool_input",
+        "tool_args",
+        "parameters",
+    ];
     let has = |m: &Map<String, Value>, keys: &[&str]| keys.iter().any(|k| m.contains_key(*k));
     // `web_search_call`, `computer_call`: the tools a provider runs. What a
     // step of the program returns may be a `phone_call`.
@@ -1434,13 +1649,18 @@ fn call_in(
         || is_call_kind
         || provider.is_some()
         || kind == "mcp_approval_request"
+        || action
         || bare;
     if !asks {
         return None;
     }
     // The definition of a tool, not a call of it.
+    let described = f.contains_key("description") && f.get("args").is_some_and(is_definition);
+    if described && !asked && !is_call_kind {
+        return None;
+    }
     let schema = f.get("parameters").map(parsed);
-    if !has(f, &["arguments", "args", "input"])
+    if !has(f, &ARGUMENTS[..5])
         && !asked
         && !is_call_kind
         && (schema.as_ref().is_some_and(is_definition) || f.contains_key("description"))
@@ -1449,10 +1669,12 @@ fn call_in(
     }
     // OpenAI's Responses API has an `id` for the item, too, which only that
     // form of the call carries.
-    let id = text(
-        m,
-        &["call_id", "toolCallId", "toolUseId", "tool_call_id", "id"],
-    );
+    let id = text(m, IDS);
+    let from = IDS
+        .iter()
+        .find(|k| m.get(**k).is_some_and(Value::is_string));
+    let sure = |k: &&&str| **k != "id" || asked || function.is_some() || kind == "tool_use";
+    let id_of = from.filter(sure).copied().unwrap_or_default();
     let item = text(m, &["id"]);
     if name.is_empty() {
         let known = provider.filter(|_| !is_call_kind);
@@ -1464,6 +1686,7 @@ fn call_in(
                 Ok(Call {
                     id,
                     item,
+                    id_of,
                     name: tool.to_string(),
                     args: Value::Object(args),
                     unread: None,
@@ -1477,9 +1700,11 @@ fn call_in(
     let args = ARGUMENTS.iter().find_map(|k| f.get(*k)).or(server);
     // Gemini leaves them out for a call without any.
     let none = Value::Object(Map::new());
-    let args = args.or_else(|| matches!(key, "functionCall" | "function_call").then_some(&none));
+    let may_lack = matches!(key, "functionCall" | "function_call" | "tools/call");
+    let args = args.or_else(|| may_lack.then_some(&none));
     let mut call = made(id, name, args);
     call.item = item;
+    call.id_of = id_of;
     Some(Ok(call))
 }
 

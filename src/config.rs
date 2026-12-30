@@ -391,6 +391,37 @@ impl CodeProofConfig {
         cfg
     }
 
+    /// The settings that are percentages, as they are named in a message.
+    fn percentages(&self) -> Vec<(String, Option<f64>)> {
+        let whole = self.thresholds.min_mutation_score;
+        let mut all = vec![("thresholds.min_mutation_score".to_string(), whole)];
+        for r in &self.requirements {
+            let e = &r.evidence;
+            let own = [
+                ("min_line_coverage", e.min_line_coverage),
+                ("min_branch_coverage", e.min_branch_coverage),
+                ("min_mutation_score", e.min_mutation_score),
+                ("min_conclusive_rate", e.min_conclusive_rate),
+            ];
+            all.extend(own.map(|(key, v)| (format!("requirement {}: evidence.{key}", r.id), v)));
+        }
+        all
+    }
+
+    /// What to say of those that look like a share: `0.9` is 0.9 %, which
+    /// nearly any run reaches.
+    pub(crate) fn small_percentages(&self) -> Vec<String> {
+        let small = |(key, v): (String, Option<f64>)| {
+            let v = v.filter(|v| *v >= 1e-4 && *v < 1.0)?;
+            let whole = (v * 1e4).round() / 100.0;
+            Some(format!(
+                "{} = {v} asks for {v} %, which nearly any run reaches: the setting is a percentage. If {whole} % is meant, write {whole}.",
+                crate::term::sanitize(&key)
+            ))
+        };
+        self.percentages().into_iter().filter_map(small).collect()
+    }
+
     /// Parses and checks the text of a `codeproof.toml` read from `path`
     /// (named in errors only): unknown keys and out-of-range settings are
     /// errors. The reading half of [`CodeProofConfig::load`].
@@ -419,21 +450,7 @@ impl CodeProofConfig {
                 path.display()
             );
         }
-        let whole = [(
-            "thresholds.min_mutation_score".to_string(),
-            parsed.thresholds.min_mutation_score,
-        )];
-        let own = parsed.requirements.iter().flat_map(|r| {
-            let e = &r.evidence;
-            [
-                ("min_line_coverage", e.min_line_coverage),
-                ("min_branch_coverage", e.min_branch_coverage),
-                ("min_mutation_score", e.min_mutation_score),
-                ("min_conclusive_rate", e.min_conclusive_rate),
-            ]
-            .map(|(key, v)| (format!("requirement {}: evidence.{key}", r.id), v))
-        });
-        for (key, v) in whole.into_iter().chain(own) {
+        for (key, v) in parsed.percentages() {
             if let Some(Err(why)) = v.map(|v| crate::accept::limits::Limit::Percent.check(v)) {
                 anyhow::bail!(
                     "{}: {}: {why}; for no threshold, leave the key out",

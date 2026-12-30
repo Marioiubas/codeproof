@@ -2657,9 +2657,11 @@
     "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
     "a.test.js": "const { f } = require(\"./a\");\nlet RUN = false;\ntest(\"a\", () => {\n  if (RUN) { expect(f(1)).toBe(1); }\n});\n"
    },
-   "exit": 0,
+   "exit": 1,
    "tests": 1,
-   "findings": []
+   "findings": [
+     "assertionless_test:a.test.js:3"
+   ]
   },
   "js_constt": {
    "files": {
@@ -2704,9 +2706,11 @@
    "files": {
     "test_a.py": "from a import f\nSTRICT = False\n\ndef test_a():\n    if STRICT:\n        assert f(1) == 1\n"
    },
-   "exit": 0,
+   "exit": 1,
    "tests": 1,
-   "findings": []
+   "findings": [
+     "assertionless_test:test_a.py:4"
+   ]
   },
   "py_lit": {
    "files": {

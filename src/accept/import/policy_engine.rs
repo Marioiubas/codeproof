@@ -413,6 +413,13 @@ fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
         .get("result")
         .and_then(Value::as_array)
         .context("`opa eval` output has no `result` array (an undefined query has none)")?;
+    // `--show-builtin-errors`: a call that failed left its rule undefined, so
+    // what a query did not find may be there.
+    let errors = match v.get("errors") {
+        None | Some(Value::Null) => 0,
+        Some(Value::Array(a)) => a.len(),
+        Some(_) => 1,
+    };
     let mut checks = Vec::new();
     let expressions: Vec<&Value> = results
         .iter()
@@ -479,6 +486,14 @@ fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
                 ));
                 CheckVerdict::Inconclusive
             }
+        };
+        let verdict = if errors > 0 && verdict == CheckVerdict::Pass {
+            c = c.reason(format!(
+                "the output lists {errors} error(s) of the evaluation under `errors`, and a rule in which a call fails is undefined, not met: correct them and evaluate again"
+            ));
+            CheckVerdict::Inconclusive
+        } else {
+            verdict
         };
         checks.push(c.verdict(verdict));
     }
@@ -684,6 +699,13 @@ pub fn import(path: &Path, opts: &PolicyImportOptions) -> Result<AcceptanceRepor
         Engine::Kyverno => {
             let reports: Vec<&Value> = match v.get("kind").and_then(Value::as_str) {
                 Some("PolicyReport" | "ClusterPolicyReport") => vec![&v],
+                // The same in the group to which Kyverno has moved.
+                Some("Report" | "ClusterReport")
+                    if (v.get("apiVersion").and_then(Value::as_str))
+                        .is_some_and(|g| g.starts_with("openreports.io/")) =>
+                {
+                    vec![&v]
+                }
                 Some(k) if k.ends_with("List") => v
                     .get("items")
                     .and_then(Value::as_array)

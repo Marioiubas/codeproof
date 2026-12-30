@@ -205,6 +205,8 @@ pub(crate) struct Failures {
     pub not_again: Vec<String>,
     /// Tests that Turborepo had from its cache, without showing what they said.
     pub unseen: BTreeSet<String>,
+    /// Files of Node's runner that ended before a test of them reported.
+    pub ended: Option<String>,
 }
 
 /// How many sums are kept. Of more, those without a failure are left out.
@@ -983,20 +985,35 @@ fn silent<'a>(
 /// What to say if neither the command nor the output names a runner.
 const NO_RUNNER: &str = "The test command names no test runner that is known, and its output has no sum of tests: the pass is by the exit code alone, and a run that ended early is not noticed. Name the runner in `test_command`, or write a results file (`[project] results`).";
 
-/// What to say of a run whose exit code is all that shows how it ended, as it
-/// has no sum to print, or prints it to a file.
-fn only_by_code(runs: &[Run], told: &[Vec<Sum>; 2], has_other: bool) -> Option<String> {
-    let has_sum = told.iter().flatten().any(|s| s.kind == Kind::Whole);
-    if runs.is_empty() && !has_sum && !has_other {
-        return Some(NO_RUNNER.into());
+/// What to say of each run whose exit code is all that shows how it ended, as
+/// it has no sum to print, or prints it to a file. `ended` tells how many sums
+/// there are that end a run of a runner: beside those, it is one that is told to
+/// print none.
+fn only_by_code(
+    runs: &[Run],
+    has_any: bool,
+    has_file: bool,
+    ended: impl Fn(By) -> usize,
+) -> Vec<String> {
+    if has_file {
+        return Vec::new();
     }
-    let run = runs.iter().find(|r| r.fate == Fate::Own)?;
-    (!has_sum && !has_other).then(|| {
+    if runs.is_empty() && !has_any {
+        return vec![NO_RUNNER.into()];
+    }
+    let started = |by: By| taken(runs.iter().filter(|r| r.by == by));
+    let is_only = |r: &&Run| {
+        r.fate == Fate::Own && (!has_any || run_lines::is_quiet(r) && ended(r.by) < started(r.by))
+    };
+    let mut texts: Vec<String> = runs.iter().filter(is_only).map(shown).collect();
+    texts.sort();
+    texts.dedup();
+    let note = |text: &String| {
         format!(
-            "`{}` printed no sum of its tests: the pass is by its exit code alone, which is 0 also if a test ends the process itself (as by `exit(0)`). Let it print its sum, or write a results file (`[project] results`).",
-            shown(run)
+            "`{text}` printed no sum of its tests: the pass is by its exit code alone, which is 0 also if a test ends the process itself (as by `exit(0)`). Let it print its sum, or write a results file (`[project] results`)."
         )
-    })
+    };
+    texts.iter().take(5).map(note).collect()
 }
 
 /// What is found of a run that exited 0.
@@ -1107,7 +1124,7 @@ pub(crate) fn names_a_failure(stdout: &str, stderr: &str, known: &BTreeSet<Strin
         let more = s.before.iter().chain(&s.last);
         let more = more.chain(s.go.held.as_ref().map(|(_, sum)| sum));
         s.list.iter().chain(more).any(red) || s.lines.names_a_failure()
-    }) || crate::observed::parse_plain(None, stdout, stderr, true)
+    }) || crate::observed::parse_plain(None, None, stdout, stderr, true)
         .is_some_and(|o| !o.failed.is_empty())
 }
 
@@ -1119,7 +1136,7 @@ pub(crate) fn judge_text(
     stderr: &str,
 ) -> Outcome {
     let said = lines::said(root, stdout, stderr).into_failures(command, root);
-    let mut observed = crate::observed::parse_plain(root, stdout, stderr, true);
+    let mut observed = crate::observed::parse_plain(root, Some(""), stdout, stderr, true);
     judge(command, &said, observed.as_mut())
 }
 
@@ -1344,6 +1361,11 @@ pub(crate) fn judge(
             "`{}` printed no sum, with which each run of it ends: a test may have ended the process itself (as by `os._exit(0)`)",
             shown_text(run)
         ))
+    } else if let Some(tests) = &said.ended {
+        advice = Some("Look there, and in the code that it tests, for what ends the process (`process.exit()`, also in an `after` hook), and close servers and timers instead. If a test is left out on purpose, let it say so (`{ skip: true }`): the runner lists it then".into());
+        Some(format!(
+            "tests in a file that Node's runner ran are not in its list, so they did not run to their end, or their result was lost: {tests}. A file that ends its process itself (as by `process.exit(0)`) counts as passed there, also if a test of it failed"
+        ))
     } else if !said.unseen.is_empty() {
         let tasks: Vec<&String> = said.unseen.iter().collect();
         advice = Some("Run them now (`turbo run test --force`), or let it show the logs that it has (`--output-logs=full`)".into());
@@ -1363,10 +1385,15 @@ pub(crate) fn judge(
     if again.is_empty() && failed_first && failed.is_none() {
         again.push("the whole run, by the command itself".to_string());
     }
-    let has_other = plans > 0 || has_file || streams.iter().any(|s| s.ends > 0);
-    let of_pass = of_pass
-        .into_iter()
-        .chain(only_by_code(&runs, &told, has_other));
+    let ends: usize = streams.iter().map(|s| s.ends).sum();
+    let has_any = plans > 0 || ends > 0 || told.iter().flatten().any(|s| s.kind == Kind::Whole);
+    // One file of several programs is of one of them.
+    let is_filed = has_file && (said.started.programs <= 1 || !has_any);
+    let by_code = only_by_code(&runs, has_any, is_filed, |by| match by {
+        By::Pytest => ended(0, by) + ended(1, by) + ends,
+        _ => ended(0, by) + ended(1, by),
+    });
+    let of_pass = of_pass.into_iter().chain(by_code);
     // What limits a pass is not said without one.
     let of_pass = of_pass.filter(|_| failed.is_none());
     let limits = of_pass.chain(said.not_again.iter().cloned()).collect();

@@ -1441,7 +1441,9 @@ fn drift_is_that_of_the_reported_shares() {
     let d = Dir::new();
     for (was, now, n, max_drop, want) in [
         (0.933, 0.94, 150, 0.05, "inconclusive"),
-        (0.98, 0.907, 150, 0.02, "fail"),
+        // "fail" until 1.0.0-rc.13, by less than 0.001.
+        (0.98, 0.907, 150, 0.02, "inconclusive"),
+        (0.98, 0.893, 150, 0.02, "fail"),
         // Of whole items, as before.
         (0.93, 0.92, 100, 0.05, "inconclusive"),
         (0.93, 0.93, 1000, 0.05, "pass"),
@@ -1466,10 +1468,12 @@ fn drift_is_that_of_the_reported_shares() {
         d.run(&args);
         let check = d.json("m.json")["checks"][0].clone();
         let ((l1, u1), (l2, u2)) = (wilson(now, n as f64), wilson(was, n as f64));
-        let lower = now - was - (now - l1).hypot(u2 - was);
-        let upper = now - was + (u1 - now).hypot(was - l2);
+        // Since 1.0.0-rc.13 the shorter side of each counts as half the width.
+        let (h1, h2) = ((u1 - l1) / 2.0, (u2 - l2) / 2.0);
+        let lower = now - was - (now - l1).max(h1).hypot((u2 - was).max(h2));
+        let upper = now - was + (u1 - now).max(h1).hypot((was - l2).max(h2));
         let e = &check["estimate"];
-        assert_eq!(e["method"], "newcombe", "{check}");
+        assert_eq!(e["method"], "newcombe-of-intervals", "{check}");
         for (side, expected) in [("lower", lower), ("upper", upper)] {
             let got = e[side].as_f64().unwrap();
             assert!(

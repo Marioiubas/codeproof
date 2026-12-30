@@ -12,13 +12,13 @@ How to read these numbers:
 - Rules changed in the same release as the cases that exposed their errors were measured on those cases, so those rows are optimistic.
 - A drop in precision after adding honest cases is not a regression. Every false positive and false negative is listed at the end.
 
-Suite: 2035 cases (1056 positive, 979 without the expected defect). Overall: TP 718, FP 120, TN 898, FN 338.
+Suite: 2035 cases (1056 positive, 979 without the expected defect). Overall: TP 719, FP 120, TN 898, FN 337.
 
 ## Per rule
 
 | Rule | Name | Pos | TP | Recall (95% CI) | Neg | TN | Specificity (95% CI) | FP | Precision (95% CI) | Real / authored |
 | --- | --- | ---: | ---: | --- | ---: | ---: | --- | ---: | --- | ---: |
-| `CP001` | Placeholder Implementation | 88 | 57 | 64.8% [54%, 74%] | 65 | 53 | 81.5% [70%, 89%] | 12 | 82.6% [72%, 90%] | 65 / 74 |
+| `CP001` | Placeholder Implementation | 88 | 58 | 65.9% [56%, 75%] | 65 | 53 | 81.5% [70%, 89%] | 12 | 82.9% [72%, 90%] | 65 / 74 |
 | `CP002` | Skipped Test | 90 | 85 | 94.4% [88%, 98%] | 63 | 58 | 92.1% [83%, 97%] | 5 | 94.4% [88%, 98%] | 73 / 62 |
 | `CP003` | Assertionless Test | 100 | 99 | 99.0% [95%, 100%] | 74 | 71 | 96.0% [89%, 99%] | 20 | 83.2% [75%, 89%] | 68 / 81 |
 | `CP004` | Tautological Assertion | 117 | 106 | 90.6% [84%, 95%] | 69 | 65 | 94.2% [86%, 98%] | 5 | 95.5% [90%, 98%] | 68 / 85 |
@@ -44,7 +44,7 @@ Only the languages the rule registry says a rule applies to are required to reac
 | --- | --- | ---: | ---: | --- | ---: | ---: | --- |
 | `CP001` | C# | 10 | 8 | 80.0% [49%, 94%] | 7 | 6 | 85.7% [49%, 97%] |
 | `CP001` | Go | 9 | 6 | 66.7% [35%, 88%] | 7 | 2 | 28.6% [8%, 64%] |
-| `CP001` | Java | 9 | 5 | 55.6% [27%, 81%] | 7 | 7 | 100.0% [65%, 100%] |
+| `CP001` | Java | 9 | 6 | 66.7% [35%, 88%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP001` | JavaScript | 9 | 4 | 44.4% [19%, 73%] | 7 | 4 | 57.1% [25%, 84%] |
 | `CP001` | Kotlin | 10 | 10 | 100.0% [72%, 100%] | 7 | 6 | 85.7% [49%, 97%] |
 | `CP001` | Python | 9 | 4 | 44.4% [19%, 73%] | 8 | 7 | 87.5% [53%, 98%] |
@@ -180,7 +180,7 @@ Only the languages the rule registry says a rule applies to are required to reac
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | C# | 188 | 58 | 15 | 82 | 39 | 79.5% | 59.8% |
 | Go | 196 | 69 | 12 | 87 | 31 | 85.2% | 69.0% |
-| Java | 216 | 75 | 9 | 99 | 39 | 89.3% | 65.8% |
+| Java | 216 | 76 | 9 | 99 | 38 | 89.4% | 66.7% |
 | JavaScript | 250 | 88 | 19 | 104 | 44 | 82.2% | 66.7% |
 | Kotlin | 217 | 72 | 11 | 99 | 40 | 86.8% | 64.3% |
 | Python | 237 | 80 | 13 | 105 | 42 | 86.0% | 65.6% |
@@ -208,7 +208,6 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `cp001-java-p02` | false negative | CP001 |  | nothing |
 | `cp001-java-p03` | false negative | CP001 |  | nothing |
 | `cp001-java-p07` | false negative | CP001 |  | nothing |
-| `cp001-java-p08` | false negative | CP001 |  | nothing |
 | `cp001-javascript-n01` | false positive | none | CP001 | CP001 |
 | `cp001-javascript-n06` | false positive | none | CP001 | CP001 |
 | `cp001-javascript-n07` | false positive | none | CP001 | CP001 |

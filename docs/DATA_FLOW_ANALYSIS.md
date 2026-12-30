@@ -18,7 +18,7 @@ A call is judged by the definition it names (`dataflow::nearest`, 1.0.0-rc.7), i
 | Language | Package | Files that share helpers |
 | --- | --- | --- |
 | Go | one directory | `_test.go` files |
-| Rust | a `tests/` tree; else the crate's `src` tree | every file of a `tests/` tree; test-named source files (functions) and every source file (`macro_rules!` macros); whatever stands under `#[cfg(test)]`, where a path or an import leads to it |
+| Rust | a `tests/` tree; else the crate's `src` tree | every file of a `tests/` tree; test-named source files (functions) and every source file (`macro_rules!` macros); whatever stands under `#[cfg(test)]`, where a path or an import leads to it; the macros that any crate of the repository exports, by the names that lead to them |
 | Java | one directory (one package) | test classes (under `src/test/` or named `*Test`, `*Tests`, `*IT`) |
 | Python | one directory | test modules and `conftest.py` |
 | JavaScript/TypeScript | a test tree (`test/`, `tests/`, `__tests__/`, `spec/`); else one directory | every file of a test tree; elsewhere, test files only |

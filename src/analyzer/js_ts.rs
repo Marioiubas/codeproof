@@ -631,11 +631,12 @@ fn count_in_rows<'t>(
         let f = (n.kind() == "call_expression")
             .then(|| n.child_by_field_name("function"))
             .flatten()
-            .filter(|f| f.kind() == "identifier" && inert.credit(n, 1) > 0);
-        if let Some(f) = f {
-            let name = node_text(f, source);
-            called.extend(names.iter().position(|n| *n == Some(name)));
-        }
+            .filter(|f| f.kind() == "identifier");
+        let of = f.and_then(|f| {
+            let name = Some(node_text(f, source));
+            names.iter().position(|n| *n == name)
+        });
+        called.extend(of.filter(|_| inert.credit(n, 1) > 0));
         Visit::Descend
     });
     if called.is_empty() {
@@ -727,6 +728,16 @@ fn count_js_assertions<'t>(
     count
 }
 
+/// `t.throws` for `t['throws']`, of a name.
+fn literal_member(func: Node<'_>, source: &str) -> Option<String> {
+    let on = func.child_by_field_name("object")?;
+    let key = func.child_by_field_name("index")?;
+    let name = node_text(key, source).trim_matches(['"', '\'']);
+    let is_name = name.chars().all(|c| c.is_alphanumeric() || c == '_');
+    (on.kind() == "identifier" && key.kind() == "string" && is_name && name.len() < 40)
+        .then(|| format!("{}.{name}", node_text(on, source)))
+}
+
 /// Whether the function `f` is what `t.test("refund", f)` runs.
 fn is_body_of_subtest<'t>(f: Node<'t>, links: &crate::walk::Links<'t>, source: &str) -> bool {
     let Some(args) = links.parent(f).filter(|a| a.kind() == "arguments") else {
@@ -763,7 +774,14 @@ fn js_assertions_at<'t>(
     if node.kind() == "call_expression"
         && let Some(func) = js_callee(node)
     {
-        let raw_fn_text = &*without_types(node_text(func, source));
+        // `t['throws'](…)` is `t.throws(…)`.
+        let by_text = (func.kind() == "subscript_expression")
+            .then(|| literal_member(func, source))
+            .flatten();
+        let raw_fn_text = match &by_text {
+            Some(name) => name.as_str(),
+            None => &*without_types(node_text(func, source)),
+        };
         // `await same<number>(a, b)`: the call is what is awaited.
         let awaited = (node_text(node, source).strip_prefix("await"))
             .is_some_and(|rest| rest.starts_with(char::is_whitespace));
@@ -776,10 +794,12 @@ fn js_assertions_at<'t>(
         // `assert.equal(a, b)`.
         let fn_text_owned =
             crate::dataflow::helpers::js_dealias(&ctx.helpers.js_names.aliases, raw_fn_text);
-        let full_owned = crate::dataflow::helpers::js_dealias(
-            &ctx.helpers.js_names.aliases,
-            node_text(node, source),
-        );
+        let whole = match &by_text {
+            Some(name) => format!("{name}{}", &source[func.end_byte()..node.end_byte()]),
+            None => node_text(node, source).to_string(),
+        };
+        let full_owned =
+            crate::dataflow::helpers::js_dealias(&ctx.helpers.js_names.aliases, &whole);
         // `expect.soft(x).toBe(y)` checks what `expect(x).toBe(y)` does.
         let plain = |t: String| match t.strip_prefix("expect.soft(") {
             Some(rest) => format!("expect({rest}"),

@@ -1133,11 +1133,13 @@ class TestStore:
         assert refund(2) == -2
 @@@ console
 ============================= test session starts ==============================
+rootdir: /work
 
 tests/test_store.py::TestStore::test_refund SKIPPED (needs db)           [100%]
 
 ============================== 1 skipped in 0.01s ==============================
 ============================= test session starts ==============================
+rootdir: /work
 
 tests/test_store.py::TestStore::test_refund PASSED                       [100%]
 

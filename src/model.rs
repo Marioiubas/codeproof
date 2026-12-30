@@ -232,6 +232,11 @@ pub struct FileAnalysis {
     /// a failure to a function that was not read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread_handlers: Vec<usize>,
+    /// The lines of the tests that may not be what runs under their name, each
+    /// with the line that may give it another meaning. With 0, of those that
+    /// only store that they fail.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rebound: Vec<(usize, usize)>,
     /// The lines of Java's tests whose every assertion is the keyword
     /// `assert`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -240,6 +245,10 @@ pub struct FileAnalysis {
     /// certain that the code gave it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsure_output: Vec<usize>,
+    /// The lines of Rust's tests whose every assertion is a macro or a
+    /// function that may be the project's and was not found, or not followed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread_checks: Vec<usize>,
     /// The requirement tags that bind to no test of the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loose_tags: Vec<crate::analyzer::LooseTag>,
@@ -698,6 +707,8 @@ pub struct RunSkips {
     /// Results that only tell what was skipped: those of node's `spec`
     /// reporter, or a JUnit report of node among what the run printed.
     pub listed: Option<ObservedTests>,
+    /// Of how many runs of node that is, with those in TAP beside it.
+    pub(crate) lists: usize,
     /// A JUnit report that another program printed. It can tell of a skip,
     /// and never that a test ran.
     pub printed: Option<ObservedTests>,
@@ -825,8 +836,10 @@ pub struct ResultHints {
     /// How many failures they mark as made good by another try.
     pub flaky_in_files: usize,
     /// The passes and skips of one name in one run of a suite, and how many
-    /// results of each there are: see [`crate::observed_match::both`].
-    pub both: std::collections::BTreeMap<LocatedResult, u32>,
+    /// results of each there are: see [`crate::observed_match::both`]. For a
+    /// pass in a suite that was skipped as a whole, also how many of the titles
+    /// around it lead to such a suite.
+    pub both: std::collections::BTreeMap<LocatedResult, (u32, Vec<usize>)>,
     /// The passes that a report has a failure for, before the test ran again
     /// (`<flakyFailure>`): their names and classes.
     pub flaky: std::collections::BTreeSet<(String, Vec<String>)>,

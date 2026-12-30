@@ -476,6 +476,8 @@ pub(super) struct Titles {
     empty: HashMap<String, Vec<Option<Vec<String>>>>,
     open_empty: ByWord<(Title, Rc<Open>, Rc<str>)>,
     suites_of: HashMap<Rc<str>, Suites>,
+    /// The suites that can be skipped as a whole, behind those around them.
+    skippable: Vec<Vec<Rc<Level>>>,
     /// What a part that is only known at run time may be, and where that is
     /// written. Only read when it matters.
     values: HashMap<String, Sources>,
@@ -574,6 +576,7 @@ impl Titles {
             if let Some(of) = own.get(&*rel) {
                 out.place(tests, of, from);
             }
+            out.skippable.extend(found.skippable);
             let mut suites = Suites {
                 written: found.groups.into_iter().collect(),
                 ..Suites::default()
@@ -1034,6 +1037,34 @@ impl Titles {
             Some(data) => Some(Some(data.clone())),
             None => of.more.then_some(None),
         }
+    }
+
+    /// Whether a suite at `path` that can be skipped as a whole can have a test
+    /// called `title`. `None` if the source has no such suite.
+    pub fn hides(&self, path: &[String], title: &str) -> Option<bool> {
+        let fits = |level: &Rc<Level>, name: &String| match &**level {
+            Level::Of(title, _) => fits_pattern(name, title),
+            Level::Any => true,
+        };
+        let is_there = |of: &&Vec<Rc<Level>>| {
+            let is_open = of.iter().any(|l| matches!(**l, Level::Any));
+            let ends = of.last().zip(path.last()).is_some_and(|(l, p)| fits(l, p));
+            let all = || of.len() == path.len() && of.iter().zip(path).all(|(l, p)| fits(l, p));
+            ends && (is_open || all())
+        };
+        let of: Vec<_> = self.skippable.iter().filter(is_there).collect();
+        let is_in = |l: &Rc<Level>| {
+            of.iter()
+                .any(|of| of.last().is_some_and(|s| Rc::ptr_eq(s, l)))
+        };
+        // The tests of a function can be in any suite.
+        let mut held = self
+            .made
+            .iter()
+            .filter(|m| m.loose || m.path.iter().any(is_in));
+        let like = |m: &Made| m.title.is_empty() || fits_pattern(title, &m.title);
+        let has = || held.any(|m| m.title().map_or_else(|| like(m), |t| t == title));
+        (!of.is_empty()).then(has)
     }
 
     /// Whether some suite of the project can be called `title`.
@@ -1894,6 +1925,8 @@ struct Calls {
     suites_open: Vec<Rc<Open>>,
     /// Of those that can have no test in them, what is around them.
     suites_empty: Vec<Option<Option<Vec<String>>>>,
+    /// Those that can be skipped as a whole, behind what is around them.
+    skippable: Vec<Vec<Rc<Level>>>,
     /// The first text that a call around a test gets which is not known.
     groups: BTreeSet<String>,
     strings: Vec<String>,
@@ -2739,6 +2772,7 @@ impl Calls {
         let has_test = with_tests(tokens, &found);
         let mut levels: Vec<Rc<Level>> = Vec::new();
         for (n, f) in found.into_iter().enumerate() {
+            let can_skip = !f.test && can_skip(tokens, f.start, f.at);
             let title = match f.each {
                 Some(_) => with_placeholders(f.title, |n| rows.as_ref()?.of_place(f.at, n)),
                 None => f.title,
@@ -2762,6 +2796,11 @@ impl Calls {
                 any: OnceCell::new(),
             });
             levels.push(Rc::new(Level::Of(parts.clone(), open.clone())));
+            if can_skip {
+                let mut path = around.of(n, &levels, &mut Vec::new()).0;
+                path.extend(levels.last().cloned());
+                self.skippable.push(path);
+            }
             if !f.test {
                 self.suites.push(parts);
                 self.suites_open.push(open);
@@ -2798,6 +2837,23 @@ impl Calls {
             self.tests.push((parts, f.written));
         }
     }
+}
+
+/// Whether a suite can be skipped as a whole, going by what stands before its
+/// function: `describe.skip(`, any options, a name that is none of the usual.
+fn can_skip(tokens: &[Token<'_>], start: usize, at: usize) -> bool {
+    const PLAIN: &str = " describe suite context test it only concurrent sequential ";
+    let is_other =
+        |t: &Token<'_>| matches!(t, Token::Word(w) if !PLAIN.contains(&format!(" {w} ")));
+    let args = split_at(&tokens[at + 1..tokens.len().min(at + 400)], ',');
+    let is_function = args.get(1).is_none_or(|arg| {
+        let starts = matches!(
+            arg.first(),
+            Some(Token::Word("async" | "function") | Token::Sign('('))
+        );
+        starts || arg.get(1) == Some(&Token::Sign('\u{21d2}'))
+    });
+    !is_function || tokens[start..at].iter().any(is_other)
 }
 
 /// What a call is in: another one, or a function.

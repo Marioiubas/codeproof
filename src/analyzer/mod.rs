@@ -1,3 +1,4 @@
+mod caught;
 pub(crate) mod chains;
 pub(crate) mod chains_jvm;
 pub(crate) mod collected;
@@ -21,12 +22,14 @@ pub(crate) mod parked;
 mod pools;
 pub mod python;
 mod reading;
+mod rebound;
 pub(crate) mod rejected;
 pub mod ruby;
 pub mod rust;
 mod rust_own;
 pub(crate) mod scope;
 pub mod setup;
+pub(crate) mod stored;
 mod subtest_bodies;
 mod subtest_certain;
 mod subtest_changes;
@@ -791,201 +794,62 @@ fn placeholder_lost_to_syntax_errors(root: Node<'_>, source: &str) -> Option<Str
     lost
 }
 
-/// The methods among the statements of `block` that go when their class is
-/// written again: all of a Python class, which the second one replaces, and
-/// in Ruby, where the second adds to the first, those it defines anew.
-fn redefined_classes(
-    block: Node<'_>,
-    source: &str,
-    replaced: &mut std::collections::BTreeMap<usize, usize>,
+/// Notes each test all of whose assertions only store that they fail, and says
+/// of one that has none where a failure is lost. `counted` are the assertions
+/// of the file, as [`stored::COUNTED`] has them.
+fn doubt_stored(
+    mut counted: Vec<(usize, Option<bool>)>,
+    analysis: &mut crate::model::FileAnalysis,
 ) {
-    let methods = |class: Node<'_>| -> Vec<(String, usize)> {
-        let Some(body) = class.child_by_field_name("body") else {
-            return Vec::new();
-        };
-        let mut w = body.walk();
-        body.named_children(&mut w)
-            .filter_map(|m| match m.kind() {
-                "decorated_definition" => m.child_by_field_name("definition"),
-                _ => Some(m),
-            })
-            .filter(|m| matches!(m.kind(), "function_definition" | "method"))
-            .filter_map(|m| {
-                let name = m.child_by_field_name("name")?;
-                Some((
-                    node_text(name, source).to_string(),
-                    m.start_position().row + 1,
-                ))
-            })
-            .collect()
-    };
-    // `alias test_a_old test_a`, `alias_method :old, :test_a`: a method that
-    // something else in the class names may go on under another name.
-    let kept = |class: Node<'_>| -> std::collections::HashSet<&str> {
-        let Some(body) = class.child_by_field_name("body") else {
-            return Default::default();
-        };
-        let mut w = body.walk();
-        body.named_children(&mut w)
-            .filter(|m| matches!(m.kind(), "alias" | "call" | "assignment"))
-            .flat_map(|m| {
-                let text = node_text(m, source);
-                let start = text
-                    .char_indices()
-                    .nth(400)
-                    .map_or(text, |(i, _)| &text[..i]);
-                start.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            })
-            .collect()
-    };
-    let mut seen: std::collections::HashMap<&str, Vec<(String, usize)>> = Default::default();
-    let mut w = block.walk();
-    for c in block.named_children(&mut w) {
-        if !matches!(c.kind(), "class_definition" | "class") {
-            // Anything that names the class may keep it.
-            if !seen.is_empty() && !matches!(c.kind(), "function_definition" | "method" | "comment")
-            {
-                for word in node_text(c, source).split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                {
-                    seen.remove(word);
-                }
-            }
-            continue;
+    counted.sort_unstable();
+    let mut caught = std::collections::HashSet::new();
+    for t in &analysis.tests {
+        let first = counted.partition_point(|(line, _)| *line < t.line);
+        let of = counted[first..].iter();
+        let of = of.take_while(|(line, _)| *line <= t.end_line);
+        let mut of = of.filter_map(|(_, stored)| *stored).peekable();
+        if of.peek().is_none() && first < counted.len() && counted[first].0 <= t.end_line {
+            caught.insert(t.line);
+        } else if of.peek().is_some() && of.all(|stored| stored) {
+            analysis.rebound.push((t.line, 0));
         }
-        let Some(name) = c.child_by_field_name("name") else {
-            continue;
-        };
-        let name = node_text(name, source);
-        let line = c.start_position().row + 1;
-        let own = methods(c);
-        if c.kind() == "class" {
-            let first = seen.entry(name).or_default();
-            let keeps = kept(c);
-            let mut places: std::collections::HashMap<String, usize> = first
-                .iter()
-                .enumerate()
-                .map(|(i, (m, _))| (m.clone(), i))
-                .collect();
-            for (m, at) in own {
-                let Some(&i) = places.get(&m) else {
-                    places.insert(m.clone(), first.len());
-                    first.push((m, at));
-                    continue;
-                };
-                let old = &mut first[i].1;
-                // Twice in one body is for the caller to judge.
-                if *old < line && !keeps.contains(m.as_str()) {
-                    replaced.insert(*old, at);
-                }
-                *old = at;
-            }
-            first.retain(|(m, _)| !keeps.contains(m.as_str()));
-            continue;
-        }
-        // `class TestX(TestX)` still runs what it inherits.
-        if let Some(bases) = c.child_by_field_name("superclasses") {
-            for word in node_text(bases, source).split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            {
-                seen.remove(word);
-            }
-        }
-        for (_, at) in seen.insert(name, own).unwrap_or_default() {
-            replaced.insert(at, line);
+    }
+    for f in &mut analysis.findings {
+        if caught.contains(&f.line) && stored::is_bare(f) && f.message.ends_with("assertions") {
+            f.message.push_str(": a failure there is caught and goes no further. Raise the error again where it is caught");
         }
     }
 }
 
-/// Marks each Python or Ruby test that a later definition of the same name
-/// in the same class or module replaces: only the last one ever runs.
-/// Alternatives (`if`/`else`, `try`/`except`) are blocks of their own.
-fn mark_redefined_tests(
+/// Marks each Python or Ruby test that a later binding of its name replaces.
+fn mark_replaced_tests(
     root: Node<'_>,
     source: &str,
     file: &str,
+    ruby: bool,
     analysis: &mut crate::model::FileAnalysis,
 ) {
-    // The line of each replaced definition, and of the one that replaces it.
-    let mut replaced = std::collections::BTreeMap::new();
-    crate::walk::preorder(root, |n, _| {
-        if matches!(n.kind(), "module" | "program" | "block" | "body_statement") {
-            redefined_classes(n, source, &mut replaced);
-            let mut last: std::collections::HashMap<&str, usize> = Default::default();
-            let mut w = n.walk();
-            for c in n.named_children(&mut w) {
-                let (def, plain) = if c.kind() == "decorated_definition" {
-                    let mut w = c.walk();
-                    // Another library's decorator may keep the function.
-                    let plain = c
-                        .named_children(&mut w)
-                        .filter(|d| d.kind() == "decorator")
-                        .all(|d| {
-                            let d = crate::dataflow::helpers::python_decorator(d, source)
-                                .trim_start_matches('@')
-                                .trim_start();
-                            let root = d.split(['.', '(']).next().unwrap_or(d).trim();
-                            matches!(
-                                root,
-                                "pytest"
-                                    | "mock"
-                                    | "patch"
-                                    | "unittest"
-                                    | "given"
-                                    | "settings"
-                                    | "hypothesis"
-                            )
-                        });
-                    (c.child_by_field_name("definition"), plain)
-                } else {
-                    (Some(c), true)
-                };
-                let Some(def) =
-                    def.filter(|d| matches!(d.kind(), "function_definition" | "method"))
-                else {
-                    // `test_x_basic = test_x`, `alias test_a_old test_a`: the
-                    // first one still runs, under that name.
-                    let read = match c.kind() {
-                        _ if last.is_empty() => 0,
-                        "expression_statement" => usize::MAX,
-                        // In Ruby these may hold a block, whose statements
-                        // are read in turn: only their beginning is.
-                        "assignment" | "alias" | "call" => 400,
-                        _ => 0,
-                    };
-                    if read > 0 {
-                        let text = node_text(c, source);
-                        let end = (read.min(text.len())..=text.len())
-                            .find(|&i| text.is_char_boundary(i))
-                            .unwrap_or(text.len());
-                        for word in text[..end].split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                        {
-                            last.remove(word);
-                        }
-                    }
-                    continue;
-                };
-                let Some(name) = def.child_by_field_name("name") else {
-                    continue;
-                };
-                let line = def.start_position().row + 1;
-                if let Some(first) = last.remove(node_text(name, source)) {
-                    replaced.insert(first, line);
-                }
-                if plain {
-                    last.insert(node_text(name, source), line);
-                }
-            }
-        }
-        crate::walk::Visit::Descend
-    });
-    if replaced.is_empty() {
+    let replaced = rebound::rebound(root, source, ruby);
+    let rebound::Rebound { surely, perhaps } = &replaced;
+    if surely.is_empty() && perhaps.is_empty() {
         return;
     }
     let lines: Vec<&str> = source.lines().collect();
-    for t in &mut analysis.tests {
-        let Some(by) = replaced.get(&t.line).filter(|_| !t.skipped) else {
+    for t in analysis.tests.iter_mut().filter(|t| !t.skipped) {
+        let Some(by) = surely.get(&t.line) else {
+            if let Some(by) = perhaps.get(&t.line) {
+                analysis.rebound.push((t.line, *by));
+            }
             continue;
         };
         t.skipped = true;
+        let again = lines.get(by - 1).unwrap_or(&"").trim_start();
+        let again = again.trim_start_matches("async ");
+        let why = match again.split_whitespace().next() {
+            _ if *by == t.line => "what it is defined under never holds".to_string(),
+            Some("def" | "class") => format!("the definition at line {by} replaces it"),
+            _ => format!("the statement at line {by} replaces it"),
+        };
         analysis.findings.push(Finding {
             kind: FindingKind::SkippedTest,
             severity: Severity::High,
@@ -994,10 +858,7 @@ fn mark_redefined_tests(
             line: t.line,
             column: 1,
             symbol: t.name.clone(),
-            message: format!(
-                "Test `{}` never runs: the definition at line {by} replaces it",
-                t.name
-            ),
+            message: format!("Test `{}` never runs: {why}", t.name),
             snippet: clip_snippet(lines.get(t.line - 1).unwrap_or(&"").trim()),
         });
     }
@@ -2110,8 +1971,10 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
         unread_handlers: Vec::new(),
+        rebound: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
+        unread_checks: Vec::new(),
         loose_tags: Vec::new(),
         unanalyzed: Some(why),
     }
@@ -2185,8 +2048,10 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         suppressing_lines: Vec::new(),
         unwaited: Vec::new(),
         unread_handlers: Vec::new(),
+        rebound: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
+        unread_checks: Vec::new(),
         loose_tags: Vec::new(),
         unanalyzed: None,
     };
@@ -3166,6 +3031,7 @@ fn analyze_whole(
 
     let root = tree.root_node();
     use crate::dataflow::helpers;
+    let around = stored::COUNTED.take();
     // Read once for the syntax rules and the data flow.
     match language {
         Language::Rust => {
@@ -3247,6 +3113,8 @@ fn analyze_whole(
             );
         }
     }
+    doubt_stored(stored::COUNTED.replace(around), &mut analysis);
+    stored::doubt_callers(root, source, language, &mut analysis);
     // What was read is still reported; what was lost makes the file partial.
     analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests)
         .or_else(|| {
@@ -3273,7 +3141,8 @@ fn analyze_whole(
         }
     });
     if matches!(language, Language::Python | Language::Ruby) {
-        mark_redefined_tests(root, source, rel_path, &mut analysis);
+        let ruby = language == Language::Ruby;
+        mark_replaced_tests(root, source, rel_path, ruby, &mut analysis);
     }
     // A file read on its own knows only its own classes.
     let own;

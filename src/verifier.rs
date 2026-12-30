@@ -135,6 +135,7 @@ pub fn resolve_project_root(path: &Path) -> Result<PathBuf> {
 /// Executes the end-to-end CodeProof verification pipeline with strict evidence semantics.
 pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let root = resolve_project_root(&opts.root)?;
+    let _asked = crate::observed_match::ask_once(Some(&root));
     let (config, resolved_config_path) = CodeProofConfig::load(&root, opts.config_path.as_deref())?;
     if let Some(ws) = &config.workspace {
         anyhow::bail!(
@@ -171,6 +172,15 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let unread_handlers = lines_of(&analyses, |a| &a.unread_handlers);
     let by_keyword = lines_of(&analyses, |a| &a.by_keyword);
     let unsure_output = lines_of(&analyses, |a| &a.unsure_output);
+    let unread_checks = lines_of(&analyses, |a| &a.unread_checks);
+    let of = |a: &crate::model::FileAnalysis| {
+        let of = a
+            .rebound
+            .iter()
+            .map(|(at, by)| ((a.path.clone(), *at), *by));
+        of.collect::<Vec<_>>()
+    };
+    let rebound = analyses.iter().flat_map(of).collect();
     let of = |a: &crate::model::FileAnalysis| {
         let tags = a.loose_tags.clone().into_iter();
         tags.map(|t| (a.path.clone(), t)).collect::<Vec<_>>()
@@ -386,7 +396,12 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let command = config.project.test_command.as_deref();
     let runners = Runners::read(&root, command, &tests);
     let can_skip = |s| {
-        crate::observed_match::CanSkip::read(s, &root, command, &scanned_files, &tests, &focuses)
+        let (files, focuses) = (&scanned_files, &focuses);
+        let mut can =
+            crate::observed_match::CanSkip::read(s, &root, command, files, &tests, focuses);
+        let runs = test_run.as_ref().map(|t| &t.failures.started.runs[..]);
+        can.of_runs(command.unwrap_or_default(), runs.unwrap_or_default());
+        can
     };
     let also = test_run
         .as_ref()
@@ -457,6 +472,8 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             unread_handlers,
             by_keyword,
             unsure_output,
+            rebound,
+            unread_checks,
             loose,
             focuses,
             skips,
@@ -523,6 +540,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     );
     limitations.extend(unmeasured);
     limitations.extend(outcome.notes());
+    limitations.extend(config.small_percentages());
     limitations.extend(
         crate::contracts::notes(&config, &contract_cfg)
             .iter()
@@ -980,10 +998,19 @@ fn run_baseline_tests(
     // Whether the console says that a test ran, whatever the results files do.
     let on_console = crate::zero_tests::said(Some(root), stdout, stderr).some_ran();
     let expected = expected::Run::read(stdout, stderr);
-    let mut summary = exec.into_summary_in(cmd, Some(root));
+    let mut summary = exec.into_summary_in(cmd, Some(root), workspace.is_some());
     let results_root = workspace.as_ref().map_or(root, |w| w.path());
-    let imported =
-        crate::results_import::import_new(results_root, &config.project.results, started, &there);
+    let in_project = |text: String| match &workspace {
+        Some(w) => crate::runner::in_project(text, w.path(), policy, root, false),
+        None => text,
+    };
+    let imported = crate::results_import::import_of_copy(
+        results_root,
+        &config.project.results,
+        started,
+        &there,
+        in_project,
+    );
     // A results file knows better than what the console says of the run. And
     // files without one test that ran say that none did, unless the console
     // knows of others (1.0.0-rc.6 audit: they passed without a requirement).
@@ -1002,6 +1029,17 @@ fn run_baseline_tests(
         {
             summary.zero_tests_detected = true;
         }
+    }
+    // The list of Node's runner can be in the file that it wrote.
+    let failures = &mut summary.failures;
+    let is_open = summary.passed && failures.ended.is_none();
+    if let Some(o) = imported.observed.as_ref().filter(|_| is_open) {
+        let alone = o.located.iter().filter(|r| r.suites.is_empty());
+        let alone = alone.filter(|r| r.outcome == "passed").map(|r| &r.name);
+        let names = o.passed.iter().chain(alone);
+        let names = names.filter(|n| crate::zero_tests::NODE_FILE.is_match(n));
+        let texts = crate::node_run::all_texts(&[cmd], &failures.started);
+        failures.ended = crate::node_run::ended(root, &texts, &names.cloned().collect());
     }
     let has_results = imported.observed.is_some() && summary.failures.started.programs <= 1;
     summary.observed_tests =
@@ -1338,6 +1376,10 @@ struct Beside<'a> {
     unread_handlers: BTreeSet<(String, usize)>,
     by_keyword: BTreeSet<(String, usize)>,
     unsure_output: BTreeSet<(String, usize)>,
+    /// The tests that may not be what runs under their name, and the line that
+    /// may give it another meaning.
+    rebound: BTreeMap<(String, usize), usize>,
+    unread_checks: BTreeSet<(String, usize)>,
     /// The tags that bind to no test, by their files.
     loose: Vec<(String, crate::analyzer::LooseTag)>,
     root: &'a Path,
@@ -1829,6 +1871,13 @@ fn evaluate_single_requirement(
                 {
                     per_test_confirmed = false;
                 }
+                if !per_test_confirmed {
+                    let mut gone = obs.hints.rootdirs.iter().filter(|d| !d.exists());
+                    reasons.extend(gone.next().map(|d| format!(
+                        "pytest ran in `rootdir: {}`, which is not there any more, so its results are not taken for those of this project. Run it here, or keep that directory out of `test_command`.",
+                        d.display()
+                    )));
+                }
                 if !failed.is_empty() {
                     reasons.push(format!(
                         "Mapped test(s) reported failing by the runner: {}",
@@ -1922,7 +1971,7 @@ fn evaluate_single_requirement(
         let open = listed(&|t| beside.runners.may_be_elsewhere(t));
         if !others.is_empty() {
             limitations.push(format!(
-                "Where the test command starts the runner could not be read from it, and a directory beside this project has the same test file(s), so these results may be those of that one: {others}. Start the runner in `test_command` itself (`cd svc && pytest`), or use results that give whole paths."
+                "Where the test command starts the runner could not be read from it, and a directory beside this project has the same test file(s), so these results may be those of that one: {others}. Start the runner in `test_command` itself (`cd svc && pytest`), or use results that say where they were made (`pytest -v` with its header, or whole paths). For a command that runs `make`, this is said when the name of that directory is in what `make` reads, or something there that makes names (functions, `*`)."
             ));
         } else if !open.is_empty() {
             limitations.push(format!(
@@ -1948,11 +1997,12 @@ fn evaluate_single_requirement(
         if !unlisted.is_empty() && beside.outcome.failed.is_some() && !hard_failed {
             let names: Vec<&str> = unlisted.iter().map(|t| t.name.as_str()).collect();
             let names = names.join(", ");
-            reasons.push(match beside.outcome.is_silent() {
-                true => format!(
-                    "A runner in the command printed no sum where only that would tell how it ended, so nothing shows that these mapped test(s) passed: {names}"
+            let silent = beside.outcome.failed.as_ref();
+            reasons.push(match silent.filter(|_| beside.outcome.is_silent()) {
+                Some(why) => format!(
+                    "The command exited 0, but {why}: nothing shows that these mapped test(s) passed: {names}"
                 ),
-                false => format!(
+                None => format!(
                     "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {names}. Use {}",
                     crate::observed_match::names_each(&unlisted, skips, &beside.runners)
                 ),
@@ -1982,6 +2032,7 @@ fn evaluate_single_requirement(
             let (mut missing, mut counted, mut perhaps) = (Vec::new(), Vec::new(), Vec::new());
             let (mut unchecked, mut shared, mut count) = (Vec::new(), Vec::new(), 0);
             let (mut filtered, mut out_by_filter) = (Vec::new(), 0);
+            let mut not_in_list = Vec::new();
             for t in &unlisted {
                 if let Some(why) =
                     crate::observed_match::unchecked_subtests(&beside.focuses, tests, t, spec)
@@ -2022,6 +2073,7 @@ fn evaluate_single_requirement(
                         "{} ({}:{}: a test was skipped whose title nothing in the source has, and this one has a title that cannot be read there. Write the title out in the call)",
                         t.name, t.file, t.line
                     )),
+                    Some(Skipped::Unlisted) => not_in_list.push(t.name.clone()),
                     None => {}
                 }
             }
@@ -2054,6 +2106,12 @@ fn evaluate_single_requirement(
                         "The run skipped {count} test(s), and its output does not tell whether these mapped test(s) ran: {}. To see that, use {way_out}.",
                         perhaps.join(", ")
                     ));
+            }
+            if !not_in_list.is_empty() && !(force_not_tested || force_inconclusive) {
+                limitations.push(format!(
+                    "Node's list does not show these mapped test(s) for sure: {}. Another test or a suite has the title too, it cannot be read in the source, the list is not whole, or it is not that of every `node --test` in the command. If their file ended its process itself (`process.exit(0)`), they did not run, and that is not seen. To see it, write the titles out, give each its own, and use `--test-reporter=tap` for every run.",
+                    not_in_list.join(", ")
+                ));
             }
             if !filtered.is_empty() && !(force_not_tested || force_inconclusive) {
                 limitations.push(format!(
@@ -2119,6 +2177,13 @@ fn evaluate_single_requirement(
         }
     }
 
+    // What takes the place of a test has its name in the results too, and one
+    // that only stores its failure passes. As for one that is skipped, the
+    // other tests do not speak for it.
+    let rebound = |t: &&TestCase| beside.rebound.contains_key(&(t.file.clone(), t.line));
+    let in_doubt = active_tests.iter().any(|t| rebound(t));
+    per_test_confirmed &= !in_doubt;
+
     for t in &active_tests {
         let note = observed.and_then(|(_, m)| m.note(t, spec));
         if let Some(why) = note.filter(|_| !(force_not_tested || force_inconclusive)) {
@@ -2142,6 +2207,24 @@ fn evaluate_single_requirement(
         if beside.by_keyword.contains(&(t.file.clone(), t.line)) {
             limitations.push(format!(
                 "{} ({}:{}) checks only by Java's `assert`, which does nothing where assertions are switched off. Use an assertion of the test library: `assertEquals(4, price(2))`.",
+                t.name, t.file, t.line
+            ));
+        }
+        let by = beside.rebound.get(&(t.file.clone(), t.line));
+        if by == Some(&0) {
+            limitations.push(format!(
+                "{} ({}:{}) only stores that it failed. What a hook that runs after the test, a fixture, or the test itself does with that is not judged, so a result of the test earns no more than the evidence level `traced`. Raise the error again where it is caught.",
+                t.name, t.file, t.line
+            ));
+        } else if let Some(by) = by {
+            limitations.push(format!(
+                "{} ({}:{}) may not be the test that runs: line {by} may give its name another meaning, so a result under that name earns no more than the evidence level `traced`. Define it once, and bind its name nowhere else.",
+                t.name, t.file, t.line
+            ));
+        }
+        if beside.unread_checks.contains(&(t.file.clone(), t.line)) {
+            limitations.push(format!(
+                "{} ({}:{}) checks only by a call that may check nothing: what is named as an assertion was not found or not followed, or not every arm of a macro checks something. Assert in the test as well: `assert_eq!(price(2), 4)`.",
                 t.name, t.file, t.line
             ));
         }
@@ -2381,6 +2464,7 @@ fn evaluate_single_requirement(
                 _ if left_out_in_source => {
                     " (a test of it is skipped, commented out, or declared in a way CodeProof does not read, see the limitations: let it run, declare it with `test` or `it` itself, or take the requirement off it)"
                 }
+                _ if in_doubt => " (a result of its test may not say that it holds, see the limitations)",
                 EvidenceLevel::Confirmed => " (run with --mutate or add behavioural contracts)",
                 EvidenceLevel::Tested => " (use a runner output that names each test)",
                 _ => "",

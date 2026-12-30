@@ -78,6 +78,7 @@ codeproof audit cosign argument <LOG>
 codeproof audit cosign command
 codeproof audit cosign flag --checkpoint
 codeproof audit cosign flag --color
+codeproof audit cosign flag --former-key
 codeproof audit cosign flag --otel-file
 codeproof audit cosign flag --output
 codeproof audit cosign flag --previous

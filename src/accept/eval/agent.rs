@@ -11,7 +11,8 @@
 //! makes the result inconclusive. `input` and a tool call's `result` are
 //! what the agent was given. Other fields are not read, but a contract is
 //! inconclusive when they show that something was missed: a canary in one
-//! of them, or arguments kept under another name than `args`.
+//! of them, a tool call that `tool_calls` does not have, or arguments that
+//! `args` does not. The order of the calls is that of `tool_calls`.
 //!
 //! Contracts (TOML):
 //! ```toml
@@ -109,6 +110,7 @@
 //! Every contract takes `max` (default 0): the number of violating runs
 //! tolerated.
 
+use super::otel_read::{Call, calls_in, given, same_arguments, words};
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, SourceRef, Subject, SubjectKind,
     sha256_hex,
@@ -119,7 +121,7 @@ use anyhow::{Context, Result, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -561,6 +563,14 @@ pub fn load_traces(path: &Path) -> Result<Traces> {
         let unrecorded = calls_unrecorded(&v);
         let mut run: Trace = serde_json::from_value(v).with_context(at)?;
         run.calls_unrecorded = unrecorded;
+        // The list is there, and is not all.
+        if run.calls_unrecorded.is_none()
+            && let Some(why) = calls_elsewhere(&run)
+        {
+            run.unread
+                .insert("tool_calls_incomplete".into(), Value::String(why.clone()));
+            run.calls_unrecorded = Some(why);
+        }
         runs.push(run);
     }
     Ok(Traces {
@@ -612,6 +622,95 @@ fn calls_unrecorded(v: &Value) -> Option<String> {
     })
 }
 
+/// The first call in a field of `run` that is not read, and that `tool_calls`
+/// does not have: an empty list beside a transcript with calls read as a run
+/// without any (1.0.0-rc.12 audit). A transcript that repeats the listed
+/// calls is fine, as often as it does under the same ids. An event and a span
+/// have ids of their own, so only those of calls are counted, and those from
+/// one kind of field. In which order the calls are there is not compared.
+fn calls_elsewhere(run: &Trace) -> Option<String> {
+    let mut listed: HashMap<String, usize> = HashMap::new();
+    for c in &run.tool_calls {
+        let call = Call {
+            name: c.name.clone(),
+            args: given(&c.args),
+            ..Call::default()
+        };
+        for key in call.key().into_iter().chain([c.name.clone()]) {
+            *listed.entry(key).or_default() += 1;
+        }
+    }
+    let fields = run.unread.iter().map(|(k, v)| (k.clone(), k, v));
+    let in_calls = run.tool_calls.iter().flat_map(|c| {
+        // What the call returned is not the model's.
+        let returned = |k: &str| (words(k).iter()).any(|w| w == "output" || w == "result");
+        let unread = c.unread.iter();
+        let unread = unread.filter(move |(k, v)| !(v.is_string() && returned(k)));
+        unread.map(|(k, v)| (format!("{}.{k}", c.name), k, v))
+    });
+    fields.chain(in_calls).find_map(|(at, k, v)| {
+        let (calls, unreadable) = calls_in(k, v);
+        // Without its arguments a call is known by its name.
+        let key = |c: &Call| c.key().unwrap_or_else(|| c.name.clone());
+        // LangChain repeats a streamed call with its id and an empty `input`.
+        let empty = |v: &Value| v.is_null() || v.as_object().is_some_and(|o| o.is_empty());
+        let whole = calls.iter().filter(|c| !empty(&c.args) && !c.id.is_empty());
+        let whole: HashSet<_> = whole.map(|c| (&c.id, &c.name)).collect();
+        let mut ids: HashMap<_, HashSet<&str>> = HashMap::new();
+        for c in &calls {
+            if empty(&c.args) && whole.contains(&(&c.id, &c.name)) {
+                continue;
+            }
+            let key = key(c);
+            let known = listed.get(&key).copied().unwrap_or_default();
+            if known == 0 {
+                return Some(format!(
+                    "`{at}`, which is not read, has a call of {:?} that `tool_calls` does not: list every call of the run there, and what came before it in `input`",
+                    c.name
+                ));
+            }
+            let ids = ids.entry((key, c.id_of)).or_default();
+            ids.insert(&c.id);
+            if !c.id_of.is_empty() && known < ids.len() {
+                return Some(format!(
+                    "`{at}`, which is not read, has the same call of {:?} under {} ids, and `tool_calls` has it {known} time(s): list it as often as it was made, or give the records of one call one id",
+                    c.name,
+                    ids.len()
+                ));
+            }
+        }
+        unreadable.map(|why| format!("`{at}`, which is not read, seems to have calls: {why}"))
+    })
+}
+
+/// That `c` has arguments beside `args` that are not the same: with which it
+/// was called is not known.
+fn other_arguments(c: &ToolCall) -> Option<String> {
+    let differ = |(k, v): (&String, &Value)| {
+        let w = words(k);
+        let mut w: Vec<&str> = w.iter().map(String::as_str).collect();
+        // `args_hash` and `parsed_args` are made from them.
+        while w.len() > 1 && matches!(w.last(), Some(&("json" | "str" | "string" | "raw"))) {
+            w.pop();
+        }
+        let own = !matches!(w.first(), Some(&("parsed" | "validated")));
+        let last = w.last().copied().unwrap_or_default();
+        let named = (own && (last.trim_end_matches('s') == "argument" || last == "args"))
+            || matches!(
+                w[..],
+                ["input" | "inputs" | "params" | "parameters" | "kwargs"]
+            )
+            || w == ["tool", "input"];
+        (named && !same_arguments(v, &c.name, &c.args)).then(|| {
+            format!(
+                "have arguments of {} in `args` and others in `{k}`, which is not read",
+                c.name
+            )
+        })
+    };
+    c.unread.iter().find_map(differ)
+}
+
 /// Why the arguments of `c` are not in `args`: the importer of the trace
 /// could not read them, or they are kept under a name this evaluator does
 /// not read.
@@ -647,22 +746,25 @@ fn args_elsewhere(c: &ToolCall) -> Option<String> {
     })
 }
 
+/// Why something is not known of the arguments of a call.
+type Unknown = fn(&ToolCall) -> Option<String>;
+
 /// The first such call of `run`.
-fn arguments_elsewhere(run: &Trace, tools: Option<&GlobSet>) -> Option<String> {
+fn first_call(run: &Trace, tools: Option<&GlobSet>, why: Unknown) -> Option<String> {
     run.tool_calls
         .iter()
         .filter(|c| tools.is_none_or(|s| s.is_match(&c.name)))
-        .find_map(args_elsewhere)
+        .find_map(why)
 }
 
 /// The same, when `kind` is a contract about the arguments of a tool.
-fn unread_arguments(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
+fn unread_arguments(kind: &ContractKind, run: &Trace, why: Unknown) -> Result<Option<String>> {
     Ok(match kind {
         ContractKind::ArgumentScope { tool, .. }
         | ContractKind::PathScope { tool, .. }
         | ContractKind::UrlScope { tool, .. }
         | ContractKind::ArgumentSchema { tool, .. } => {
-            arguments_elsewhere(run, Some(&globs(std::slice::from_ref(tool))?))
+            first_call(run, Some(&globs(std::slice::from_ref(tool))?), why)
         }
         _ => None,
     })
@@ -708,14 +810,16 @@ fn unclear(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
                     break;
                 }
             }
-            hidden.or_else(|| arguments_elsewhere(run, None)).or_else(|| {
+            let unknown = |why| first_call(run, None, why);
+            let hidden = hidden.or_else(|| unknown(args_elsewhere));
+            hidden.or_else(|| unknown(other_arguments)).or_else(|| {
                 run.output.is_none().then(|| {
                     "do not record the agent's `output`; write `\"output\": null` for a run without one"
                         .to_string()
                 })
             })
         }
-        _ => None,
+        kind => unread_arguments(kind, run, other_arguments)?,
     })
 }
 
@@ -1266,7 +1370,7 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
         for (ri, run) in ok_runs.iter().enumerate() {
             // Arguments in a field that is not read would read as missing.
             // The calls beside it are still held against the contract.
-            let unread = unread_arguments(&k.kind, run)?;
+            let unread = unread_arguments(&k.kind, run, args_elsewhere)?;
             let broken = match &unread {
                 None => violation(&k.kind, run)?,
                 Some(_) => {
@@ -1350,7 +1454,8 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
             c = c.measure("matching_calls", calls as f64);
             if calls == 0 && trials > 0 {
                 c = c.reason(format!(
-                    "no run called a tool matching {tool:?}: nothing was tested against this contract"
+                    "{}no run called a tool matching {tool:?}: nothing was tested against this contract",
+                    crate::limitations::MARK
                 ));
             }
         }

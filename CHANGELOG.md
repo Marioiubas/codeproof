@@ -1,5 +1,63 @@
 # Changelog
 
+## [1.0.0-rc.13] - 2026-12-30
+
+Eleventh audit closure. The follow-up audit of rc.12, over the same four areas and with every finding re-checked by an independent verifier, confirmed five high-severity defects. **rc.12 did not meet the first 1.0 criterion.** All five are fixed with regression tests; the medium and low findings are fixed or documented. None of the five came with rc.12. Findings, method and what is not covered: [docs/AUDIT_1.0_RC12.md](docs/AUDIT_1.0_RC12.md). The fixes are new code, so the criterion stays open until an audit of rc.13 finds no high-severity issue. The soak and the external review have not started.
+
+### Changed
+These can change a verdict or an exit code. **After the upgrade, make a new baseline report for `codeproof compare`,** for a test that is newly refused or in doubt can show as a regression although nothing changed.
+
+**Test runs**
+- **`node --test`: a mapped test that is missing from Node's complete list did not run** (`not_tested`), as it already was with TAP. A file whose tests failed and that then ended with `process.exit(0)` counted as passed. This also holds for a test that a name pattern, `--test-only` or `--test-shard` leaves out. **Action needed** with shards: run all of them in one command, or name the results files of all under `results`. Where it is not sure that the list is whole, the report says so as a limitation.
+- **`pytest -q a && pytest -qq b`** is no longer refused, and a run in it that ends early has its limitation.
+- **`pytest -v` in the broker** works again: paths of the staged copy are those of the project.
+- **Go:** a `TestMain` that ends with 0 although a test failed is found in more forms (`if code > 1 { os.Exit(code) }`).
+
+**Whose result it is**
+- **A script of the project is read whatever it is given.** `scripts/test.sh ci` (or `install`, `add`, `sync`, `build`) was taken for a program that installs something, and a skipped test could get the pass of a test of the same name in the project beside it.
+- **Makefiles are followed in their plain forms only.** What leads to a project beside this one in these is refused as before, now also for `$(PKGS:%=test-%)` and static pattern rules. For everything else there is a remark: if a directory beside the project has the same test, and the result does not say where it was made, `limitations` names it when anything that `make` reads can lead there. **This remark is also there for many Makefiles that are fine.** `pytest -v` takes it away, and so does a `test_command` that calls the runner itself.
+- **A name that has a skip and a pass credits nobody, now in all output that names what passed:** TAP, node's report, pytest and `go test -v`. **Action needed** where a run is inconclusive now: give the two tests names of their own, or a results file for each run.
+- **Results of pytest whose `rootdir` is gone** (a copy in a directory for temporary files) are not those of this project, unless the command uses a container or another machine.
+- **Test files that an ignore file or a leading dot hides** are read when results are told apart, if git tracks them.
+
+**The gate and evaluation**
+- **A signed remediation counts for the commit whose code it judged.** A report about a model, an agent, a data set or infrastructure that stood first in it could make it count for another change. Under a strict gate, a remediation that is about models only stays unresolved at another commit, and a rule with `subject = "model"` on `remediation.*` does not match a report of mixed decisions any more. **Action needed:** gate each kind of evidence by a rule of its own.
+- **`codeproof monitor` needs more items near 100 %.** With reports of `eval trials` it called a release good several times as often as it promises. With as many items on both sides it takes 5 to 22 % more; the message says when the baseline is what has too few.
+- **Failed requests no longer lower a latency or a cost** in `eval model` and `eval serving`, and the report counts them.
+- **Copies in a data set are counted:** the new `distinct_items`, with a limitation that the gate shows when much of the set is copies.
+- **Contracts of agents** see calls in more fields than `tool_calls`; one about a tool that nobody called says so, and a call that is there twice under two ids is inconclusive.
+- **OPA:** an evaluation that reports `errors` is refused, whatever its `deny` says.
+- **Contracts on SQLite** cannot use `fsdir` and `zipfile`, which read other files, or `sha3_query`, which runs SQL out of a text.
+- **`audit cosign --previous`** refuses a checkpoint that this witness never signed. `--former-key` names the public key that it had before.
+
+**Static analysis**
+- **A Python or Ruby test that something further down in its scope replaces** (`test_refund = lambda self: None`, `alias_method`, a loop, `setattr`) is reported and earns nothing; until now only a second `def` or `class` was seen. Where that cannot be told, the requirement is worth `traced` at most, also if other tests have it, and `limitations` name the line. A file that runs `exec` or writes to `globals()` puts all its tests in doubt.
+- **A handler that only logs drops the assertion, whatever the logger is called** (`log.error`, `_logger.LogError`, `Sentry.captureException`). A failure that the handler only stores (`self.failed = True`, `self.errors.append(e)`) never earns full credit any more: where a hook that runs after the test names it, the test reads it again, or a fixture of another file is given it, the requirement is worth `traced` at most, with a limitation; else it is refused. The same holds for a helper of the file that stores the failure, in Python and Java; in the other languages its tests are refused. **Action needed:** raise the error again. A loop that tries again until an assertion holds, and logs with `log.error`, is refused as well; put the assertion behind the loop.
+- **Weaker for a default gate:** a test whose handler prints and stores the failure was refused by rc.12. If a hook names what is stored, or the test reads it, `verify` now passes with a limitation and `gate` accepts with a warning; `gate --strict` and `min_level = "tested"` do not.
+- **An assertion under a name that is always `False`** in Python, or under such a local of JavaScript or Java, earns nothing.
+- **Rust macros are judged by what they expand to,** also those of another crate of the repository, and each arm by itself: a macro that checks nothing earned credit by its name. When some arms check and others do not, `limitations` say so. A module that is named like a dependency is no longer taken for it.
+- **Rust: a panic that is caught and only printed** (`if let Err(e) = catch_unwind(…) { eprintln!(…) }`, the same with `spawn(…).join()`) drops the assertion, as a handler does in the other languages.
+- **Fewer false findings:** NUnit's `Assert.ThrowsAsync` without `await`, `assert.Equal` of gotest.tools under another name, tape's `t['throws']`, Kotest's `ExpectSpec`. An `async` lambda in a C# `ForEach` is reported.
+- **Unneeded remarks are gone** from tags of C# on a line of their own; a tag on a row of `parametrize` has one.
+
+### Added
+- `verify` and `doctor` point out a coverage or mutation floor between 0 and 1: `0.9` is 0.9 %.
+- Kyverno reports of `openreports.io`.
+- Requirement CP-80 and its tests: `tests/v100_rc13_{accept,eval,runs,match,static,tags}_tests.rs`.
+
+### Fixed
+- Time that grew with the square for very many mocks in one Java class (new in rc.12).
+- Two sentences in the entry for rc.12, on Kani logs and on a command that does not exist.
+
+### Known limits
+- **Makefiles:** a link to a project beside this one that has another name is not seen when a variable that is set again leads to it.
+- **`node --test` behind a script** (`sh ci.sh`) that loses a test only gets a limitation.
+- **Rust:** a macro of which one arm checks nothing is credited with a limitation, and `strict` does not stop it.
+- **Python and Ruby:** a test that is replaced through another name of its class (`T = TestA; T.test_x = …`), a metaclass or `prepend` keeps its credit.
+- All others are in [docs/AUDIT_1.0_RC12.md](docs/AUDIT_1.0_RC12.md#known-limitations).
+
+Test suite growth: 731 to 2000 tests (+173.6%) in 115 binaries, almost all of it regression tests for the eleven audits and the reviews of their fixes.
+
 ## [1.0.0-rc.12] - 2026-12-29
 
 Tenth audit closure. The follow-up audit of rc.11, over the same four areas and with every finding re-checked by an independent verifier, confirmed four high-severity defects. **rc.11 did not meet the first 1.0 criterion.** All four are fixed with regression tests, and so is a fifth that the verifiers put just below "high"; the medium and low findings are fixed or documented. None of the four came with rc.11. Findings, method and what is not covered: [docs/AUDIT_1.0_RC11.md](docs/AUDIT_1.0_RC11.md). The fixes are new code, so the criterion stays open until an audit of rc.12 finds no high-severity issue. The soak and the external review have not started.
@@ -29,7 +87,7 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 **The gate**
 - **A strict gate that asks for `remediation.*`** leaves a report unresolved when the fix was only judged by a default gate, or when the report is older than rc.12 and does not say. **Action needed:** gate the fix with `gate --strict` and run `codeproof remediation` again.
 - **Probes of `[infra]`** are judged on their own output only; one that times out is stopped with what it started.
-- **Results in a form that is not known** are refused: a `failures` field that is no list (conftest, OPA), a field that is there twice in a request, Prusti numbers that do not agree. A Kani log without its end and a Kyverno summary of an unknown form are inconclusive.
+- **Results in a form that is not known** are refused: a `failures` field that is no list (conftest, OPA), a field that is there twice in a request, Prusti numbers that do not agree. A Kyverno summary of an unknown form is inconclusive. A Kani log without its closing `Complete - …` line keeps its verdict, and the report names that as a limitation, which the gate prints. (Corrected in rc.13: this entry said that such a log is inconclusive.)
 - **`approve --approved-by`** refuses a name that is empty or cannot be read.
 
 **Static analysis**
@@ -38,8 +96,8 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - **Tests that were not found before:** methods of Python classes that extend a `TestCase` through a class of another file. The number of tests can change.
 
 **Evaluation**
-- **Errors of the baseline no longer hide a regression.** `eval compare` and `eval monitor` counted an item that the baseline could not answer as its wrong answer. Now it is taken both ways, and the result is `INCONCLUSIVE` where that decides. **Action needed:** run the baseline again for the items with errors, and make reports of earlier releases with `baseline_errors` above 0 again; their verdict stays as it was written.
-- **A sliced baseline that records errors only for the whole** makes more slices inconclusive in `eval monitor`.
+- **Errors of the baseline no longer hide a regression.** `eval compare` and `codeproof monitor` counted an item that the baseline could not answer as its wrong answer. Now it is taken both ways, and the result is `INCONCLUSIVE` where that decides. **Action needed:** run the baseline again for the items with errors, and make reports of earlier releases with `baseline_errors` above 0 again; their verdict stays as it was written.
+- **A sliced baseline that records errors only for the whole** makes more slices inconclusive in `codeproof monitor`.
 - **`eval model` records what it sent:** temperature, seed, token limit, and the SHA-256 and length of a system prompt. The gate warns of a system prompt.
 - **`curl` is called without `~/.curlrc`,** and without a proxy for a server on this machine.
 - **`audit verify-log --witness-key`** reads each key it is given: one that cannot be read is an error. Only `--witnesses N` asks for witnesses.

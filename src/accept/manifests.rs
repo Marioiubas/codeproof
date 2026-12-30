@@ -524,6 +524,21 @@ fn any_tenant(source: &str) -> bool {
     tag.eq_ignore_ascii_case("AzureCloud")
 }
 
+/// The service tags of Azure, without the region that may follow a dot.
+const AZURE_TAGS: &str = "ActionGroup ApiManagement ApplicationInsightsAvailability AppConfiguration AppService AppServiceManagement AzureActiveDirectory AzureActiveDirectoryDomainServices AzureAdvancedThreatProtection AzureAPIForFHIR AzureArcInfrastructure AzureAttestation AzureBackup AzureBotService AzureCloud AzureCognitiveSearch AzureConnectors AzureContainerAppsService AzureContainerRegistry AzureCosmosDB AzureDatabricks AzureDataExplorerManagement AzureDeviceUpdate AzureDevOps AzureDevSpaces AzureDigitalTwins AzureEventGrid AzureFrontDoor AzureHealthcareAPIs AzureInformationProtection AzureIoTHub AzureKeyVault AzureLoadBalancer AzureLoadTestingInstanceManagement AzureMachineLearning AzureMachineLearningInference AzureManagedGrafana AzureMonitor AzureMonitorForSAP AzureOpenDatasets AzurePlatformDNS AzurePlatformIMDS AzurePlatformLKM AzureResourceManager AzureSentinel AzureSignalR AzureSiteRecovery AzureSphere AzureSpringCloud AzureStack AzureTrafficManager AzureUpdateDelivery AzureVideoAnalyzerForMedia AzureVirtualNetworkManager AzureWebPubSub BatchNodeManagement ChaosStudio CognitiveServicesFrontend CognitiveServicesManagement DataFactory DataFactoryManagement Dynamics365BusinessCentral Dynamics365ForMarketingEmail EOPExternalPublishedIPs EventHub GatewayManager GuestAndHybridManagement HDInsight Internet KustoAnalytics LogicApps LogicAppsManagement M365ManagementActivityApi M365ManagementActivityApiWebhook Marketplace MicrosoftAzureFluidRelay MicrosoftCloudAppSecurity MicrosoftContainerRegistry MicrosoftDefenderForEndpoint MicrosoftPurviewPolicyDistribution OfficeDesignatedServices OneDsCollector PowerBI PowerPlatformInfra PowerPlatformPlex PowerQueryOnline SCCservice Scuba SecurityCopilot SerialConsole ServiceBus ServiceFabric Sql SqlManagement Storage StorageMover StorageSyncService VideoIndexer VirtualDesktop VirtualNetwork WindowsAdminCenter WindowsVirtualDesktop";
+
+/// Whether an Azure rule can be judged by this source. `/0` is taken by Azure
+/// or refused, and `0.0.0.0` alone is one address or all of them.
+fn is_azure_source(s: &str) -> bool {
+    let s = s.trim();
+    let tag = s.split('.').next().unwrap_or_default();
+    let unset = matches!(s, "0.0.0.0" | "::");
+    s.is_empty()
+        || is_anywhere(s)
+        || (parse_net(s).is_some() && !unset)
+        || (AZURE_TAGS.split(' ')).any(|t| t.eq_ignore_ascii_case(tag))
+}
+
 /// Whether ranges that are each narrower together admit a good part of the
 /// internet: an eighth of IPv4, or eight IPv6 `/16`s, of which little more
 /// than a hundred are in use.
@@ -1170,10 +1185,12 @@ fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingr
                 if is(r, "direction", "Inbound") && is(r, "access", "Allow") {
                     let ports = many(r, &["destination_port_range", "destination_port_ranges"]);
                     let ports = ports.into_iter().filter(|p| !p.is_empty()).collect();
-                    add(
-                        many(r, source_keys(rtype)),
-                        &ranges(ports, r.get("protocol")),
-                    );
+                    let sources = many(r, source_keys(rtype));
+                    let odd = sources.iter().filter(|s| !is_azure_source(s));
+                    undecided.extend(odd.map(|s| {
+                        format!("the source {s:?} is no address and no service tag that this check knows")
+                    }));
+                    add(sources, &ranges(ports, r.get("protocol")));
                 }
             }
         }

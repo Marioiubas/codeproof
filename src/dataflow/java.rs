@@ -77,6 +77,15 @@ pub(super) fn is_java_assertion_call(
     while let Some(c) = cur.filter(|c| c.kind() == "method_invocation") {
         if let Some(n) = c.child_by_field_name("name") {
             let name = node_text(n, source).trim();
+            // WebTestClient's `.expectStatus()` asks nothing until something
+            // is called on it, or on the variable it is given to.
+            if c.id() == call.id()
+                && !source[..c.start_byte()].trim_end().ends_with('=')
+                && matches!(name, "expectStatus" | "expectHeader" | "expectCookie")
+            {
+                cur = c.child_by_field_name("object");
+                continue;
+            }
             // `verify`/`expect` are also common production method names
             // (`AuthService.verify(token)`): count them only when called
             // unqualified (static import), on a chain, or on a known

@@ -94,7 +94,7 @@ fn files(d: &Dir, answers: Answers) -> (model::Dataset, model::Predictions, mode
     let each = all.flat_map(|(n, c, b)| std::iter::repeat_n((*c, *b), *n));
     for (i, (c, b)) in each.enumerate() {
         let lang = if i % 5 == 0 { "it" } else { "en" };
-        let item = json!({"id": i, "input": "q", "expected": "1", "lang": lang});
+        let item = json!({"id": i, "input": format!("q {i}"), "expected": "1", "lang": lang});
         set += &format!("{item}\n");
         for (file, said) in [(&mut cand, c), (&mut base, b)] {
             let line = match said {
