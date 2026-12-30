@@ -918,7 +918,7 @@ impl Walk {
             let place = "^(?:-[skeBiwrRSq]*|--)(C|directory|f|file|makefile)=?(.*)$";
             regex::Regex::new(place).expect("a valid pattern")
         });
-        let (mut here, mut file, mut goals) = (here, None, Vec::new());
+        let (mut here, mut files, mut goals) = (here, Vec::new(), Vec::new());
         let mut vars = BTreeMap::new();
         let mut words = words.iter().peekable();
         while let Some(w) = words.next() {
@@ -929,7 +929,7 @@ impl Walk {
                 };
                 match &c[1] {
                     "C" | "directory" => here = value.and_then(|to| go(here.as_ref()?, &to)),
-                    _ => file = value.map(|w| w.text),
+                    _ => files.extend(value.map(|w| w.text)),
                 }
             } else if matches!(&*w.text, "-n" | "--dry-run" | "--just-print") {
                 return;
@@ -947,9 +947,14 @@ impl Walk {
         };
         let names = ["GNUmakefile", "makefile", "Makefile"];
         let there = names.iter().find(|n| dir.join(n).is_file());
-        let file = file.unwrap_or_else(|| there.unwrap_or(&names[0]).to_string());
-        let text = read(&dir.join(&file));
-        self.makefiles.push((dir.clone(), file));
+        if files.is_empty() {
+            files.push(there.unwrap_or(&names[0]).to_string());
+        }
+        // Several are read as one.
+        let texts: Option<Vec<String>> = files.iter().map(|f| read(&dir.join(f))).collect();
+        let text = texts.map(|t| t.join("\n"));
+        let files = files.into_iter().map(|f| (dir.clone(), f));
+        self.makefiles.extend(files);
         self.texts += 1;
         if self.texts > MAX_TEXTS {
             return self.unknown();
@@ -1291,6 +1296,20 @@ pub(super) fn read(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&raw).into_owned())
 }
 
+/// With each line that ends in a `\` and the next one in one. `\\` is a
+/// character.
+pub(super) fn joined(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let slashes = line.len() - line.trim_end_matches('\\').len();
+        match slashes % 2 {
+            0 => out.extend([line, "\n"]),
+            _ => out.extend([&line[..line.len() - 1], " "]),
+        }
+    }
+    out
+}
+
 /// The directory that `cd to` leads to.
 pub(super) fn go(here: &Path, to: &Word) -> Dir {
     if to.expands || to.text.is_empty() || to.text.starts_with('-') {
@@ -1399,7 +1418,7 @@ impl Makefile {
     /// `set` are the variables that the command gives it, and `env` those that
     /// were set before.
     fn read(text: &str, set: BTreeMap<String, String>, env: &BTreeMap<String, String>) -> Self {
-        let text = text.replace("\\\r\n", " ").replace("\\\n", " ");
+        let text = joined(text);
         let mut out = Self {
             vars: set.clone(),
             exported: set.clone(),

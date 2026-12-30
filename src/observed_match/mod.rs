@@ -1173,7 +1173,7 @@ fn match_all(
         let told = own[*i].sure.iter().chain(&own[*i].heirs).any(of_own);
         !told
             && by_test[*i] == Observation::Passed
-            && langs[*i].is_some_and(|l| places.may_be_beside(&tests[*i].file, l))
+            && langs[*i].is_some_and(|l| places.may_be_beside(&tests[*i], l))
     };
     let beside = match for_skips {
         true => BTreeSet::new(),

@@ -4,22 +4,23 @@
 //! can do is not worked out. A directory beside the project is out of reach
 //! only if its name is nowhere in the command, the Makefiles and the scripts
 //! that they name, reached or not, and nothing in them makes names or text.
-//! In a Makefile of the project itself a name alone is not enough: the values
-//! that are plain are followed, and only [`LATE`] makes them something else.
 
-use super::starts::{read, shell_script};
+use super::starts::{joined, read, shell_script};
 use regex::Regex;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+
+/// A line that is longer is not read.
+const MAX_LINE: usize = 16 << 10;
 
 #[derive(Debug, Default)]
 pub(super) struct Made {
     words: HashSet<String>,
     /// Something makes names or text, or a file was not read.
     is_open: bool,
-    /// A name that is there can be where it leads to.
-    by_name: bool,
+    /// Something is run in a container or on another machine.
+    is_far: bool,
 }
 
 fn pattern(of: &[&str]) -> Regex {
@@ -39,16 +40,10 @@ static OPEN: LazyLock<Regex> = LazyLock::new(|| {
         // `cd ..`, which starts all that is there
         r#"(?:^|[\s"'=/(])\.\./*(?:[\s"';&|)]|$)"#,
         r"\b(?:xargs|eval|read)\b|-exec|\|\s*(?:ba|da|z)?sh\b|^\s*(?:override\s+)?define\b|^\s*[\w.-]+\s*!=",
+        // `bash $(X)/run`, `$(X)/run`: a script that is not known
+        r#"(?:^|[\s;&|/@"'(-])(?:(?:ba|da|z|k)?sh|source|\.|\$\(SHELL\))[ \t]+(?:-\w+[ \t]+)*["']?[^\s;&|"']*\$"#,
+        r#"(?:^\t|&&|[;|])[\s@+-]*(?:\w+=\S*[ \t]+)*["']?\$[({]?\w+[)}]?/"#,
         r"SHELL\s*[:?+]*=|\.SHELLFLAGS|MAKEFLAGS|MAKEFILES|\.RECIPEPREFIX|\.SECONDEXPANSION|--eval",
-    ])
-});
-
-/// What gives a variable or a target another value than the last one that is
-/// written: `X := $(D)`, `test: D = b`, `make -e`, a pattern that fits better.
-static LATE: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(&[
-        r":=[^\n]*\$|^[^\t\n:=]+:+[^\n:=;]*[\w)]\s*[:?+]*=|%|\b(?:override|undefine|private)\b",
-        r"\.DEFAULT\b|\.EXPORT_ALL|MAKEOVERRIDES|(?i:\bg?make\b)\)?[^\n;&|]*\s(?:-\w*e|--env)",
     ])
 });
 
@@ -57,7 +52,8 @@ static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&[
         r"SHELL[ \t]*[:?+]*=[ \t]*(?:/\S*/env[ \t]+)?(?:/\S*/)?(?:ba|da|z|k|a)?sh(?:\s|$)",
         r"\.SHELLFLAGS[ \t]*[:?+]*=(?:[ \t]*(?:-[a-z]+|pipefail))+[ \t]*$",
-        r"MAKEFLAGS[ \t]*[:+]?=(?:[ \t]*(?:-j\d*|--[a-z-]+))+[ \t]*$",
+        r"MAKEFLAGS[ \t]*[:+]?=(?:[ \t]*(?:-j\d*|--(?:no-[a-z-]+|silent|quiet|keep-going|warn-undefined-variables|jobs|output-sync)))+[ \t]*$",
+        r"(?:\bsource|\.)[ \t]+\S*/bin/activate\b|\$[({]?(?:\w+[)}]?/bin|\w*BIN[)}]?)/\w+",
         r"(?i:\bg?make\b)\)?[^\n;&|]*?[ \t](?:-\w*C|--directory)[ =]*(?:\.\./?)+(?:\s|$)",
         r"\$?\$\((?:shell\s+)?(?:nproc|date|uname|git\s+describe)\b[^()\n;&`]*\)",
     ])
@@ -70,12 +66,22 @@ static READS: LazyLock<Regex> = LazyLock::new(|| {
     ])
 });
 
+/// A command that runs another in a container or on another machine, or a
+/// variable that is one. It is not looked for in what `echo` prints.
+static FAR: LazyLock<Regex> = LazyLock::new(|| {
+    let begins = r#"(?:^|&&|[;|(`{]|:-|":"|-\w*c[ \t]+\\?["'])[\s@+-]*"#;
+    let before = "sudo|env|exec|time|nice|nohup|command|timeout|xargs|shell|then|do|else|if|!";
+    let set = r"\w+=\S*[ \t]+|\w+[ \t]*[:?+]*=[ \t]*";
+    let by = "docker(?:-compose)?|podman(?:-compose)?|nerdctl|kubectl|ssh|compose|act";
+    pattern(&[&format!(
+        r#"{begins}(?:(?:{before})(?:[ \t]+(?:-\S+|\d\w*))*[ \t]+|{set})*(?:\S*/)?(?:{by})(?:[\s"}}]|$)"#
+    )])
+});
+
 /// Whether `command` or a script of it uses what runs a command in a container
 /// or on another machine.
 pub(crate) fn runs_elsewhere(command: &str, root: &Path) -> bool {
-    let by = "docker podman nerdctl kubectl ssh compose act";
-    let made = Made::new(command, root, super::starts::starts_of(command, root).1);
-    by.split(' ').any(|by| made.words.contains(by))
+    Made::new(command, root, super::starts::starts_of(command, root).1).is_far
 }
 
 impl Made {
@@ -90,13 +96,16 @@ impl Made {
         // How many words are looked for as a file.
         let mut left = 20_000_usize;
         while let Some((own, text)) = next.take() {
-            let text = text.replace("\r\n", "\n").replace("\\\n", " ");
-            let said = text.lines().filter(|l| !l.trim_start().starts_with('#'));
-            let text = said.collect::<Vec<_>>().join("\n");
+            let is_said = |l: &&str| !l.trim_start().starts_with('#');
+            let said: Vec<&str> = text.lines().filter(is_said).collect();
+            let text = joined(&said.join("\n"));
+            // The patterns take long for a long line.
+            let (said, long): (Vec<&str>, Vec<&str>) =
+                text.lines().partition(|l| l.len() <= MAX_LINE);
+            out.is_open |= !long.is_empty();
+            let text = said.join("\n");
+            out.is_far |= FAR.is_match(&text);
             out.is_open |= OPEN.is_match(&PLAIN.replace_all(&text, " "));
-            // `a/..` is not in `a`.
-            let is_ours = crate::paths::canonicalize(&own).is_ok_and(|d| d.starts_with(root));
-            out.by_name |= !is_ours || LATE.is_match(&text);
             out.name(&text);
             let find = |word: &str| {
                 let dirs = std::iter::once(&own).chain(&dirs);
@@ -164,6 +173,6 @@ impl Made {
     /// parts, so each part is looked for.
     pub fn can_lead_to(&self, name: &str) -> bool {
         let mut parts = name.split(|c: char| !c.is_alphanumeric());
-        self.is_open || self.by_name && parts.all(|p| self.words.contains(&p.to_lowercase()))
+        self.is_open || parts.all(|p| self.words.contains(&p.to_lowercase()))
     }
 }

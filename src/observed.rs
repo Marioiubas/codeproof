@@ -498,6 +498,7 @@ impl Found {
         let mut blocks = 0usize;
         // go test: a package's results come before the line that names it.
         let mut of_package: Vec<(String, Outcome)> = Vec::new();
+        let mut ended = false;
         let mut modules: Option<Vec<(String, String)>> = None;
         // pytest: its `rootdir`, and whether it is that of the project.
         let mut from = RootDir::default();
@@ -525,7 +526,12 @@ impl Found {
             if (at_root || from.is_known()) && pytest_end(line).is_some() {
                 (from, at_root) = (RootDir::default(), false);
             }
+            // What `go test -c` made ends in it, and names no package.
+            ended |= matches!(line, "PASS" | "FAIL");
             if let Some(name) = go_start(line) {
+                if std::mem::take(&mut ended) && !name.contains('/') {
+                    self.go_package(&[], "", std::mem::take(&mut of_package), true);
+                }
                 started.insert(name);
             }
             if let Some((name, outcome)) = open.next(line) {
@@ -570,6 +576,7 @@ impl Found {
                 parse_go_test(line).or_else(|| glued_go_test(line, &started))
             {
                 of_package.push((name.to_string(), outcome));
+                ended = false;
             } else if let Some(package) = go_package(line).filter(|_| !of_package.is_empty()) {
                 let modules = modules.get_or_insert_with(|| go_modules(root));
                 started.clear();
@@ -626,10 +633,7 @@ impl Found {
                 nesting.line(line, self);
             }
         }
-        for (name, outcome) in of_package {
-            self.add("go-test", &name, outcome, &nowhere);
-            self.by_place.push((name, outcome, nowhere.clone()));
-        }
+        self.go_package(&[], "", of_package, true);
         for (package, results) in events.rest() {
             let modules = modules.get_or_insert_with(|| go_modules(root));
             self.go_package(modules, &package, results, false);
@@ -651,7 +655,8 @@ impl Found {
         is_text: bool,
     ) {
         let dir = package_dir(modules, package).unwrap_or_default();
-        let place = (dir, vec![package.to_string()]);
+        let within = Some(package.to_string()).filter(|p| !p.is_empty());
+        let place = (dir, within.into_iter().collect());
         // A test prints what it likes, also a line of another's pass: the
         // test that was skipped did not.
         let skipped: BTreeSet<String> = results

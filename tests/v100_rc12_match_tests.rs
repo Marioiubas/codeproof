@@ -1415,11 +1415,13 @@ fn a_directory_that_is_changed_out_of_sight_has_a_remark() {
             ),
             ("eval \"export A=1\"; pytest -q -rA", "tested"),
             ("eval \"$(cat env.sh)\"; pytest -q -rA", "tested"),
-            ("D=. make d-q", "tested"),
-            ("make d-q", "tested"),
-            ("make x-q", "tested"),
-            ("make g-q", "tested"),
-            ("make s-q", "tested"),
+            // They count, with the remark (since 1.0.0-rc.13): the Makefile has
+            // the name of the directory beside.
+            ("D=. make d-q", "beside"),
+            ("make d-q", "beside"),
+            ("make x-q", "beside"),
+            ("make g-q", "beside"),
+            ("make s-q", "beside"),
         ],
     );
 }

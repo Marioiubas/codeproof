@@ -474,6 +474,7 @@ fn a_go_package_with_two_blocks_credits_no_name_with_a_skip() {
         let subs: String = rows.iter().map(sub).collect();
         block(a, "PASS").replace(line, &format!("{line}{subs}"))
     };
+    let program = |block: String| block.replace(&format!("ok  \t{a}\t0.002s\n"), "");
     let event = |package: &str, action: &str| {
         let begun =
             format!("{{\"Action\":\"run\",\"Package\":\"{package}\",\"Test\":\"TestRefund\"}}\n");
@@ -525,7 +526,31 @@ fn a_go_package_with_two_blocks_credits_no_name_with_a_skip() {
                 rows(&[("win", "SKIP")]) + &block(a, "PASS"),
                 false,
             ),
+            // Two programs that `go test -c` made name no package.
+            (
+                "two programs",
+                program(rows(&[("win", "SKIP")])) + &program(rows(&[("lin", "PASS")])),
+                false,
+            ),
+            (
+                "two programs, the pass first",
+                program(rows(&[("lin", "PASS")])) + &program(rows(&[("win", "SKIP")])),
+                false,
+            ),
             // Controls.
+            (
+                "a program, twice",
+                program(rows(&[("win", "SKIP"), ("lin", "PASS")])).repeat(2),
+                true,
+            ),
+            (
+                "a test that prints the end",
+                format!(
+                    "=== RUN   TestLog\nPASS\n--- PASS: TestLog (0.00s)\n{}",
+                    rows(&[("lin", "PASS")])
+                ),
+                true,
+            ),
             (
                 "some rows skipped, twice",
                 rows(&[("win", "SKIP"), ("lin", "PASS")]).repeat(2),
@@ -622,10 +647,13 @@ fn check_remarks(cases: &[(&str, Files<'_>, &str)]) {
                 make_executable(&top.join(path));
             }
         }
+        let tap = "TAP version 13\\n# Subtest: refund\\nok 1 - refund\\n  ---\\n  duration_ms: 1\\n  type: \\047test\\047\\n  ...\\n1..1\\n# tests 1\\n# pass 1\\n";
         let tool = format!(
-            "#!/bin/sh\n[ -z \"$V\" ] || printf '==== test session starts ====\\nrootdir: %s\\n' \"$V\"\nprintf 'PASSED {ID}\\n1 passed in 0.01s\\n'\n"
+            "#!/bin/sh\n[ -z \"$TAP\" ] || {{ printf '{tap}'; exit; }}\n[ -z \"$V\" ] || printf '==== test session starts ====\\nrootdir: %s\\n' \"$V\"\nprintf 'PASSED {ID}\\n1 passed in 0.01s\\n'\n"
         );
-        for name in ["pytest", "make", "npm", "uv", "pip", "python3", "docker"] {
+        for name in [
+            "pytest", "make", "npm", "uv", "pip", "python3", "docker", "sudo",
+        ] {
             write(&bin, name, &tool);
             make_executable(&bin.join(name));
         }
@@ -843,14 +871,51 @@ fn make_has_a_remark_when_what_it_reads_can_lead_to_a_directory_beside() {
     let numbers = format!("{own}1:\n\tcd b && pytest -q -rA\n");
     let numbers = [("Makefile", &*numbers)];
     let below = [("Makefile", "x:\n"), ("a/Makefile", "test: ; pytest -q\n")];
-    let inner = "D = .\nown:\n\tcd $(D) && pytest -q -rA\nother:\n\tcd ../b && pytest -q\n";
-    let late = "D := ../b\nX := $(D)\nD := .\nlate:\n\tcd $(X) && pytest -q -rA\n";
-    let target = format!("{inner}own: D = ../b\n");
-    let better = "%:\n\tpytest -q -rA\now%:\n\tcd ../b && pytest -q -rA\n";
-    let inner_late = [("a/Makefile", late)];
-    let inner_target = [("a/Makefile", &*target)];
-    let inner_pattern = [("a/Makefile", better)];
-    let inner = [("a/Makefile", inner)];
+    // The same in the Makefile of the member.
+    let needs = "\nhere:\n\tpytest -q -rA\ntest-b:\n\tcd ../b && pytest -q -rA\n";
+    let inner = [
+        "own: here\n.DEFAULT_GOAL := test-b",
+        "own: here test-b",
+        "T =\nifndef CI\nT = test-b\nendif\nown: here $(T)",
+        "T = test-b\nown: here $T",
+        "D = ../b\nexport D\nown: here\n\t./in.sh",
+        "MAKEFLAGS += --environment-overrides\nD = .\nown: here",
+    ]
+    .map(|head| format!("{head}{needs}"));
+    let inner = inner.each_ref().map(|text| [("a/Makefile", &**text)]);
+    let [goal, both, chance, short, export, flags] = &inner;
+    let nested = [
+        ("a/Makefile", "include x.mk\nown: here test-b\n"),
+        ("a/x.mk", "include y.mk\n"),
+        ("a/y.mk", needs),
+    ];
+    let two = [
+        ("a/x.mk", "own: here test-b\n"),
+        ("a/y.mk", needs),
+        ("a/z.mk", "own:\n\tpytest -q -rA\n"),
+        ("a/v.mk", "V = 1\n"),
+    ];
+    // Nothing here has the name, but for what a file has that is not known.
+    let script = [
+        (
+            "Makefile",
+            "S = run\ntest:\n\tcd a && pytest -q -rA\n\tbash ci/$(S)\n",
+        ),
+        ("ci/run", "cd b && pytest -q -rA\n"),
+    ];
+    let known = [
+        (
+            "Makefile",
+            "S = 1\ntest:\n\tcd a && pytest -q -rA\n\tbash ci/run $(S)\n",
+        ),
+        ("ci/run", "true\n"),
+    ];
+    // Two of them are a character, and the next line is one of its own.
+    let slashes = "D = a\n# C:\\\\\nD = b\ntest:\n\tcd $(D) && pytest -q -rA\n";
+    let slashes = [("Makefile", slashes)];
+    let long = |n: usize| format!("X = {}\n{own}", "x y ".repeat(n));
+    let (long, less) = (long(5000), long(3000));
+    let (long, less) = ([("Makefile", &*long)], [("Makefile", &*less)]);
     cases.extend([
         ("EXTRA=test-b make -s -C .. test", &more[..], "beside"),
         ("make -s -C .. -f other.mk EXTRA=test-b test", &more, "none"),
@@ -868,19 +933,73 @@ fn make_has_a_remark_when_what_it_reads_can_lead_to_a_directory_beside() {
         ("make -s -C .. 1", &numbers[..], "none"),
         ("make -s -j 1 -C .. test", &more, "tested"),
         ("make -s -j$(nproc) -C .. test", &more, "tested"),
-        // The Makefile of the member: a name in it is not enough, unless a
-        // value can be another than the one that is read.
+        // The Makefile of the member.
         ("make -s test", &below, "tested"),
-        ("make -s own", &inner, "tested"),
-        ("D=../b make -s -e own", &inner, "beside"),
-        ("make -s late", &inner_late, "beside"),
-        ("make -s own", &inner_target, "beside"),
-        ("make -s own", &inner_pattern, "beside"),
+        ("make -s", goal, "beside"),
+        ("make -s own", both, "none"),
+        ("make -s own", chance, "beside"),
+        ("make -s own", short, "beside"),
+        ("make -s own", export, "beside"),
+        ("make -s own", flags, "beside"),
+        ("D=../b make -s -e here", flags, "beside"),
+        ("make -s own", &nested, "beside"),
+        // Each file that it is given is read.
+        ("make -s -f y.mk -f x.mk own", &two, "none"),
+        ("make -s -f x.mk -f y.mk own", &two, "none"),
+        ("make -s -f z.mk -f v.mk own", &two, "tested"),
+        ("make -s -C .. test", &script, "beside"),
+        ("make -s -C .. test", &known, "tested"),
+        ("make -s -C .. test", &slashes, "none"),
+        // A line that is too long is not looked at.
+        ("make -s -C .. test", &long, "beside"),
+        ("make -s -C .. test", &less, "tested"),
         // A `rootdir` says where the results are from.
         ("V=$PWD make -s -C .. test", &numbers, "tested"),
         ("make -s -C .. test", &numbers, "beside"),
     ]);
     check_remarks(&cases);
+}
+
+// The remark was there also where the file beside has no such test.
+// @req(CP-80)
+#[cfg(unix)]
+#[test]
+fn make_has_no_remark_when_the_file_beside_has_no_such_test() {
+    let py = "test:\n\tcd a && pytest -q -rA\nother:\n\tcd b && pytest -q -rA\n";
+    let js = py.replace("pytest -q -rA", "node --test --test-reporter=tap");
+    let own = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { refund } = require('../src/shop.js');\n\n// @req(A-1)\ntest('refund', () => {\n  assert.strictEqual(refund(9, 5), 4);\n});\n";
+    let twin = |said: &str| format!("const test = require('node:test');\n{said}\n");
+    let make = "make -s -C .. test";
+    let py = [
+        ("def test_other():\n    assert abs(-4) == 4\n", "tested"),
+        // Controls: it has one, or can have it.
+        (PY_TWIN, "beside"),
+        ("from shared import *\n", "beside"),
+    ]
+    .map(|(beside, said)| ([("Makefile", py), ("b/tests/test_app.py", beside)], said));
+    let js_twins = [
+        ("test('login', () => {});", "tested"),
+        ("test('refund', () => {});", "beside"),
+        ("for (const n of all) test(n, () => {});", "beside"),
+        ("test(`re${'fund'}`, () => {});", "beside"),
+        ("require('../../shared/tests.js')(test);", "beside"),
+    ]
+    .map(|(beside, said)| (twin(beside), said));
+    let js = js_twins.each_ref().map(|(beside, said)| {
+        let files = [
+            ("Makefile", &*js),
+            ("a/tests/test_app.py", ""),
+            ("a/src/shop.js", "exports.refund = (a, b) => a - b;\n"),
+            ("a/test/index.test.js", own),
+            ("b/test/index.test.js", beside),
+        ];
+        (files, *said)
+    });
+    let py = py.iter().map(|(files, said)| (make, &files[..], *said));
+    let js = js
+        .iter()
+        .map(|(files, said)| ("TAP=1 make -s -C .. test", &files[..], *said));
+    check_remarks(&py.chain(js).collect::<Vec<_>>());
 }
 
 // A `rootdir` below `/tmp` that is gone was taken for a directory of this
@@ -890,16 +1009,34 @@ fn make_has_a_remark_when_what_it_reads_can_lead_to_a_directory_beside() {
 #[test]
 fn a_rootdir_of_a_container_is_not_one_that_is_gone() {
     let v = |rest: &str| format!("V={GONE} {rest}");
-    let commands = ["docker run img pytest -v", "sh d.sh", "sh e.sh"].map(v);
+    let commands = [
+        "docker run img pytest -v",
+        "sh d.sh",
+        "sh e.sh",
+        "sh sudo.sh",
+        "sh word.sh",
+    ]
+    .map(v);
     let files = [
         ("a/d.sh", "docker run img pytest -v\n"),
         ("a/e.sh", "pytest -v\n"),
+        (
+            "a/sudo.sh",
+            "set -e; sudo -E A=1 docker run img pytest -v\n",
+        ),
+        // No command: what `echo` prints.
+        (
+            "a/word.sh",
+            "echo \"act on a copy, no docker\"\npytest -v\n",
+        ),
     ];
-    let [direct, script, here] = &commands;
+    let [direct, script, here, sudo, word] = &commands;
     check_remarks(&[
         (direct, &files, "beside"),
         (script, &files, "beside"),
         (here, &files, "gone"),
+        (sudo, &files, "beside"),
+        (word, &files, "gone"),
     ]);
 }
 

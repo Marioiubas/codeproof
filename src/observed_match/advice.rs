@@ -44,7 +44,7 @@ impl Runners {
     /// See [`Matches::may_be_beside`]: of a test that `unittest -v` or
     /// `minitest -v` names.
     pub(crate) fn may_be_beside(&self, test: &TestCase) -> bool {
-        language(test).is_some_and(|lang| self.outside.may_be_beside(&test.file, lang))
+        language(test).is_some_and(|lang| self.outside.may_be_beside(test, lang))
     }
 
     /// See [`Outside::may_be_elsewhere`].
