@@ -1111,13 +1111,32 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **The reviews found seven highs that fixes had brought in,** all of them credit for tests that check nothing. They were fixed before the sets were joined.
 - **The fixes are large again:** about 10,000 lines of source.
 - **Behaviour that is stricter than in rc.11** is listed under "Changed" in the changelog. The ones most likely to need action: skipped tests that a requirement names, checkers in the command that mutation runs, one run for two members, and a new baseline for `codeproof compare`.
-- **Follow-up audit of rc.12, soak and external review:** not started.
+- **Follow-up audit of rc.12:** done; it did not meet criterion 1 either (rc.13). Soak and external review: not started.
+
+### v1.0.0-rc.13: Eleventh audit closure
+
+**Theme.** Close the follow-up audit of rc.12 that 1.0 criterion 1 asks for.
+
+**Deliverables**
+- An audit over the same four areas, run against rc.12, with the severities of the audits before and an independent verifier per area.
+- Every confirmed high fixed with a regression test; every medium fixed or documented.
+- An independent review of each set of fixes, and of all of them together.
+
+**Acceptance criteria.** Requirement CP-80 and [AUDIT_1.0_RC12.md](AUDIT_1.0_RC12.md): no confirmed high is left open.
+
+**Status: shipped.** Deviations:
+- **rc.12 did not meet criterion 1.** Five highs were confirmed, all at the lower edge of "high" and all older than rc.12.
+- **The number of highs is 7, 11, 19, 17, 17, 11, 9, 7, 8, 4, 5.**
+- **The reviews of the fixes found six highs that fixes had brought in, and five of rc.12 that the audit had not seen.** Five of the six came from one rule, on failures that a test only stores; it was replaced by one that never gives full credit. All are fixed.
+- **The fixes are smaller than those of rc.12,** about 5,700 lines of source against 10,000, but larger than the 600 per set that were aimed for.
+- **Behaviour that is stricter than in rc.12** is listed under "Changed" in the changelog.
+- **Follow-up audit of rc.13, soak and external review:** not started.
 
 ### 1.0 criterion → version
 
 | 1.0 criterion | Work in |
 |---|---|
-| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19), rc.5 (17), rc.6 (17), rc.7 (11), rc.9 (9), rc.10 (7), rc.11 (8) and rc.12 (4); open until a follow-up audit finds no high |
+| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19), rc.5 (17), rc.6 (17), rc.7 (11), rc.9 (9), rc.10 (7), rc.11 (8), rc.12 (4) and rc.13 (5); open until a follow-up audit finds no high |
 | 2. Stable contracts | 0.35 (schemas, deprecation, API surface); frozen in rc.1 |
 | 3. Accuracy, honestly reported | 0.36 (every rule measured), 0.37 (parity, external held-out corpus) |
 | 4. Scale | 0.28/0.29 (met for cold and warm scans); 0.37 (warm index reuse); 0.38 (deterministic output on three platforms) |
