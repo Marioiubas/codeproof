@@ -66,6 +66,10 @@ pub(crate) struct Judged {
     pub test: Option<String>,
     /// Rust: a macro that expands to nothing it is given.
     pub drops: bool,
+    /// Rust: what each arm of a macro does, where it has several.
+    pub arms: Vec<Judged>,
+    /// Rust: an arm that hands on to its macro.
+    pub again: bool,
 }
 
 /// Go: the type of testify's assertion objects.
@@ -3498,7 +3502,7 @@ impl<'s> Reader<'s> {
             }
             "call_expression" => {
                 let callee = short(self.field(n, "function"));
-                let callee = callee.split("::<").next().unwrap_or("").to_string();
+                let callee = super::helpers::without_turbofish(&callee);
                 let args = n.child_by_field_name("arguments");
                 self.call(n, Some(callee), ANY, self.handed(args, false), at);
             }

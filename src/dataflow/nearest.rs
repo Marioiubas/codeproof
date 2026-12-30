@@ -2876,6 +2876,10 @@ struct Reached {
     hands: Vec<usize>,
     /// Both.
     leads: Vec<usize>,
+    /// Rust: a macro, by its arms. Which of them a call takes is not looked
+    /// at, so it asserts if as many do: all that do not hand on to another.
+    needs: usize,
+    again: bool,
 }
 
 /// What each call of each file comes to. `by_name` says, for a callee of a
@@ -3042,13 +3046,26 @@ pub(crate) fn verdicts<'a>(
         let expands = rust && e.called[d.0 as usize][d.1 as usize].ends_with('!');
         let by_macro = rust && handed || expands && e.is_product(d);
         e.reads_tested.set(by_macro);
-        let Some(j) = &def.judged else {
+        let Some(mut j) = def.judged.as_ref() else {
             reached.push(Reached::default());
             continue;
         };
+        if let Some((GROUP, arm)) = me {
+            j = &j.arms[arm as usize];
+        } else if !j.arms.is_empty() {
+            let arms = (0..j.arms.len()).map(|a| (d, Some((GROUP, a as u32))));
+            let arms: Vec<usize> = arms.map(|n| id_given(n, &|_| false, &mut nodes)).collect();
+            reached.push(Reached {
+                needs: j.arms.iter().filter(|a| !a.again).count(),
+                calls: arms.clone(),
+                ways: arms,
+                ..Reached::default()
+            });
+            continue;
+        }
         let from = From {
             at: (d.0, def.scope),
-            me,
+            me: me.filter(|m| m.0 != GROUP),
         };
         if !def.decorators.is_empty() && e.swallowed(d) {
             reached.push(Reached {
@@ -3066,6 +3083,7 @@ pub(crate) fn verdicts<'a>(
                 || handed && j.by_small
                 || j.named.iter().any(|c| other(&c)),
             fails: j.ways.as_ref().is_none_or(|w| w.contains(BY_ITSELF)),
+            again: j.again,
             open: j.leaves || !j.suite.is_empty() && !by_suite || given_calls.contains(&d),
             ..Reached::default()
         };
@@ -3144,7 +3162,14 @@ pub(crate) fn verdicts<'a>(
                 if j.test.is_none() && test_at(n.0).is_some() {
                     continue;
                 }
+                let tested = expands && n.0.0 != GROUP && e.is_product(n.0);
                 let n = id_given(n, &given, &mut nodes);
+                // Whether that is a check or the code's own condition for
+                // going on, only its author knows.
+                if tested && !callee.ends_with('!') && !macros::is_named(callee) {
+                    r.hands.push(n);
+                    continue;
+                }
                 r.calls.push(n);
                 if way || plain {
                     r.ways.push(n);
@@ -3185,17 +3210,19 @@ pub(crate) fn verdicts<'a>(
     let fails = spread(
         &reached,
         |r| r.fails,
-        |r| &r.ways,
+        |r| (0, &r.ways),
         |n| !reached[n].swallowed,
     );
     let checks = |r: &Reached| r.asserts || r.named.iter().any(|n| fails[*n]);
-    let asserts = spread(&reached, checks, |r| &r.calls, |n| fails[n]);
-    let left = |r: &Reached| r.open || r.hands.iter().any(|n| asserts[*n]);
+    let asserts = spread(&reached, checks, |r| (r.needs, &r.calls), |n| fails[n]);
+    let any = |all: &Vec<usize>| all.iter().any(|n| asserts[*n]);
+    let some = |r: &Reached| r.needs > 0 && any(&r.calls);
+    let left = |r: &Reached| r.open || any(&r.hands) || some(r);
     // What is handed over runs as well, for all that is known.
     for r in &mut reached {
         r.leads = r.calls.iter().chain(&r.hands).copied().collect();
     }
-    let open = spread(&reached, left, |r| &r.leads, |_| true);
+    let open = spread(&reached, left, |r| (0, &r.leads), |_| true);
     let mut out: Vec<Verdicts> = files.iter().map(|_| Verdicts::new()).collect();
     for (file, c, found, certain, given, own) in calls {
         // A generator that nobody asks for a value runs nothing; and a test
@@ -3213,7 +3240,8 @@ pub(crate) fn verdicts<'a>(
         // A macro that may check something in a way that is not seen.
         if is_macro(file, c) && !v.asserts && (v.fails || found.iter().any(|n| open[*n])) {
             let named = |d: DefRef| macros::is_named(e.called[d.0 as usize][d.1 as usize]);
-            if macros::is_named(&c.callee) || found.iter().any(|n| named(nodes[*n].0.0)) {
+            let tells = |n: &usize| named(nodes[*n].0.0) || some(&reached[*n]);
+            if macros::is_named(&c.callee) || found.iter().any(tells) {
                 guesses.push((file, c.span));
             }
             continue;
@@ -3376,16 +3404,19 @@ pub(crate) fn alone(defs: &Defs, by_name: &dyn Fn(&str) -> bool) -> Verdicts {
 }
 
 /// The bodies for which `by_itself` holds, and all that call one through
-/// `calls`, as long as `may` holds of them.
+/// `calls`, or as many as they need, as long as `may` holds of them.
 fn spread(
     all: &[Reached],
     by_itself: impl Fn(&Reached) -> bool,
-    calls: impl Fn(&Reached) -> &Vec<usize>,
+    calls: impl Fn(&Reached) -> (usize, &Vec<usize>),
     may: impl Fn(usize) -> bool,
 ) -> Vec<bool> {
     let mut callers: Vec<Vec<usize>> = all.iter().map(|_| Vec::new()).collect();
+    let mut needs = vec![0; all.len()];
     for (i, r) in all.iter().enumerate() {
-        for c in calls(r) {
+        let (needed, calls) = calls(r);
+        needs[i] = needed;
+        for c in calls {
             callers[*c].push(i);
         }
     }
@@ -3399,7 +3430,8 @@ fn spread(
     }
     while let Some(i) = open.pop() {
         for c in std::mem::take(&mut callers[i]) {
-            if !holds[c] && may(c) {
+            needs[c] -= usize::from(needs[c] > 0 && !all[i].again);
+            if needs[c] == 0 && !holds[c] && may(c) {
                 holds[c] = true;
                 open.push(c);
             }

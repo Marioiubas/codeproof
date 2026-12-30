@@ -2758,34 +2758,43 @@ fn rust_expansion(arm: Node<'_>, source: &str) -> Option<(String, bool)> {
     Some((out + "\n}", given))
 }
 
-/// What a macro does, by the code that judges a function: see
-/// [`rust_expansion`]. It `leaves` open what an arm does that is no code when
-/// it is read like that, and what the whole does where one arm can fail and
-/// another cannot: which of them a call takes is not looked at.
+/// How much of a file's macros is read as code: what is none takes long.
+const MOST_EXPANDED: usize = 32 * 1024;
+
+/// What a macro does: each of its arms by the code that judges a function, see
+/// [`rust_expansion`]. An arm `leaves` open what it does that is no code when
+/// it is read like that; `left` is how much of such the file may still have.
 fn rust_macro(
     definition: Node<'_>,
     source: &str,
     own: &BTreeSet<&str>,
     h: &FileHelpers,
     settings: &FileHelpers,
+    left: &mut usize,
 ) -> Judged {
-    let mut all = Judged {
-        drops: true,
-        ..Judged::default()
-    };
-    let mut ways = BTreeSet::new();
-    let (mut some, mut none) = (false, false);
+    let name = definition.child_by_field_name("name");
+    let name = name.map_or("", |n| node_text(n, source));
+    let (mut arms, mut ends) = (Vec::new(), Vec::new());
     let mut w = definition.walk();
     for arm in definition.named_children(&mut w) {
         let Some((text, given)) = rust_expansion(arm, source) else {
             continue;
         };
-        all.drops &= !given;
-        let tree = crate::analyzer::parse_guarded(crate::language::Language::Rust, &text);
-        let tree = tree.ok().filter(|t| !t.root_node().has_error());
+        let tree = (text.len() <= *left)
+            .then(|| crate::analyzer::parse_guarded(crate::language::Language::Rust, &text).ok());
+        let tree = tree.flatten().filter(|t| !t.root_node().has_error());
         let f = tree.as_ref().and_then(|t| t.root_node().named_child(0));
         let Some(body) = f.and_then(|f| f.child_by_field_name("body")) else {
-            all.leaves = true;
+            *left = left.saturating_sub(text.len());
+            let word =
+                |t: &str| t.rsplit(|c: char| c != '_' && !c.is_alphanumeric()).next() == Some(name);
+            arms.push(Judged {
+                leaves: true,
+                again: text.split('!').any(word),
+                ways: Some(BTreeSet::new()),
+                drops: !given,
+                ..Judged::default()
+            });
             continue;
         };
         let family = super::assertion::Family::Rust;
@@ -2795,47 +2804,83 @@ fn rust_macro(
             let name = c.strip_suffix('!').map(base_name);
             name.is_some_and(|n| crate::index::rust_mod::INERT_MACROS.contains(&n))
         };
-        found.ways.retain(|c| !inert(c));
-        found.calls.retain(|(c, _)| !inert(c));
+        // No call that compiles takes that one.
+        if found.calls.iter().any(|(c, _)| c == "compile_error!") {
+            continue;
+        }
+        let itself = |c: &str| c.trim_start_matches("crate::").strip_suffix('!') == Some(name);
+        let again = found.calls.iter().any(|(c, _)| itself(c));
+        found.ways.retain(|c| !inert(c) && !itself(c));
+        found.calls.retain(|(c, _)| !inert(c) && !itself(c));
         // `return Err(…)` ends the test, and `$e.unwrap()` asks what it is
         // given. An error that is its value is the caller's to look at.
         let error = crate::analyzer::rust::gives_errors(body, &text, h);
+        let returns = error
+            && crate::analyzer::common::descendants(body)
+                .iter()
+                .any(|n| n.kind() == "return_expression" && node_text(*n, &text).contains("Err"));
         let fails = |c: &str| match base_name(c) {
-            "abort" | "exit" | "panic_any" | "resume_unwind" | "todo!" | "unimplemented!" => true,
+            "abort" | "exit" => {
+                c.contains("process::") || !c.contains([':', '.']) && text.contains("process::")
+            }
+            "panic_any" | "resume_unwind" | "todo!" | "unimplemented!" => true,
             "unwrap" | "expect" | "unwrap_err" | "expect_err" => c.contains(GIVEN),
             _ => false,
         };
-        let itself = found.asserts_itself
-            || error && text.contains("return")
-            || found.calls.iter().any(|(c, _)| fails(c));
-        all.asserts |= itself;
+        let asserts = found.asserts_itself || returns || found.calls.iter().any(|(c, _)| fails(c));
         // A `fn` that it brings along and calls is no definition of the file.
         let inner = text.split("fn ").filter_map(|t| t.split(['(', '<']).next());
         let inner: BTreeSet<&str> = inner.skip(2).collect();
         let calls_inner = found.calls.iter().any(|(c, _)| inner.contains(c.as_str()));
-        all.leaves |= calls_inner || error && !itself;
-        if itself {
-            ways.insert(BY_ITSELF.to_string());
+        if asserts {
+            found.ways.insert(BY_ITSELF.to_string());
         }
-        // `() => {}` ends what calls itself.
-        match itself || error || !found.ways.is_empty() || !found.calls.is_empty() {
-            true => some = true,
-            false => none |= node_text(arm, source).contains('$'),
-        }
-        ways.extend(found.ways);
-        all.named.extend(found.named);
-        all.calls.extend(found.calls);
-    }
-    if some && none {
-        all = Judged {
-            leaves: true,
-            drops: all.drops,
+        let hollow = !again && !error && found.ways.is_empty() && found.calls.is_empty();
+        let one = Judged {
+            asserts,
+            leaves: calls_inner || error && !asserts,
+            ways: Some(found.ways),
+            named: found.named,
+            calls: found.calls,
+            drops: !given,
+            again,
             ..Judged::default()
         };
-        ways = BTreeSet::from([BY_ITSELF.to_string()]);
+        match hollow && !node_text(arm, source).contains('$') {
+            true => ends.push(one),
+            false => arms.push(one),
+        }
     }
-    all.ways = Some(ways);
-    all
+    // `() => {}` ends what calls itself.
+    if !arms.iter().any(|a| a.again) {
+        arms.extend(ends);
+    }
+    match arms.len() {
+        1 => arms.remove(0),
+        _ => Judged {
+            drops: arms.iter().all(|a| a.drops),
+            ways: Some(BTreeSet::new()),
+            arms,
+            ..Judged::default()
+        },
+    }
+}
+
+/// A path without the types it is given: `Same::<i64>::new` is `Same::new`.
+pub(crate) fn without_turbofish(path: &str) -> String {
+    let (mut out, mut depth) = (String::new(), 0usize);
+    for (i, part) in path.split("::<").enumerate() {
+        depth += usize::from(i > 0);
+        for c in part.chars() {
+            match c {
+                _ if depth == 0 => out.push(c),
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// Before the name of what a macro is given, in what it expands to.
@@ -2880,9 +2925,10 @@ fn rust_body(
         {
             let written = as_written(node_text(callee, source));
             let base = base_name(&written);
-            let whole = written.split("::<").next().unwrap_or(&written);
             if n.kind() == "call_expression" {
-                found.calls.insert((whole.to_string(), super::defs::ANY));
+                found
+                    .calls
+                    .insert((without_turbofish(&written), super::defs::ANY));
                 found.may_fail(&written, rust_asserts_at(n, source, own, libs));
                 if own.contains(base) {
                     if base.starts_with("assert") || base.starts_with("expect_") {
@@ -2919,8 +2965,7 @@ fn rust_body(
                     }
                     (_, Some(f)) => {
                         let f = as_written(node_text(f, source));
-                        let f = f.split("::<").next().unwrap_or(&f);
-                        found.named.insert(f.to_string());
+                        found.named.insert(without_turbofish(&f));
                     }
                 }
             }
@@ -2982,6 +3027,7 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut stack = vec![root];
     let mut judged = BTreeMap::new();
     let mut plain = BTreeSet::new();
+    let mut left = MOST_EXPANDED;
     while let Some(n) = stack.pop() {
         match n.kind() {
             "function_item" => {
@@ -3080,7 +3126,10 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     }) {
                         h.asserting_macros.insert(name.clone());
                     }
-                    judged.insert(n.start_byte(), rust_macro(n, source, &own, &h, &none));
+                    judged.insert(
+                        n.start_byte(),
+                        rust_macro(n, source, &own, &h, &none, &mut left),
+                    );
                     h.note_ways(&format!("{name}!"), ways);
                 }
             }

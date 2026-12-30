@@ -8,8 +8,9 @@
 //! outside the project, or is the language's own, keeps the credit of its
 //! name. So does what leads into the project and is not found, and what may
 //! check something in a way that is not seen; the report then says that this
-//! is not known ([`Verdict::guess`]). Not looked at: which arm a call takes,
-//! and that a macro uses those of the file it is called in.
+//! is not known ([`Verdict::guess`]). Which arm a call takes is not looked at:
+//! where one can fail and another cannot, that is not known either. Nor is that
+//! a macro uses those of the file it is called in.
 
 use super::*;
 use crate::dataflow::helpers::{GIVEN, rust_assertion_macro};
@@ -160,7 +161,7 @@ impl<'a> Engine<'a> {
             return named;
         }
         // `use shop::*;`
-        for i in imports("*").filter(|i| !is_of_type(&i.spec)) {
+        for i in imports("*") {
             let Lead::In(modules) = self.lead((file, 0), &i.spec, hops, Some(i)) else {
                 continue;
             };
@@ -354,9 +355,4 @@ impl<'a> Engine<'a> {
 /// Whether a macro or a function is named as an assertion.
 pub(super) fn is_named(callee: &str) -> bool {
     rust_assertion_macro(last_segment(callee.trim_end_matches('!')))
-}
-
-/// `use Status::*;`: the variants of a type.
-fn is_of_type(path: &str) -> bool {
-    last_segment(path).starts_with(char::is_uppercase)
 }

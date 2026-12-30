@@ -409,6 +409,30 @@ fn a_macro_of_the_code_under_test_is_no_assertion() {
     );
 }
 
+// @req(CP-80)
+// The same in a test beside the code: that a macro of the code under test
+// comes to a condition of that code was a check when both are in one file.
+#[test]
+fn a_macro_beside_its_test_is_no_assertion_either() {
+    let code = "pub fn charge(n: i64) -> i64 { if n < 0 { panic!(\"negative\") } n * 2 }\nmacro_rules! price {\n    ($n:expr) => { charge($n) };\n}\nmacro_rules! same {\n    ($g:expr, $w:expr) => { assert_eq!($g, $w) };\n}\n";
+    let own = "macro_rules! twice {\n    ($g:expr) => { assert_eq!(charge($g), 2 * $g) };\n}";
+    each(
+        [
+            ("", "let _ = price!(5);", EMPTY),
+            ("", "assert_eq!(price!(5), 10);", ""),
+            ("", "same!(charge(5), 10);", ""),
+            (own, "twice!(5);", ""),
+        ]
+        .map(|(top, call, want)| {
+            let test = format!(
+                "{code}#[cfg(test)]\nmod tests {{\nuse super::*;\n{top}\n#[test]\nfn doubles() {{\n    {call}\n}}\n}}\n"
+            );
+            let of = files(&[("Cargo.toml", &package("shop", "")), ("src/lib.rs", &test)]);
+            (call.to_string(), of, want)
+        }),
+    );
+}
+
 /// A crate that has the dependencies, with one test.
 fn with_itertools(library: &str, module: &str, top: &str, call: &str) -> Files {
     let test = format!(
@@ -520,6 +544,31 @@ fn nunit_waits_for_its_own_assertions() {
         method,
     );
     cases.push(("MSTest".into(), mstest, EMPTY));
+    // Which library it is, the attributes and the directives say, and no
+    // comment or alias.
+    let method = "public void T() => Assert.ThrowsAsync<ArgumentException>(() => Pay.Out(-1));";
+    let global = "System.Text";
+    for (using, attribute, want) in [
+        (global, "Test", ""),
+        (global, "Test, Category(\"x\")", ""),
+        (global, "TestCaseSource(nameof(All))", ""),
+        (global, "Fact", EMPTY),
+        (
+            "System.Text;\n/*\nusing NUnit.Framework;\n*/",
+            "Fact",
+            EMPTY,
+        ),
+        (
+            "System.Text;\n/*\nusing NUnit.Framework;\n*/",
+            "Theory",
+            EMPTY,
+        ),
+        ("NUnit.Framework;\nusing X = Xunit", "Test", ""),
+        ("NUnit.Framework;\nusing Xunit", "Fact", EMPTY),
+    ] {
+        let of = csharp(using, attribute, method);
+        cases.push((format!("{using} [{attribute}]"), of, want));
+    }
     // A helper of the project's that gives a task is still not waited for.
     let method = "public void T() => ChecksAsync();\n    private async Task ChecksAsync() { Assert.That(await Pay.Out(1), Is.EqualTo(1)); }";
     let own = csharp("NUnit.Framework", "Test", method);
@@ -786,6 +835,190 @@ mod told {
                 assert!(is_told(&of), "no Cargo.toml");
             }
         }
+    }
+
+    /// Whether a test with this call counts, and whether the report says that
+    /// it does so by a name.
+    fn outcome(of: &Files) -> &'static str {
+        let r = verified(of);
+        let told = |l: &String| l.contains("was not found or not followed");
+        match (r.total_assertions, r.limitations.iter().any(told)) {
+            (0, _) => "refused",
+            (_, true) => "told",
+            _ => "credited",
+        }
+    }
+
+    /// `left!` by the library itself or by `test-support`, called by a test.
+    fn outcomes(library: bool, cases: &[(&str, &str, &str)]) {
+        let mut wrong = Vec::new();
+        for (arms, more, want) in cases {
+            let text = format!("#[macro_export]\nmacro_rules! assert_left {{ {arms} }}\n{more}\n");
+            let (name, support) = match library {
+                true => ("shop", ""),
+                false => ("test_support", text.as_str()),
+            };
+            let call = format!("{name}::assert_left!(got, 300);");
+            let mut of = workspace(support, "", "// @req(R1)", &call);
+            let test = &mut of.last_mut().unwrap().1;
+            *test = test.replace("@req(R1)\n\n", "@req(R1)\n");
+            if library {
+                let at = of.iter_mut().find(|f| f.0 == "shop/src/lib.rs");
+                at.unwrap().1 += &text;
+            }
+            let got = outcome(&of);
+            if got != *want {
+                wrong.push(format!("{arms} {more}: want {want}, got {got}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    // @req(CP-80)
+    // The arms of a macro were judged together, so that one which checks
+    // credited a call of another that only calls something: which arm a call
+    // takes is not looked at, and the report says so.
+    #[test]
+    fn each_arm_of_a_macro_is_judged_by_itself() {
+        let hollow = "#[macro_export]\nmacro_rules! noop { ($($t:tt)*) => {}; }\npub fn less(g: i64, w: i64) -> i64 { g - w }";
+        let real = "($g:expr, $w:expr, $($m:tt)+) => { assert_eq!($g, $w, $($m)+) };";
+        let mut arms = Vec::new();
+        for body in [
+            "drop(($g, $w));",
+            "std::hint::black_box(($g, $w));",
+            "let _ = $g.max($w);",
+            "$crate::noop!($g, $w);",
+            "let _ = $crate::less($g, $w);",
+            "$crate::assert_left!(@x $g, $w)",
+        ] {
+            let one = format!(
+                "($g:expr, $w:expr) => {{ {body} }}; (@x $g:expr, $w:expr) => {{ drop(($g, $w)) }};"
+            );
+            arms.push((one.clone(), "refused"));
+            arms.push((format!("{one} {real}"), "told"));
+        }
+        for (first, want) in [
+            // One that hands on to another arm, and one that ends that.
+            (
+                "($g:expr, $w:expr) => { $crate::assert_left!($g, $w, \"left\") };",
+                "credited",
+            ),
+            (
+                "($g:expr, $w:expr) => { let g = $g; $crate::assert_left!(g, $w, \"left\") };",
+                "credited",
+            ),
+            (
+                "() => {}; ($g:expr, $w:expr) => { assert_eq!($g, $w); $crate::assert_left!() };",
+                "credited",
+            ),
+            (
+                "($g:expr, $w:expr) => { panic!(\"{} {}\", $g, $w) };",
+                "credited",
+            ),
+            (
+                "($g:expr) => { compile_error!(\"two values\") };",
+                "credited",
+            ),
+            // One that is no code by itself, and what it hands on to.
+            (
+                "($($i:tt)* => $($o:tt)*) => { fn both() { $($i)* $($o)* } $crate::assert_left!($($i)*) };",
+                "credited",
+            ),
+            ("($($i:tt)* => $($o:tt)*) => { $($i)* $($o)* };", "told"),
+            // A call could take this one.
+            ("() => {};", "told"),
+        ] {
+            arms.push((format!("{first} {real}"), want));
+        }
+        let cases = arms.iter().map(|(a, want)| (a.as_str(), hollow, *want));
+        let cases: Vec<_> = cases.collect();
+        outcomes(false, &cases);
+        // Whatever its name is.
+        let own = "macro_rules! left { ($g:expr) => { drop($g) }; ($g:expr, $w:expr) => { assert_eq!($g, $w) }; }";
+        for (own, want) in [
+            (own.to_string(), "told"),
+            (own.replace("drop($g)", "left!($g, 3)"), "credited"),
+        ] {
+            let of = workspace("", "", &format!("{own}\n// @req(R1)"), "left!(got, 300);");
+            let of = of
+                .into_iter()
+                .map(|(p, t)| (p, t.replace("@req(R1)\n\n", "@req(R1)\n")));
+            assert_eq!(outcome(&of.collect()), want, "{own}");
+        }
+    }
+
+    // @req(CP-80)
+    // How a macro fails was read from words: `exit` and `abort` of anything,
+    // `return` in a comment, and a path only up to the types it is given.
+    // And the code under test can fail for a reason of its own.
+    #[test]
+    fn what_a_macro_fails_by_is_its_own() {
+        let arm = |body: &str| format!("($g:expr, $w:expr) => {{ {body} }};");
+        let same = |body: &str| {
+            format!(
+                "pub struct Same<T>(T);\nimpl Same<i64> {{ pub fn same(g: i64, w: i64) {{ {body} }} }}"
+            )
+        };
+        let (real, none) = (same("assert_eq!(g, w);"), same("let _ = g == w;"));
+        let exits = "pub mod rt { pub fn exit(n: i64) { println!(\"{n}\"); } pub struct Job; impl Job { pub fn abort(&self) { println!(\"x\"); } } }";
+        let long = format!("/*{}*/ assert_eq!($g, $w);", " ".repeat(40_000));
+        let cases = [
+            (
+                "$crate::Same::<i64>::same($g, $w);",
+                real.as_str(),
+                "credited",
+            ),
+            ("$crate::Same::<i64>::same($g, $w);", &none, "refused"),
+            ("if $g != $w { std::process::exit(1) }", "", "credited"),
+            (
+                "use std::process::abort; if $g != $w { abort() }",
+                "",
+                "credited",
+            ),
+            ("$crate::rt::exit($g - $w);", exits, "told"),
+            (
+                "/* no early return */ if $g == $w { Ok(()) } else { Err(()) }",
+                "",
+                "told",
+            ),
+            (
+                "let f = |g: i64| { return g; }; if f($g) == $w { Ok(()) } else { Err(()) }",
+                "",
+                "told",
+            ),
+            (
+                "if $g != $w { return Err(\"left\".into()); }",
+                "",
+                "credited",
+            ),
+            (&long, "", "told"),
+        ];
+        let cases = cases.map(|(body, more, want)| (arm(body), more, want));
+        outcomes(
+            false,
+            &cases
+                .each_ref()
+                .map(|(a, more, want)| (a.as_str(), *more, *want)),
+        );
+        let pay = "pub fn pay(n: i64) { assert!(n > 0, \"bad input\"); }";
+        let named = "pub fn assert_same(g: i64, w: i64) { if g != w { panic!(\"left\") } }";
+        let cases = [
+            ("let _ = $w; $crate::pay($g);", pay, "told"),
+            (
+                "let _ = $w; $crate::pay($g);",
+                "pub fn pay(_: i64) {}",
+                "refused",
+            ),
+            ("$crate::assert_same($g, $w);", named, "credited"),
+            ("$crate::pay($g); assert_eq!($g, $w);", pay, "credited"),
+        ];
+        let cases = cases.map(|(body, more, want)| (arm(body), more, want));
+        outcomes(
+            true,
+            &cases
+                .each_ref()
+                .map(|(a, more, want)| (a.as_str(), *more, *want)),
+        );
     }
 }
 

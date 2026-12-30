@@ -100,8 +100,8 @@ pub(crate) fn given<'t>(body: Node<'t>, source: &str, rust: bool) -> Given {
                 match wraps(text(f)) {
                     true => go(n.child_by_field_name("arguments")),
                     false => {
-                        let f = as_written(text(f));
-                        calls.extend(f.split("::<").next().map(|f| (f.to_string(), by)));
+                        let f = super::helpers::without_turbofish(&as_written(text(f)));
+                        calls.push((f, by));
                     }
                 }
                 let on = f.child_by_field_name("value");
