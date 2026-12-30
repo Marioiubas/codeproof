@@ -43,3 +43,7 @@ jobs:
   #       with:
   #         mode: verify
   #         fail-on: inconclusive
+  #
+  # The pull request brings its own codeproof.toml, which says what is run. A
+  # policy for `codeproof gate` should have it under `[protect] paths`:
+  # docs/EVIDENCE_INTEGRITY.md, "What to protect".

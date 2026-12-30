@@ -911,6 +911,61 @@ pub(crate) fn unseen_requirements(
     }
 }
 
+/// The verifications that passed although no test ran, each with whether the
+/// policy relies on it.
+///
+/// The rule: `software.verification` counts if a run of the tests, or of a
+/// contract, is in the report. `verify --skip-tests` passes on the source
+/// alone, and so did a project without a test command before 1.0.0-rc.14. A
+/// rule that takes this has said so with `kinds = ["static"]`; one about
+/// `static.findings` asks for no run in the first place.
+pub(crate) fn without_a_run(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<(bool, String)> {
+    let software = |r: &&AcceptanceReport| r.subject.kind == SubjectKind::Software;
+    let is_about = |r: &&Rule| {
+        let of_software = r.subject.is_none_or(|k| k == SubjectKind::Software);
+        of_software
+            && Glob::new(&r.checks).is_ok_and(|g| g.compile_matcher().is_match(VERIFICATION))
+    };
+    let about: Vec<&Rule> = policy.rules.iter().filter(is_about).collect();
+    let mut out = Vec::new();
+    for rep in reports.iter().filter(software) {
+        let mut all = rep.checks.iter();
+        let Some(whole) = all.find(|c| {
+            c.id == VERIFICATION && matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info)
+        }) else {
+            continue;
+        };
+        let has = |of: &dyn Fn(&Check) -> bool| rep.checks.iter().any(of);
+        // Every report of `verify` has the findings, and only one with a run
+        // has the suite. Those that an earlier release converted say
+        // `observed` in any case.
+        let ran = has(&|c| c.id == "tests.suite")
+            || has(&|c| c.id.starts_with("contract.") && c.verdict != CheckVerdict::Inconclusive)
+            || !has(&|c| c.id == "static.findings");
+        let is_static = whole.kind == EvidenceKind::Static;
+        if ran && !is_static {
+            continue;
+        }
+        let takes = |r: &&Rule| r.kinds.contains(&EvidenceKind::Static);
+        let who = match about.iter().find(|r| !takes(r)) {
+            Some(r) => format!("rule `{}` relies on it", r.id),
+            None if !about.is_empty() => continue,
+            None if policy.policy.require_all_checks_pass => {
+                "`require_all_checks_pass` relies on it".to_string()
+            }
+            None => "no rule asks for it".to_string(),
+        };
+        out.push((
+            !who.starts_with("no rule"),
+            format!(
+                "`{VERIFICATION}` of {} passed, but no test was seen to run: the verdict is about the source alone, and {who}. Run `codeproof verify` with a `test_command` that runs the tests, or accept it in a rule about `{VERIFICATION}` with `kinds = [\"static\"]`",
+                rep.subject.name
+            ),
+        ));
+    }
+    out
+}
+
 /// Whether the policy looks at a check of `report` whose id begins with
 /// `prefix`.
 pub(crate) fn asks_for(policy: &Policy, report: &AcceptanceReport, prefix: &str) -> bool {

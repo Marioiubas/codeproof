@@ -1543,6 +1543,30 @@ fn decide_inner(
         reasons.extend(relied_on.map(|why| format!("strict acceptance: {why}")));
         warnings.extend(unseen.not_asked);
     }
+    let mut any_not_run = false;
+    for (relied_on, why) in super::policy::without_a_run(&policy.policy, reports) {
+        if strict && relied_on {
+            any_not_run = true;
+            reasons.push(format!("strict acceptance: {why}"));
+        } else {
+            warnings.push(why);
+        }
+    }
+    // What is run, and what counts, is the choice of that file.
+    if strict {
+        let is_config = |p: &&String| {
+            let name = p.rsplit('/').next().unwrap_or(p);
+            name.eq_ignore_ascii_case("codeproof.toml") && !protection.protected_changes.contains(p)
+        };
+        let changed = opts.changed_paths.iter().flatten().filter(is_config);
+        let changed: Vec<&str> = changed.map(String::as_str).collect();
+        if !changed.is_empty() {
+            warnings.push(format!(
+                "the change edits {}, which says which tests run and what they have to show, and no path of `[protect]` covers it: add `codeproof.toml` to `[protect] paths`, so that such a change needs an approval",
+                few(&changed)
+            ));
+        }
+    }
     // Nor may what a strict gate refuses pass through a remediation, where the
     // policy asks for one.
     let mut any_lax = false;
@@ -1575,6 +1599,7 @@ fn decide_inner(
         || any_unbound
         || any_low
         || any_unseen
+        || any_not_run
         || any_lax
         || rules.iter().any(|r| r.outcome == RuleOutcome::Unresolved);
     let outcome = if any_violated {

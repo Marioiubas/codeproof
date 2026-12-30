@@ -332,6 +332,15 @@ codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 
 The action installs a release binary, writes the job summary, keeps one sticky PR comment updated (`comment: true`, needs `pull-requests: write`) and exposes `verdict` and `summary` outputs. In `scan` mode on a pull request only findings in changed files, and those the change causes in other files, are reported. See [examples/github-action.yml](examples/github-action.yml) for a complete workflow.
 
+A pull request is judged by the `codeproof.toml` that it brings with it. To have a change of that file approved by somebody, gate with a policy that protects it:
+
+```toml
+[protect]
+paths = ["codeproof.toml"]   # and the files that configure your test runner
+```
+
+Which files those are: [docs/EVIDENCE_INTEGRITY.md](docs/EVIDENCE_INTEGRITY.md#what-to-protect).
+
 ---
 
 ## Contained MCP Server
