@@ -378,7 +378,12 @@ pub(crate) fn run_command_leaving_out(
     let (out, err) = (recv(out_rx), recv(err_rx));
     let output_truncated = timed_out || out.cut.is_some() || err.cut.is_some();
     let cut = [out.cut, err.cut];
-    let (stdout, stderr) = (out.text, err.text);
+    let copy = isolated_workspace.as_ref().map(|w| w.path());
+    let copy = copy.or(brokered.as_ref().map(|(w, ..)| w.root.as_path()));
+    let [stdout, stderr] = [out.text, err.text].map(|text| match copy {
+        Some(copy) => in_project(text, copy, policy, working_dir, true),
+        None => text,
+    });
     let mut exit_code = if timed_out { -1 } else { exit_code };
     let mut broker_evidence = None;
     if let Some((_, request, res_path)) = &brokered {
@@ -454,6 +459,68 @@ pub(crate) fn run_command_leaving_out(
             .map(Workspace::Isolated)
             .or(brokered.map(|(ws, _, _)| Workspace::Staged(ws))),
     ))
+}
+
+/// What a run in a copy of the project printed, or a path in a results file, with
+/// the paths of the project itself: those below the copy, or below the place
+/// where a container has it. A path that is elsewhere stays as it is.
+///
+/// A space, a colon, a quote or a bracket ends a path; any other character makes
+/// it a longer name (`/workspace2`, `/workspace@2`). In a line of JSON or XML on the
+/// console the root is written as that has it.
+pub(crate) fn in_project(
+    mut text: String,
+    copy: &Path,
+    policy: &ExecutionPolicy,
+    root: &Path,
+    is_console: bool,
+) -> String {
+    let real = crate::paths::canonicalize(copy).unwrap_or_default();
+    let mounted = policy
+        .isolation
+        .as_ref()
+        .filter(|_| policy.mode == ExecutionMode::Isolated);
+    let mounted = Path::new(mounted.map_or("", |c| c.workdir_mount.trim_end_matches('/')));
+    let root = root.to_string_lossy();
+    let json = root.replace('\\', "\\\\").replace('"', "\\\"");
+    let xml = root.replace('&', "&amp;").replace('<', "&lt;");
+    let xml = xml.replace('"', "&quot;");
+    let is_apart = |c: char| c.is_whitespace() || "'\"`()[]{}<>,;|".contains(c);
+    // `/private/var/x` has `/var/x` in it.
+    for from in [real.as_path(), copy, mounted] {
+        let from = from.to_string_lossy();
+        if from.is_empty() || from == root || !text.contains(&*from) {
+            continue;
+        }
+        let mut out = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            let to = match line.trim_start().chars().next().filter(|_| is_console) {
+                Some('{') => json.as_str(),
+                Some('<') => xml.as_str(),
+                _ => &root,
+            };
+            let mut rest = line;
+            while let Some(at) = rest.find(&*from) {
+                let (before, behind) = (&rest[..at], &rest[at + from.len()..]);
+                // `/workspace.` ends a sentence.
+                let ends = |c: char| is_apart(c) || matches!(c, '/' | '\\' | ':');
+                let more = behind.trim_start_matches('.').chars().next();
+                let begins = before.chars().next_back();
+                let is_it =
+                    begins.is_none_or(|c| is_apart(c) || c == '=') || before.ends_with("://");
+                out.push_str(before);
+                out.push_str(if is_it && more.is_none_or(ends) {
+                    to
+                } else {
+                    &from
+                });
+                rest = behind;
+            }
+            out.push_str(rest);
+        }
+        text = out;
+    }
+    text
 }
 
 /// The copy of the tree a command ran in, where it left its files. Removed
@@ -984,6 +1051,53 @@ fn tail_lines(text: &str, max_lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Only whole paths are those of the copy, and only where it is.
+    // @req(CP-80)
+    #[test]
+    fn paths_of_the_copy_are_those_of_the_project() {
+        let d = tempfile::tempdir().unwrap();
+        let copy = d.path().join("ws");
+        std::fs::create_dir(&copy).unwrap();
+        let real = crate::paths::canonicalize(&copy).unwrap();
+        let mut policy = ExecutionPolicy::trusted_local();
+        policy.mode = ExecutionMode::Isolated;
+        policy.isolation = Some(crate::exec::ContainerIsolationConfig::for_image("x"));
+        let root = Path::new("/home/me/app");
+        let at = |p: &Path| p.display().to_string();
+        for (from, is_it) in [
+            (at(&copy), true),
+            (at(&real), true),
+            ("/workspace".to_string(), true),
+            (at(d.path()), false),
+            ("/srv/workspace".to_string(), false),
+            ("/workspace2".to_string(), false),
+            ("/workspace.old".to_string(), false),
+            ("/workspace@2".to_string(), false),
+            ("/workspace~".to_string(), false),
+            ("/home/~/workspace".to_string(), false),
+            ("/data:/workspace".to_string(), false),
+        ] {
+            let to = if is_it { "/home/me/app" } else { &from };
+            let text = |p: &str| format!("rootdir: {p}\n{p}/a.py:3: x\nsee file://{p}/b, {p}.\n");
+            let got = in_project(text(&from), &copy, &policy, root, true);
+            assert_eq!(got, text(to), "{from}");
+        }
+        // JSON and XML write some signs in another way.
+        let text =
+            "{\"at\":\"/workspace/a\"}\n<a at=\"/workspace/a\"/>\n/workspace/a\n".to_string();
+        let odd = Path::new("/C:\\a&\"b");
+        let got = in_project(text, &copy, &policy, odd, true);
+        let want =
+            "{\"at\":\"/C:\\\\a&\\\"b/a\"}\n<a at=\"/C:\\a&amp;&quot;b/a\"/>\n/C:\\a&\"b/a\n";
+        assert_eq!(got, want);
+        let field = in_project("<x>/workspace".into(), &copy, &policy, odd, false);
+        assert_eq!(field, "<x>/C:\\a&\"b");
+        // The broker has it nowhere else.
+        policy.mode = ExecutionMode::Brokered;
+        let kept = in_project("rootdir: /workspace\n".into(), &copy, &policy, root, true);
+        assert_eq!(kept, "rootdir: /workspace\n");
+    }
 
     // @req(CP-66)
     #[test]

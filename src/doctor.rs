@@ -39,13 +39,15 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
                 Some(cfg)
             }
             Ok((cfg, _)) => {
+                let n = cfg.requirements.len();
+                let mut detail = format!("Valid configuration ({n} requirement(s))");
+                for small in cfg.small_percentages() {
+                    detail += &format!(". Warning: {}", small.trim_end_matches('.'));
+                }
                 checks.push(DoctorCheck {
                     name: "codeproof.toml".to_string(),
                     ok: true,
-                    detail: format!(
-                        "Valid configuration ({} requirement(s))",
-                        cfg.requirements.len()
-                    ),
+                    detail,
                 });
                 Some(cfg)
             }

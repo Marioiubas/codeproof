@@ -386,7 +386,12 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let command = config.project.test_command.as_deref();
     let runners = Runners::read(&root, command, &tests);
     let can_skip = |s| {
-        crate::observed_match::CanSkip::read(s, &root, command, &scanned_files, &tests, &focuses)
+        let (files, focuses) = (&scanned_files, &focuses);
+        let mut can =
+            crate::observed_match::CanSkip::read(s, &root, command, files, &tests, focuses);
+        let runs = test_run.as_ref().map(|t| &t.failures.started.runs[..]);
+        can.of_runs(command.unwrap_or_default(), runs.unwrap_or_default());
+        can
     };
     let also = test_run
         .as_ref()
@@ -523,6 +528,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     );
     limitations.extend(unmeasured);
     limitations.extend(outcome.notes());
+    limitations.extend(config.small_percentages());
     limitations.extend(
         crate::contracts::notes(&config, &contract_cfg)
             .iter()
@@ -982,8 +988,17 @@ fn run_baseline_tests(
     let expected = expected::Run::read(stdout, stderr);
     let mut summary = exec.into_summary_in(cmd, Some(root));
     let results_root = workspace.as_ref().map_or(root, |w| w.path());
-    let imported =
-        crate::results_import::import_new(results_root, &config.project.results, started, &there);
+    let in_project = |text: String| match &workspace {
+        Some(w) => crate::runner::in_project(text, w.path(), policy, root, false),
+        None => text,
+    };
+    let imported = crate::results_import::import_of_copy(
+        results_root,
+        &config.project.results,
+        started,
+        &there,
+        in_project,
+    );
     // A results file knows better than what the console says of the run. And
     // files without one test that ran say that none did, unless the console
     // knows of others (1.0.0-rc.6 audit: they passed without a requirement).
@@ -1002,6 +1017,17 @@ fn run_baseline_tests(
         {
             summary.zero_tests_detected = true;
         }
+    }
+    // The list of Node's runner can be in the file that it wrote.
+    let failures = &mut summary.failures;
+    let is_open = summary.passed && failures.ended.is_none();
+    if let Some(o) = imported.observed.as_ref().filter(|_| is_open) {
+        let alone = o.located.iter().filter(|r| r.suites.is_empty());
+        let alone = alone.filter(|r| r.outcome == "passed").map(|r| &r.name);
+        let names = o.passed.iter().chain(alone);
+        let names = names.filter(|n| crate::zero_tests::NODE_FILE.is_match(n));
+        let texts = crate::node_run::all_texts(&[cmd], &failures.started);
+        failures.ended = crate::node_run::ended(root, &texts, &names.cloned().collect());
     }
     let has_results = imported.observed.is_some() && summary.failures.started.programs <= 1;
     summary.observed_tests =
@@ -1948,11 +1974,12 @@ fn evaluate_single_requirement(
         if !unlisted.is_empty() && beside.outcome.failed.is_some() && !hard_failed {
             let names: Vec<&str> = unlisted.iter().map(|t| t.name.as_str()).collect();
             let names = names.join(", ");
-            reasons.push(match beside.outcome.is_silent() {
-                true => format!(
-                    "A runner in the command printed no sum where only that would tell how it ended, so nothing shows that these mapped test(s) passed: {names}"
+            let silent = beside.outcome.failed.as_ref();
+            reasons.push(match silent.filter(|_| beside.outcome.is_silent()) {
+                Some(why) => format!(
+                    "The command exited 0, but {why}: nothing shows that these mapped test(s) passed: {names}"
                 ),
-                false => format!(
+                None => format!(
                     "The runner reports failures and does not name each test, so these mapped test(s) can be among them: {names}. Use {}",
                     crate::observed_match::names_each(&unlisted, skips, &beside.runners)
                 ),
@@ -1982,6 +2009,7 @@ fn evaluate_single_requirement(
             let (mut missing, mut counted, mut perhaps) = (Vec::new(), Vec::new(), Vec::new());
             let (mut unchecked, mut shared, mut count) = (Vec::new(), Vec::new(), 0);
             let (mut filtered, mut out_by_filter) = (Vec::new(), 0);
+            let mut not_in_list = Vec::new();
             for t in &unlisted {
                 if let Some(why) =
                     crate::observed_match::unchecked_subtests(&beside.focuses, tests, t, spec)
@@ -2022,6 +2050,7 @@ fn evaluate_single_requirement(
                         "{} ({}:{}: a test was skipped whose title nothing in the source has, and this one has a title that cannot be read there. Write the title out in the call)",
                         t.name, t.file, t.line
                     )),
+                    Some(Skipped::Unlisted) => not_in_list.push(t.name.clone()),
                     None => {}
                 }
             }
@@ -2054,6 +2083,12 @@ fn evaluate_single_requirement(
                         "The run skipped {count} test(s), and its output does not tell whether these mapped test(s) ran: {}. To see that, use {way_out}.",
                         perhaps.join(", ")
                     ));
+            }
+            if !not_in_list.is_empty() && !(force_not_tested || force_inconclusive) {
+                limitations.push(format!(
+                    "Node's list does not show these mapped test(s) for sure: {}. Another test or a suite has the title too, it cannot be read in the source, the list is not whole, or it is not that of every `node --test` in the command. If their file ended its process itself (`process.exit(0)`), they did not run, and that is not seen. To see it, write the titles out, give each its own, and use `--test-reporter=tap` for every run.",
+                    not_in_list.join(", ")
+                ));
             }
             if !filtered.is_empty() && !(force_not_tested || force_inconclusive) {
                 limitations.push(format!(

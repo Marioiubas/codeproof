@@ -121,6 +121,18 @@ pub fn import_new(
     since: SystemTime,
     before: &Before,
 ) -> Imported {
+    import_of_copy(root, patterns, since, before, |text| text)
+}
+
+/// [`import_new`] of a run in a copy of the project: `in_project` puts the paths
+/// of the project in the place of those of the copy, in what says where a test is.
+pub(crate) fn import_of_copy(
+    root: &Path,
+    patterns: &[String],
+    since: SystemTime,
+    before: &Before,
+    in_project: impl Fn(String) -> String,
+) -> Imported {
     // The run is over when its results are read: a later timestamp cannot
     // have been written by it.
     let until = SystemTime::now();
@@ -196,6 +208,13 @@ pub fn import_new(
         };
         read += 1;
         let mut parsed = parse(&text);
+        for r in parsed.iter_mut().flat_map(|p| &mut p.results) {
+            let place = &mut r.place;
+            let all = place.suites.iter_mut().chain(&mut place.class);
+            for path in all.chain([&mut place.file]) {
+                *path = in_project(std::mem::take(path));
+            }
+        }
         if let Some(p) = &mut parsed
             && let Some((n, last)) = without_old(&mut p.results, since)
         {

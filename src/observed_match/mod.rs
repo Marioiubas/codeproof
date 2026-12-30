@@ -58,6 +58,7 @@ use crate::language::Language;
 use crate::model::{Finding, FindingKind, LocatedResult, ObservedTests, TestCase, TestKind};
 use crate::observed::Observation;
 use identity::{Named, Placed};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -180,6 +181,9 @@ pub struct Matches {
     /// Tests whose titles are not known, where a result that no call of the
     /// project explains says that something was skipped.
     unread: BTreeSet<usize>,
+    /// Tests of scripts without a result whose whole title the source does not
+    /// tell. Known only of results that are read for their skips.
+    untitled: BTreeSet<usize>,
     /// The tests that would have passed by results that were left out: these
     /// name no file, and the runner starts outside of the project.
     nameless: BTreeSet<usize>,
@@ -240,6 +244,13 @@ impl Matches {
         self.index
             .get(&(test.file.clone(), test.line, test.name.clone()))
             .is_some_and(|i| self.unread.contains(i))
+    }
+
+    /// Whether the title of `test`, which has no result, is not known.
+    fn is_untitled(&self, test: &TestCase) -> bool {
+        let at = (test.file.clone(), test.line, test.name.clone());
+        test.name.contains(|c: char| c == '\\' || c.is_control())
+            || (self.index.get(&at)).is_none_or(|i| self.untitled.contains(i))
     }
 
     /// What `test` did for `spec`: when a tag gives it to a subtest, what
@@ -687,8 +698,9 @@ fn match_all(
         .iter()
         .map(|t| Language::from_path(Path::new(&t.file)))
         .collect();
-    let mut seen = all_results(obs);
     let project = Project::new(root, tests);
+    let obs = &*with_suites(obs, &project);
+    let mut seen = all_results(obs);
     seen.extend(tests_of_subtests(&project, obs, tests, &langs));
     let files = tests.iter().map(|t| t.file.as_str());
     let outside = std::rc::Rc::new(outside::Outside::new(root, command, obs, files));
@@ -1149,7 +1161,14 @@ fn match_all(
         .enumerate()
         .map(|(i, t)| ((t.file.clone(), t.line, t.name.clone()), i))
         .collect();
+    let is_untitled = |i: &usize| {
+        for_skips
+            && by_test[*i] == Observation::NotObserved
+            && is_script(langs[*i])
+            && tree.titles().is_none_or(|t| t.unwritten(*i).is_some())
+    };
     let out = Matches {
+        untitled: (0..tests.len()).filter(is_untitled).collect(),
         by_test,
         why,
         unsure,
@@ -1324,7 +1343,7 @@ fn tests_of_subtests<'a>(
     }
     let results = || obs.located.iter().filter(|r| r.within == ["test"]);
     let suites: BTreeSet<&str> = results()
-        .flat_map(|r| r.suites.iter().map(String::as_str))
+        .flat_map(|r| r.suites.iter().map(|s| s.trim_end()))
         .collect();
     // By the name of the test, and the suites that it is declared in.
     let mut made: BTreeMap<&str, HashMap<Vec<String>, Of>> = BTreeMap::new();
@@ -1385,7 +1404,7 @@ fn tests_of_subtests<'a>(
     let mut out: BTreeMap<(&str, &[String]), Suite<'a>> = BTreeMap::new();
     for r in results() {
         for (i, name) in r.suites.iter().enumerate() {
-            let Some(made) = made.get(name.as_str()) else {
+            let Some(made) = made.get(name.trim_end()) else {
                 continue;
             };
             let around: Vec<String> = r.suites[..i].iter().map(|s| squeeze(s)).collect();
@@ -1416,6 +1435,33 @@ fn tests_of_subtests<'a>(
         }
     }
     out.into_values().filter_map(|(_, seen)| seen).collect()
+}
+
+/// The results with a space behind each suite in a list of node's that is called
+/// like a file, `describe("Node.js")`, and is none: so it is not taken for the
+/// file, and titles are compared without that space.
+fn with_suites<'a>(obs: &'a ObservedTests, project: &Project<'_>) -> Cow<'a, ObservedTests> {
+    let by_tap = obs.formats.iter().any(|f| f == "tap");
+    let mut known: HashMap<String, bool> = HashMap::new();
+    let mut is_suite = |s: &str| {
+        let is = || project.is_suite(s);
+        is_js_file(s) && *known.entry(s.to_string()).or_insert_with(is)
+    };
+    let mut mark = |r: &mut LocatedResult| {
+        if by_tap && is_suite(&r.file) {
+            r.within.insert(0, std::mem::take(&mut r.file));
+        }
+        let suites = r.within.iter_mut().chain(&mut r.suites);
+        suites.filter(|s| is_suite(s)).for_each(|s| s.push(' '));
+    };
+    if !by_tap && !obs.located.iter().any(|r| r.within == ["test"]) {
+        return Cow::Borrowed(obs);
+    }
+    let mut out = obs.clone();
+    out.located.iter_mut().for_each(&mut mark);
+    let both = std::mem::take(&mut out.hints.both).into_iter();
+    out.hints.both = both.map(|(mut r, n)| (mark(&mut r), (r, n)).1).collect();
+    Cow::Owned(out)
 }
 
 /// Which of the `missing` tests node's JUnit report can have as a suite with
@@ -2303,6 +2349,15 @@ impl<'a> Project<'a> {
             lists: root.map(titles::Lists::new),
             tests,
         }
+    }
+
+    /// Whether something around a test that is called like a file is a suite: it
+    /// is a title of the source, or not that of a file of tests.
+    fn is_suite(&self, name: &str) -> bool {
+        let path = Path::new(name);
+        let is = |t: &TestCase| t.name == name || t.scope.iter().any(|s| s == name);
+        let is_own = |f: &&str| path.ends_with(f) || Path::new(f).ends_with(path);
+        self.tests.iter().any(is) || !Language::is_test_file(path) && !self.own.iter().any(is_own)
     }
 
     fn titles(&self) -> Option<&titles::Titles> {
