@@ -152,6 +152,15 @@ impl Owners {
                     let bases = o.bases.entry(name.clone()).or_default();
                     bases.extend(above);
                     bases.extend(at.map(|i| types[i].0.clone()));
+                    // What `Minitest::Test` includes, where the project opens
+                    // that again.
+                    let base = field(n, "superclass").map_or("", text);
+                    let base = base.trim_start_matches(['<', ' ', ':']);
+                    let of = base.split_once("::").map(|(of, _)| of);
+                    let rails = |of: &str| of.starts_with("Action") || of.starts_with("Active");
+                    if of.is_some_and(|of| matches!(of, "Minitest" | "MiniTest") || rails(of)) {
+                        bases.insert("Assertions".to_string());
+                    }
                     types.push((name, *at));
                     return Some(Some(types.len() - 1));
                 }

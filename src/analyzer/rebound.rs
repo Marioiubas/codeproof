@@ -14,6 +14,11 @@
 //! names by any other way than a plain statement (a star import, `exec`,
 //! `globals()`, `setattr`, `class_eval`) has all its tests in doubt. Then there
 //! is no finding, and the test earns its requirement no more than `traced`.
+//!
+//! In Ruby a call of `send` to `self` is the call of the method it names, and
+//! a name that a block is given is each in the list that the block goes
+//! through. In Python a class that loses its name is still run as a part of
+//! one that was made from it and has a name.
 
 use super::inert::{Span, logs, named, short, span, words};
 use super::node_text;
@@ -43,6 +48,9 @@ const CHANGES: &str = "update setdefault pop popitem clear __setitem__ __delitem
 
 /// How deep blocks are told apart, and how many alternatives of a name.
 const MOST: usize = 64;
+
+/// How many words of a list are gone through.
+const LONGEST: usize = 1024;
 
 /// Whether `later` runs where `first` did, `None` when it cannot be told.
 fn runs(first: &Block, later: &Block) -> Option<bool> {
@@ -77,6 +85,18 @@ struct Bind<'s> {
     class: Option<usize>,
 }
 
+/// Ruby: what a block goes through.
+#[derive(Default)]
+struct List<'s> {
+    /// The names of what it is given.
+    given: Vec<&'s str>,
+    /// The words written in the list; `None` where it is not written out, or
+    /// longer than anybody writes.
+    words: Option<std::rc::Rc<HashSet<&'s str>>>,
+    /// The methods there are.
+    methods: bool,
+}
+
 #[derive(Clone, Copy, Default)]
 struct At {
     /// `None` in a function: what it binds is its own.
@@ -86,6 +106,8 @@ struct At {
     /// whether all are of libraries that keep no function, and whether one is
     /// of this file and may leave the function out.
     decorated: Option<(usize, bool, bool)>,
+    /// Ruby: the list that the block around goes through.
+    list: Option<usize>,
 }
 
 #[derive(Default)]
@@ -118,6 +140,11 @@ struct Reading<'s> {
     indirect: Option<usize>,
     /// What the names begin with that `setattr` writes, and in which line.
     begins: HashMap<&'s str, usize>,
+    /// Ruby: the lists that blocks go through, by the block; and the words of
+    /// a list or a symbol that has a name.
+    lists: Vec<List<'s>>,
+    over: HashMap<usize, usize>,
+    constants: HashMap<&'s str, std::rc::Rc<HashSet<&'s str>>>,
 }
 
 fn part<'s>(n: Node<'_>, field: &str, source: &'s str) -> &'s str {
@@ -522,12 +549,18 @@ impl<'s> Reading<'s> {
                 self.modules.clear();
             }
             "singleton_method" | "singleton_class" | "lambda" => at.scope = None,
-            // `describe "…" do`: a class of its own.
-            "do_block" | "block" => {
-                self.scopes += 1;
-                at.scope = at.scope.map(|_| self.scopes);
-                at.block = 0;
-            }
+            "do_block" | "block" => match self.over.remove(&n.id()) {
+                Some(list) => {
+                    at.list = Some(list);
+                    at.block = self.open(at.block, None, false);
+                }
+                // `describe "…" do`: a class of its own.
+                None => {
+                    self.scopes += 1;
+                    at.scope = at.scope.map(|_| self.scopes);
+                    at.block = 0;
+                }
+            },
             "alias" => {
                 if let Some(name) = field("name") {
                     self.bind(name, n, field("alias"), true, at);
@@ -540,15 +573,30 @@ impl<'s> Reading<'s> {
                     true => self.modules.insert(part(n, "left", source)),
                     false => self.modules.remove(part(n, "left", source)),
                 };
+                if let Some((to, list)) = field("left").zip(field("right"))
+                    && let Some(words) = self.listed(list)
+                {
+                    self.constants.insert(node_text(to, source), words);
+                }
             }
             "call" => {
-                let method = part(n, "method", source);
-                let given = field("arguments").map(named).unwrap_or_default();
+                let mut method = part(n, "method", source);
+                let mut given = field("arguments").map(named).unwrap_or_default();
+                self.goes_through(n);
+                let to_self = field("receiver").is_none_or(|r| node_text(r, source) == "self");
+                let sends = matches!(method, "send" | "public_send" | "__send__");
+                if to_self
+                    && sends
+                    && let Some(name) = given.first().filter(|g| !g.kind().ends_with("identifier"))
+                {
+                    method = node_text(*name, source).trim_matches([':', '"', '\'']);
+                    given.remove(0);
+                }
                 let all = match method {
                     "alias_method" | "define_method" => 1,
-                    "remove_method" | "undef_method" | "attr_reader" | "attr_accessor" => {
-                        given.len()
-                    }
+                    // One that is private is not run.
+                    "remove_method" | "undef_method" | "attr_reader" | "attr_accessor"
+                    | "private" | "protected" => given.len(),
                     _ => 0,
                 };
                 let on = field("receiver");
@@ -557,6 +605,11 @@ impl<'s> Reading<'s> {
                     for name in given.iter().take(all) {
                         let value = given.get(1).filter(|_| all == 1).copied();
                         self.bind(*name, n, value, true, at);
+                        let removes = matches!(
+                            method,
+                            "remove_method" | "undef_method" | "private" | "protected"
+                        );
+                        self.bind_computed(*name, n, removes, at);
                     }
                     return;
                 }
@@ -591,6 +644,14 @@ impl<'s> Reading<'s> {
                     self.writes(n, at);
                 }
             }
+            // `for n in [:test_x]`
+            "for" => {
+                let words = field("value").and_then(|of| self.listed(of.named_child(0)?));
+                if let Some((name, words)) = field("pattern").zip(words) {
+                    self.constants.insert(node_text(name, source), words);
+                }
+                self.branch(n, at.block);
+            }
             "if" | "unless" | "elsif" | "while" | "until" | "case" | "begin" | "body_statement"
             | "if_modifier" | "unless_modifier"
                 if n.is_named() =>
@@ -598,6 +659,139 @@ impl<'s> Reading<'s> {
                 self.branch(n, at.block);
             }
             _ => {}
+        }
+    }
+
+    /// Ruby: the words in a list that is written out, or that a name is for.
+    fn listed(&self, mut list: Node<'s>) -> Option<std::rc::Rc<HashSet<&'s str>>> {
+        let source = self.source;
+        // `%i[a b].freeze.each_with_index`
+        while let Some(of) = list.child_by_field_name("receiver") {
+            list = of;
+        }
+        if matches!(list.kind(), "constant" | "identifier") {
+            return self.constants.get(node_text(list, source)).cloned();
+        }
+        let kinds = "array string_array symbol_array hash simple_symbol string";
+        if !words(kinds).any(|k| k == list.kind()) {
+            return None;
+        }
+        let mut all = HashSet::new();
+        preorder_with(list, (), |n, ()| {
+            if n.child_count() == 0 && n.is_named() {
+                all.insert(node_text(n, source).trim_start_matches(':'));
+            }
+            (all.len() <= LONGEST).then_some(())
+        });
+        (all.len() <= LONGEST).then(|| all.into())
+    }
+
+    /// Ruby: notes what the block of a call goes through, if it is one of
+    /// `each` and the like.
+    fn goes_through(&mut self, call: Node<'s>) {
+        let source = self.source;
+        let field = |f| call.child_by_field_name(f);
+        let (Some(block), Some(of)) = (field("block"), field("receiver")) else {
+            return;
+        };
+        let method = part(call, "method", source);
+        if !method.starts_with("each") && !matches!(method, "map" | "select" | "tap" | "then") {
+            return;
+        }
+        let words = self.listed(of);
+        // Its calls are few: a chain is not deeper than somebody writes it.
+        let mut of = Some(of);
+        let mut methods = false;
+        for _ in 0..MOST {
+            let Some(n) = of else { break };
+            let name = match n.kind() {
+                "call" => part(n, "method", source),
+                _ => node_text(n, source),
+            };
+            methods |= name.ends_with("instance_methods") || name.ends_with("runnable_methods");
+            of = n.child_by_field_name("receiver");
+        }
+        if words.is_none() && !methods {
+            return;
+        }
+        let given = block.child_by_field_name("parameters");
+        let mut names = Vec::new();
+        if let Some(given) = given {
+            preorder_with(given, (), |n, ()| {
+                names.extend((n.kind() == "identifier").then(|| node_text(n, source)));
+                Some(())
+            });
+        }
+        names.extend(["it", "_1"]);
+        self.over.insert(block.id(), self.lists.len());
+        self.lists.push(List {
+            given: names,
+            words,
+            methods,
+        });
+    }
+
+    /// Ruby: `alias_method n, :other` in the block of a list, and
+    /// `define_method("test_#{n}")`: each name that this makes is bound, if a
+    /// test has it. Which method one removes that is not known is a doubt.
+    fn bind_computed(&mut self, name: Node<'s>, by: Node<'s>, removes: bool, at: &At) {
+        let source = self.source;
+        let mut n = name;
+        // `"test_#{n}".to_sym`
+        while n.kind() == "call"
+            && let Some(of) = n.child_by_field_name("receiver")
+        {
+            n = of;
+        }
+        let parts = match n.kind() {
+            "identifier" => vec![n],
+            "string" | "delimited_symbol" => named(n),
+            _ => return,
+        };
+        let value = |p: &Node<'s>| match p.kind() {
+            "interpolation" => p.named_child(0).filter(|v| v.kind() == "identifier"),
+            "identifier" => Some(*p),
+            _ => None,
+        };
+        if parts.iter().all(|p| p.kind().ends_with("content")) {
+            return;
+        }
+        let list = at.list.map(|l| &self.lists[l]);
+        // What a variable stands for: a name of the block, or one before it.
+        let words_of = |p: &Node<'s>| {
+            let name = node_text(value(p)?, source);
+            match list.filter(|l| l.given.contains(&name)) {
+                Some(l) => l.words.clone(),
+                None => self.constants.get(name).cloned(),
+            }
+        };
+        let mut vary = parts.iter().filter(|p| !p.kind().ends_with("content"));
+        if let (Some(one), None) = (vary.next(), vary.next())
+            && let Some(words) = words_of(one)
+            && let Some(scope) = at.scope
+        {
+            let (from, to) = (n.start_byte(), n.end_byte());
+            let quoted = |s: &'s str| s.trim_matches([':', '"', '\'']);
+            let before = quoted(source.get(from..one.start_byte()).unwrap_or(""));
+            let after = quoted(source.get(one.end_byte()..to).unwrap_or(""));
+            let mut names: Vec<&'s str> = Vec::new();
+            for w in words.iter() {
+                names.extend(self.known.get(&*format!("{before}{w}{after}")));
+            }
+            names.sort_unstable();
+            for name in names {
+                self.binds.push(Bind {
+                    scope,
+                    name,
+                    block: at.block,
+                    at: span(by),
+                    line: line(by),
+                    doubt: true,
+                    ..Bind::default()
+                });
+            }
+        } else if removes || list.is_some_and(|l| l.methods) {
+            self.writes(by, at);
         }
     }
 
@@ -625,6 +819,11 @@ impl<'s> Reading<'s> {
         };
         // What is in doubt, whatever comes after it, and by which line.
         let mut later = Vec::new();
+        // The classes that lose their name, and where each says what it
+        // extends.
+        let mut classes = Vec::new();
+        let of_classes = self.binds.iter().filter(|b| b.class.is_some());
+        let headers: BTreeMap<usize, &Bind<'_>> = of_classes.map(|b| (b.at.0, b)).collect();
         for b in &self.binds {
             let is_def = b.def.is_some();
             if self.blocks[b.block].never {
@@ -665,7 +864,31 @@ impl<'s> Reading<'s> {
                 all.push(b);
             }
             for (d, sure) in hit {
-                out.note(d, sure, b.line, &alive);
+                match d.class.filter(|_| !self.ruby) {
+                    Some(_) => classes.push((d, sure, b)),
+                    None => out.note(d, sure, b.line, &alive),
+                }
+            }
+        }
+        // The last first: what is made from a class stands below it.
+        classes.sort_by_key(|(d, ..)| std::cmp::Reverse(d.at.0));
+        let mut kept = HashSet::new();
+        for (d, sure, b) in classes {
+            let uses = self.uses.get(d.name).map_or(&[][..], |all| {
+                let at = |p| all.partition_point(|&u| u < p);
+                &all[at(d.at.1)..at(b.at.0).max(at(d.at.1))]
+            });
+            let lives = uses.iter().any(|&u| {
+                let of = headers.range(..=u).next_back().map(|(_, e)| *e);
+                of.is_some_and(|e| {
+                    let mut now = alive.get(&(e.scope, e.name)).into_iter().flatten();
+                    let has_name = now.any(|a| std::ptr::eq(*a, e));
+                    u < e.value.1 && e.block == d.block && (has_name || kept.contains(&e.at.0))
+                })
+            });
+            match lives {
+                true => drop(kept.insert(d.at.0)),
+                false => out.note(d, sure, b.line, &alive),
             }
         }
         for (d, by) in later {
