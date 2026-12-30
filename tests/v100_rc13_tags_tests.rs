@@ -565,6 +565,11 @@ fn nunit_waits_for_its_own_assertions() {
         ),
         ("NUnit.Framework;\nusing X = Xunit", "Test", ""),
         ("NUnit.Framework;\nusing Xunit", "Fact", EMPTY),
+        ("NUnit.Framework", "Theory", ""),
+        (global, "Theory", EMPTY),
+        (global, "TestCase(1)", ""),
+        (global, "Fact, Trait(\"a\", \"b\")", EMPTY),
+        (global, "TestCaseOrderer(\"a\", \"b\"), Fact", EMPTY),
     ] {
         let of = csharp(using, attribute, method);
         cases.push((format!("{using} [{attribute}]"), of, want));
@@ -904,7 +909,32 @@ mod told {
                 "credited",
             ),
             (
+                "($($t:tt)*) => { $crate::assert_left!(@go $($t)*) }; (@go $g:expr, $w:expr) => { assert_eq!($g, $w) };",
+                "credited",
+            ),
+            (
+                "(@go $g:ident, $($r:tt)*) => { let $g = $g; $crate::assert_left!($g, $($r)*) }; (@with $g:ident, $($r:tt)*) => { let $g = $g; $crate::assert_left!($($r)*) };",
+                "credited",
+            ),
+            // What it takes and does not hand on is lost there.
+            (
                 "($g:expr, $w:expr) => { let g = $g; $crate::assert_left!(g, $w, \"left\") };",
+                "told",
+            ),
+            (
+                "(@log) => { println!(\"x\") }; ($g:expr, $w:expr) => { let _ = ($g, $w); $crate::assert_left!(@log) };",
+                "told",
+            ),
+            (
+                "(@end) => {}; ($g:expr, $w:expr) => { if $g != $w { eprintln!(\"x\") } $crate::assert_left!(@end) };",
+                "told",
+            ),
+            (
+                "() => {}; (skip $g:expr; $($r:tt)*) => { let _ = $g; $crate::assert_left!($($r)*) };",
+                "told",
+            ),
+            (
+                "() => {}; ($g:expr; $($r:tt)*) => { assert_eq!($g, 1); $crate::assert_left!($($r)*) };",
                 "credited",
             ),
             (
@@ -919,10 +949,18 @@ mod told {
                 "($g:expr) => { compile_error!(\"two values\") };",
                 "credited",
             ),
+            (
+                "($g:expr, $w:expr) => { #[cfg(windows)] compile_error!(\"x\"); let _ = ($g, $w); };",
+                "told",
+            ),
             // One that is no code by itself, and what it hands on to.
             (
-                "($($i:tt)* => $($o:tt)*) => { fn both() { $($i)* $($o)* } $crate::assert_left!($($i)*) };",
+                "($($i:tt)* => $($o:tt)*) => { fn both() { $($i)* $($o)* } $crate::assert_left!($($i)* $($o)*) };",
                 "credited",
+            ),
+            (
+                "($g:expr, $o:tt, $w:expr) => { /* as assert_left!($g, $o, $w) */ let _ = $g $o $w; };",
+                "told",
             ),
             ("($($i:tt)* => $($o:tt)*) => { $($i)* $($o)* };", "told"),
             // A call could take this one.
@@ -935,11 +973,20 @@ mod told {
         outcomes(false, &cases);
         // Whatever its name is.
         let own = "macro_rules! left { ($g:expr) => { drop($g) }; ($g:expr, $w:expr) => { assert_eq!($g, $w) }; }";
-        for (own, want) in [
-            (own.to_string(), "told"),
-            (own.replace("drop($g)", "left!($g, 3)"), "credited"),
+        let exits =
+            "macro_rules! assert_left { ($g:expr, $w:expr) => { if $g != $w { exit(1) } }; }";
+        for (own, call, want) in [
+            (own.to_string(), "left", "told"),
+            (own.replace("drop($g)", "left!($g, 3)"), "left", "credited"),
+            (
+                format!("use std::process::exit;\n{exits}"),
+                "assert_left",
+                "credited",
+            ),
+            (format!("use shop::exit;\n{exits}"), "assert_left", "told"),
         ] {
-            let of = workspace("", "", &format!("{own}\n// @req(R1)"), "left!(got, 300);");
+            let call = format!("{call}!(got, 300);");
+            let of = workspace("", "", &format!("{own}\n// @req(R1)"), &call);
             let of = of
                 .into_iter()
                 .map(|(p, t)| (p, t.replace("@req(R1)\n\n", "@req(R1)\n")));
@@ -1001,6 +1048,9 @@ mod told {
                 .map(|(a, more, want)| (a.as_str(), *more, *want)),
         );
         let pay = "pub fn pay(n: i64) { assert!(n > 0, \"bad input\"); }";
+        // One that never returns is no condition.
+        let fail = "pub fn fail(g: i64) -> ! { panic!(\"left {g}\") }";
+        let returns = fail.replace(" -> !", "");
         let named = "pub fn assert_same(g: i64, w: i64) { if g != w { panic!(\"left\") } }";
         let cases = [
             ("let _ = $w; $crate::pay($g);", pay, "told"),
@@ -1010,6 +1060,8 @@ mod told {
                 "refused",
             ),
             ("$crate::assert_same($g, $w);", named, "credited"),
+            ("if $g != $w { $crate::fail($g) }", fail, "credited"),
+            ("if $g != $w { $crate::fail($g) }", &returns, "told"),
             ("$crate::pay($g); assert_eq!($g, $w);", pay, "credited"),
         ];
         let cases = cases.map(|(body, more, want)| (arm(body), more, want));

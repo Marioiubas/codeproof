@@ -68,7 +68,7 @@ pub(crate) struct Judged {
     pub drops: bool,
     /// Rust: what each arm of a macro does, where it has several.
     pub arms: Vec<Judged>,
-    /// Rust: an arm that hands on to its macro.
+    /// Rust: an arm that hands all it takes on to its macro.
     pub again: bool,
 }
 

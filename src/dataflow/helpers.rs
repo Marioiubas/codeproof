@@ -2707,8 +2707,9 @@ fn rust_macro_ways(definition: Node<'_>, source: &str) -> (BTreeSet<String>, boo
 
 /// The block that an arm of a macro expands to, as a function: each `$x` is a
 /// name, `$crate` is `crate`, and what a `$( … )*` repeats is there once. And
-/// whether any of it is given.
-fn rust_expansion(arm: Node<'_>, source: &str) -> Option<(String, bool)> {
+/// whether any of it is given, and whether a call of the macro itself, by its
+/// `of`, is given all that the arm takes.
+fn rust_expansion(arm: Node<'_>, of: &str, source: &str) -> Option<(String, bool, Option<bool>)> {
     let part = |n: Node<'_>, field| n.child_by_field_name(field).map(|p| node_text(p, source));
     let right = arm.child_by_field_name("right")?;
     let mut kinds: BTreeMap<&str, &str> = BTreeMap::new();
@@ -2718,12 +2719,23 @@ fn rust_expansion(arm: Node<'_>, source: &str) -> Option<(String, bool)> {
     });
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     let mut given = false;
+    // Where the arguments of such a call begin, and where they end.
+    let (mut calls, mut from, mut within) = (false, 0, 0);
+    let mut passed = BTreeSet::new();
     crate::walk::preorder(right, |n, _| {
         let text = node_text(n, source);
         let name = text.trim_start_matches('$');
         match n.kind() {
+            "identifier" if text == of => {
+                let rest = source[n.end_byte()..].trim_start().strip_prefix('!');
+                from = rest.map_or(0, |r| source.len() - r.trim_start().len());
+            }
+            "token_tree" if n.start_byte() == from => (calls, within) = (true, n.end_byte()),
             "metavariable" => {
                 given |= name != "crate";
+                // `let $x = $x.clone();`: what comes after has it by its name.
+                let bound = source[..n.start_byte()].trim_end().ends_with("let");
+                passed.extend((bound || n.start_byte() < within).then_some(text));
                 let new = match kinds.get(text) {
                     _ if name == "crate" => name.to_string(),
                     Some(&"block") => format!("{{ {GIVEN}{name} }}"),
@@ -2755,7 +2767,8 @@ fn rust_expansion(arm: Node<'_>, source: &str) -> Option<(String, bool)> {
         at = to;
     }
     out += source.get(at..right.end_byte() - 1)?;
-    Some((out + "\n}", given))
+    let all = kinds.keys().all(|k| passed.contains(k));
+    Some((out + "\n}", given, calls.then_some(all)))
 }
 
 /// How much of a file's macros is read as code: what is none takes long.
@@ -2774,23 +2787,29 @@ fn rust_macro(
 ) -> Judged {
     let name = definition.child_by_field_name("name");
     let name = name.map_or("", |n| node_text(n, source));
-    let (mut arms, mut ends) = (Vec::new(), Vec::new());
+    let (mut arms, mut ends, mut recurs) = (Vec::new(), Vec::new(), false);
     let mut w = definition.walk();
     for arm in definition.named_children(&mut w) {
-        let Some((text, given)) = rust_expansion(arm, source) else {
+        let Some((text, given, hands_on)) = rust_expansion(arm, name, source) else {
             continue;
         };
+        // No call that compiles takes that one.
+        let code = text.trim_start_matches("fn m()");
+        if (code.trim_start_matches(|c: char| c == '{' || c.is_whitespace()))
+            .starts_with("compile_error!")
+        {
+            continue;
+        }
         let tree = (text.len() <= *left)
             .then(|| crate::analyzer::parse_guarded(crate::language::Language::Rust, &text).ok());
         let tree = tree.flatten().filter(|t| !t.root_node().has_error());
         let f = tree.as_ref().and_then(|t| t.root_node().named_child(0));
         let Some(body) = f.and_then(|f| f.child_by_field_name("body")) else {
             *left = left.saturating_sub(text.len());
-            let word =
-                |t: &str| t.rsplit(|c: char| c != '_' && !c.is_alphanumeric()).next() == Some(name);
+            recurs |= hands_on.is_some();
             arms.push(Judged {
                 leaves: true,
-                again: text.split('!').any(word),
+                again: hands_on == Some(true),
                 ways: Some(BTreeSet::new()),
                 drops: !given,
                 ..Judged::default()
@@ -2804,12 +2823,9 @@ fn rust_macro(
             let name = c.strip_suffix('!').map(base_name);
             name.is_some_and(|n| crate::index::rust_mod::INERT_MACROS.contains(&n))
         };
-        // No call that compiles takes that one.
-        if found.calls.iter().any(|(c, _)| c == "compile_error!") {
-            continue;
-        }
         let itself = |c: &str| c.trim_start_matches("crate::").strip_suffix('!') == Some(name);
-        let again = found.calls.iter().any(|(c, _)| itself(c));
+        let calls_itself = found.calls.iter().any(|(c, _)| itself(c));
+        recurs |= calls_itself;
         found.ways.retain(|c| !inert(c) && !itself(c));
         found.calls.retain(|(c, _)| !inert(c) && !itself(c));
         // `return Err(…)` ends the test, and `$e.unwrap()` asks what it is
@@ -2835,7 +2851,7 @@ fn rust_macro(
         if asserts {
             found.ways.insert(BY_ITSELF.to_string());
         }
-        let hollow = !again && !error && found.ways.is_empty() && found.calls.is_empty();
+        let hollow = !calls_itself && !error && found.ways.is_empty() && found.calls.is_empty();
         let one = Judged {
             asserts,
             leaves: calls_inner || error && !asserts,
@@ -2843,7 +2859,7 @@ fn rust_macro(
             named: found.named,
             calls: found.calls,
             drops: !given,
-            again,
+            again: calls_itself && hands_on == Some(true),
             ..Judged::default()
         };
         match hollow && !node_text(arm, source).contains('$') {
@@ -2852,7 +2868,7 @@ fn rust_macro(
         }
     }
     // `() => {}` ends what calls itself.
-    if !arms.iter().any(|a| a.again) {
+    if !recurs {
         arms.extend(ends);
     }
     match arms.len() {

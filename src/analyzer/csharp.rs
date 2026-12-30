@@ -1019,15 +1019,19 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     usings.retain(|n| n.kind() == "using_directive" && !node_text(*n, source).contains('='));
     let uses = |library: &str| (usings.iter()).any(|n| node_text(*n, source).contains(library));
     let has = |all: &[&str]| all.iter().any(|a| source.contains(a));
+    let facts = has(&[
+        "[Fact]", "[Fact(", "[Fact,", ", Fact]", "[Theory]", "[Theory(",
+    ]);
+    let tests = has(&["[Test]", "[Test,", "[Test("])
+        || has(&["[TestCase]", "[TestCase(", "[TestCaseSource"]);
     let mut h = FileHelpers {
         // The `using` may be global, in another file; `[Test]` and
         // `[TestCase]` without one are NUnit's or TUnit's, whichever the file
         // speaks of.
-        records_failures: (uses("NUnit.Framework")
+        records_failures: (uses("NUnit.Framework;")
             || source.contains("[NUnit.Framework.")
-            || has(&["[Test]", "[Test,", "[Test(", "[TestCase"]) && !source.contains("TUnit"))
+            || tests && !facts && !source.contains("TUnit"))
             && !uses("Xunit")
-            && !has(&["[Fact]", "[Fact(", "[Theory]", "[Theory("])
             && !uses("Microsoft.VisualStudio.TestTools"),
         ..FileHelpers::default()
     };

@@ -3157,12 +3157,23 @@ pub(crate) fn verdicts<'a>(
             // One of the project's, and not known which.
             r.open |= !certain && ran.is_some();
             r.open |= (expands || by_macro) && ran.is_none() && e.is_lost(from, callee);
+            // `use std::process::exit;`
+            if expands && matches!(callee.as_str(), "exit" | "abort") {
+                let mut all = e.imports[d.0 as usize]
+                    .get(callee.as_str())
+                    .into_iter()
+                    .flatten();
+                let ends = all.any(|i| i.spec.starts_with("std::process::"));
+                (r.asserts, r.fails) = (r.asserts || ends, r.fails || ends);
+            }
             for n in ran.into_iter().flat_map(|r| r.nodes) {
                 // A helper that runs a test is no check: it may do more.
                 if j.test.is_none() && test_at(n.0).is_some() {
                     continue;
                 }
                 let tested = expands && n.0.0 != GROUP && e.is_product(n.0);
+                // One that never returns is no condition.
+                let tested = tested && e.def(n.0).returns != ":!";
                 let n = id_given(n, &given, &mut nodes);
                 // Whether that is a check or the code's own condition for
                 // going on, only its author knows.
