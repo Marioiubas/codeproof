@@ -16,6 +16,7 @@ use std::process::Command;
 const PY: &str =
     "from shop import refund\n\n\n# @req(A-1)\ndef test_refund():\n    assert refund(9, 5) == 4\n";
 const PY_ROWS: &str = "import pytest\nfrom shop import refund\n\n\n# @req(A-1)\n@pytest.mark.parametrize(\"n\", [1, 2])\ndef test_refund(n):\n    assert refund(9, n) == 9 - n\n";
+#[cfg(unix)]
 const PY_TWIN: &str = "def test_refund():\n    assert int(\"4\") == 4\n";
 const JS: &str = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { refund } = require('../src/shop.js');\n\n// @req(A-1)\ntest('refund', () => {\n  assert.strictEqual(refund(9, 5), 4);\n});\n";
 const JS_INSIDE: &str = "const { describe, it } = require('node:test');\nconst assert = require('node:assert');\nconst { refund } = require('../src/shop.js');\n\ndescribe('shop', () => {\n  // @req(A-1)\n  it('refund', () => {\n    assert.strictEqual(refund(9, 5), 4);\n  });\n});\n";
@@ -630,6 +631,7 @@ fn two_results_files_stay_two_runs() {
 }
 
 /// The files of the two members, for pytest.
+#[cfg(unix)]
 const MEMBERS: Files<'_> = &[
     ("a/pytest.ini", "[pytest]\n"),
     ("b/pytest.ini", "[pytest]\n"),
@@ -638,6 +640,7 @@ const MEMBERS: Files<'_> = &[
     ("b/tests/test_app.py", PY_TWIN),
 ];
 
+#[cfg(unix)]
 const GONE: &str = "/tmp/codeproof-is-not-there/app";
 
 /// Runs each command in `a`, where `pytest` only says that `test_refund`
