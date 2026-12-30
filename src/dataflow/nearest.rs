@@ -94,6 +94,7 @@ struct Engine<'a> {
     by_path: HashMap<&'a str, u32>,
     /// Types by the files that share helpers, and by name alone.
     grouped: HashMap<(&'a str, &'a str), Vec<Place>>,
+type ByScope<'a> = HashMap<(Option<u32>, &'a str), Vec<(usize, &'a Import)>>;
     named: HashMap<&'a str, Vec<Place>>,
     /// Functions outside any type, by package (Kotlin), directory and clause
     /// (Go) or test tree (Ruby).
@@ -159,6 +160,8 @@ struct Engine<'a> {
     /// Rust: the macros that a crate exports, by its first file; what was found
     /// of a name; the names of all functions; and whether functions of the code
     /// under test are read: a macro there uses them, or a path says a library.
+    /// Rust: see [`Engine::imports_by_scope`].
+    by_scope: Known<u32, Rc<ByScope<'a>>>,
     exported_macros: HashMap<(u32, &'a str), Vec<DefRef>>,
     macros: Known<(Place, &'a str), macros::Lead<DefRef>>,
     functions: HashSet<&'a str>,
@@ -380,6 +383,7 @@ impl<'a> Engine<'a> {
         };
         for (i, f) in files.iter().enumerate() {
             let i = i as u32;
+            by_scope: RefCell::default(),
             e.by_path.insert(f.path, i);
             e.patched.extend(f.defs.patched.iter().map(String::as_str));
             e.remade.extend(f.defs.remade.iter().map(String::as_str));
