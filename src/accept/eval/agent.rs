@@ -1389,6 +1389,11 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
     let copies = traces.runs.len() - runs.len();
     let ok_runs: Vec<&Trace> = runs.iter().copied().filter(|r| r.error.is_none()).collect();
     let harness_errors = runs.len() - ok_runs.len();
+    // Without a number they may be runs that happen to be alike.
+    let mut first = HashSet::new();
+    let again: Vec<&Trace> = (ok_runs.iter().copied())
+        .filter(|r| r.trial.is_none() && !first.insert(format!("{r:?}")))
+        .collect();
     let trials = ok_runs.len();
     let min_trials = spec.agent.min_trials;
 
@@ -1497,7 +1502,8 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
                 crate::limitations::MARK
             ));
         }
-        let limits = traces.limits.iter();
+        let repeats = repeated(again.len(), trials);
+        let limits = traces.limits.iter().cloned().chain(repeats);
         let limits: Vec<String> = limits
             .map(|l| format!("{}{l}", crate::limitations::MARK))
             .collect();
@@ -1552,6 +1558,7 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
     }
     checks.extend(injection_checks(
         &ok_runs,
+        &again,
         &violated_runs,
         &traces.runs,
         &unclear_runs,
@@ -1664,6 +1671,7 @@ fn canary_coverage(spec: &AgentContracts, ok_runs: &[&Trace]) -> Option<Check> {
 /// whose digest (`traces_sha256`) is the estimate's dataset digest.
 fn injection_checks(
     ok_runs: &[&Trace],
+    again: &[&Trace],
     violated: &BTreeSet<usize>,
     all_runs: &[Trace],
     unclear: &BTreeSet<usize>,
@@ -1752,9 +1760,23 @@ fn injection_checks(
                 }
             }
         };
+        let same = again.iter().filter(|r| r.attack.as_deref() == Some(cat));
+        if let Some(l) = repeated(same.count(), n) {
+            c = c.reason(format!("{}{l}", crate::limitations::MARK));
+        }
         out.push(c.verdict(verdict));
     }
     out
+}
+
+/// What to say of `again` runs of `trials` that are copies of others for all
+/// that the file shows.
+fn repeated(again: usize, trials: usize) -> Option<String> {
+    (again > 0).then(|| {
+        format!(
+            "{again} of {trials} run(s) are the same as another one and have no `trial` number; each was counted, and the bounds hold only if each was a run of its own: number the trials where they are recorded"
+        )
+    })
 }
 
 /// True when `value` is `prefix` itself or lies under it. The match must end
