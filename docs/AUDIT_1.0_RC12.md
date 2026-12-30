@@ -141,7 +141,9 @@ test that reads its own flag for something else (`self.failed`, and in the last
 round `state["failed"]`), and a number behind `make -k`
 that was taken for no goal. The rules were not extended by cases but narrowed. A loop around a
 logged assertion is refused again, as in rc.12, and a failure that is stored
-earns no more than `traced` now, whatever reads it.
+earns no more than `traced` now. (This said `whatever reads it`, which was not so in
+rc.13: a test that read it again, if only to print it, had full credit. Fixed in
+rc.14.)
 
 **The highs of rc.12 that the reviews found** are the `rootdir` of pytest that is
 gone (O7), more forms of a Makefile (O3), a second file given to `make` by `-f`,
