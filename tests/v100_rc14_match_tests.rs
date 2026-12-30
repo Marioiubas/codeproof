@@ -493,3 +493,83 @@ fn a_run_that_executes_no_assertion_tests_nothing() {
     let (level, said) = verified("sh bin/pytest -v", &files, &out(plain));
     assert_eq!(level, "tested", "{said}");
 }
+
+// Where a requirement has two tests, a change can delete one, or rename its
+// file so that no runner takes it: the other still passes, and nothing said so.
+// @req(CP-80)
+#[test]
+fn a_tagged_test_that_a_change_takes_away_is_noted() {
+    let test = |name: &str| {
+        format!(
+            "from pay import refund\n\n\n# @req(A-1)\ndef {name}():\n    assert refund(9, 5) == 4\n"
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let o = Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "core.autocrlf=false",
+            ])
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {o:?}");
+    };
+    git(&["init", "-q", "."]);
+    write(
+        root,
+        "codeproof.toml",
+        "[project]\nname = \"x\"\ntest_command = \"pytest\"\n",
+    );
+    write(root, "pay.py", "def refund(a, b):\n    return a - b\n");
+    let (first, second) = ("tests/test_a.py", "tests/test_b.py");
+    // What the change leaves of the second file, and what is said.
+    for (path, text, want) in [
+        (second, Some(test("test_b")), None),
+        (second, Some(test("test_renamed")), None),
+        ("tests/test_moved.py", Some(test("test_b")), None),
+        (second, None, Some("test_b (tests/test_b.py)")),
+        (
+            second,
+            Some(String::from("X = 1\n")),
+            Some("test_b (tests/test_b.py)"),
+        ),
+        (
+            "tests/b_old.py",
+            Some(test("b")),
+            Some("test_b (tests/test_b.py)"),
+        ),
+    ] {
+        write(root, first, &test("test_a"));
+        write(root, second, &test("test_b"));
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        std::fs::remove_file(root.join(second)).unwrap();
+        if let Some(text) = &text {
+            write(root, path, text);
+        }
+        git(&["add", "-A"]);
+        let run = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+            .args(["scan", ".", "--diff", "HEAD"])
+            .current_dir(root)
+            .env("CODEPROOF_CACHE_DIR", root.join(".git/cache"))
+            .env("CODEPROOF_NO_CACHE", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stderr);
+        let note = said.lines().find(|l| l.contains("with fewer tests"));
+        match want {
+            Some(want) => assert!(note.is_some_and(|n| n.contains(want)), "{path}: {said}"),
+            None => assert_eq!(note, None, "{path}: {said}"),
+        }
+        let _ = std::fs::remove_file(root.join(path));
+        git(&["checkout", "-q", "HEAD", "--", "."]);
+    }
+}

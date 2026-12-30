@@ -1327,6 +1327,55 @@ pub fn unbound_tags_notes(tags: &[UnboundTag]) -> Vec<String> {
     out
 }
 
+/// What to say of the requirements that the change since `base` leaves with
+/// fewer tagged tests: one is deleted, or its file has a name that no runner
+/// takes. The others may still pass. `tests` are those there are now.
+pub fn lost_tests_notes(
+    root: &std::path::Path,
+    config: &crate::config::CodeProofConfig,
+    tests: &[TestCase],
+    base: &str,
+) -> anyhow::Result<Vec<String>> {
+    let commit = crate::git::resolve_base(root, base)?;
+    let excludes = super::build_exclude_globset(&config.project.exclude)?;
+    let changed: BTreeSet<String> = crate::git_diff::changed_files(root, base)?
+        .into_iter()
+        .filter(|p| !excludes.is_match(p))
+        .collect();
+    let language = |p: &str| Language::from_path(std::path::Path::new(p));
+    let paths = changed.iter().map(String::as_str);
+    let asked: Vec<&str> = paths.filter(|p| language(p).is_some()).collect();
+    let earlier = crate::earlier::Earlier::read(root, &commit, &asked)?;
+    let read = |p: &&str| {
+        let text = crate::earlier::read_text(&root.join(p), 4 << 20)?;
+        super::analyze_source(p, language(p)?, &text).ok()
+    };
+    let before: Vec<TestCase> = crate::earlier::scope(Some(std::sync::Arc::new(earlier)), || {
+        asked
+            .iter()
+            .filter_map(read)
+            .flat_map(|a| a.tests)
+            .collect()
+    });
+    // By the requirement: its tests in these files, before and now.
+    let mut of: BTreeMap<&String, [BTreeSet<String>; 2]> = BTreeMap::new();
+    let now = tests.iter().filter(|t| changed.contains(&t.file));
+    for (at, t) in before.iter().map(|t| (0, t)).chain(now.map(|t| (1, t))) {
+        for id in &t.requirement_ids {
+            of.entry(id).or_default()[at].insert(format!("{} ({})", t.name, t.file));
+        }
+    }
+    of.retain(|_, [was, now]| now.len() < was.len());
+    let note = |(id, [was, now]): (&String, [BTreeSet<String>; 2])| {
+        let gone: Vec<&str> = was.difference(&now).map(String::as_str).collect();
+        format!(
+            "this change leaves {id} with fewer tests: {} is no test of it any more. If it belongs to {id}, restore it, or give its file a name that the test runner takes",
+            gone.join(", ")
+        )
+    };
+    Ok(of.into_iter().map(note).collect())
+}
+
 /// The requirements the comments under `node` name, for a body that stands
 /// outside its test.
 pub(super) fn ids_under(node: Node<'_>, source: &str) -> Vec<String> {
