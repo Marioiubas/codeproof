@@ -65,7 +65,7 @@ impl ContractAdapter for SqliteContractAdapter {
                 raw_db,
                 start,
                 &format!(
-                    "the query names `{name}`, with which sqlite3 reads other files than the database or runs SQL from a text: a contract may not. A column or table of that name can be read through a view that gives it another one; a value is written in single quotes"
+                    "the query names `{name}`, with which sqlite3 can read other files than the database or run SQL from a text: a contract may not. A column or table of that name can be read through a view that gives it another one; a value is written in single quotes"
                 ),
             );
         }
@@ -244,7 +244,7 @@ fn ask(
 ) -> Result<(ExitStatus, String, String), String> {
     let mut cmd = Command::new("sqlite3");
     // -safe disables .shell/.system, ATTACH, load_extension and file I/O functions;
-    // not fsdir, zipfile and sha3_query (`reaches_files`).
+    // not fsdir, zipfile and sha3_query or sha1_query (`reaches_files`).
     // -init /dev/null and -batch keep sqlite3 from reading rc files or prompting.
     cmd.arg("-safe")
         .arg("-readonly")
@@ -303,10 +303,16 @@ fn ask(
     Ok((status, stdout.trim().to_string(), stderr.trim().to_string()))
 }
 
-/// What `-safe` leaves of the shell's own functions and tables that reach
-/// other files (`fsdir`, `zipfile`), or run SQL that is in a text and so is
-/// not seen here (`sha3_query`). No option of the shell takes them away.
-const FILE_NAMES: [&str; 3] = ["fsdir", "zipfile", "sha3_query"];
+/// What `-safe` leaves of the shell's own tables that reach other files. No
+/// option of the shell takes them away.
+const FILE_NAMES: [&str; 2] = ["fsdir", "zipfile"];
+
+/// How the names of the shell's functions end that run SQL out of a text,
+/// where nothing here sees what it asks: `sha3_query`, and since 3.47
+/// `sha1_query`, which a list with the first alone let through (1.0.0-rc.13
+/// audit). So every call of a function of such a name is refused; a column, a
+/// table or a value may have one.
+const RUNS_SQL: &str = "_query";
 
 /// Asked before the query: a table over a file can be stored in the database,
 /// and has any name there. With `writable_schema` its statement can be written
@@ -315,10 +321,11 @@ const FILE_NAMES: [&str; 3] = ["fsdir", "zipfile", "sha3_query"];
 const STORED_FILE_TABLES: &str = "SELECT name AS codeproof_file_table FROM sqlite_master WHERE CAST(sql AS TEXT) LIKE '%virtual%using%zipfile%(%' OR CAST(sql AS TEXT) LIKE '%virtual%using%fsdir%(%' LIMIT 1;";
 const FILE_TABLE: &str = "codeproof_file_table";
 
-/// The first of [`FILE_NAMES`] that `query` uses as a name. SQLite takes a
-/// name in any quotes, in those of a text too (`FROM 'fsdir'`): such a text
-/// is a name where a table can stand, or before `(`.
-fn reaches_files(query: &str) -> Option<&'static str> {
+/// The first of [`FILE_NAMES`] that `query` uses as a name, or function of
+/// [`RUNS_SQL`] that it calls. SQLite takes a name in any quotes, in those of
+/// a text too (`FROM 'fsdir'`): such a text is a name where a table can
+/// stand, or before `(`.
+fn reaches_files(query: &str) -> Option<&str> {
     let tokens = tokens(query);
     let is = |i: usize, words: &[&str]| {
         let t = tokens.get(i);
@@ -353,11 +360,32 @@ fn reaches_files(query: &str) -> Option<&'static str> {
             _ => *t,
         };
         let mut names = FILE_NAMES.into_iter();
-        if let Some(name) = names.find(|n| name.eq_ignore_ascii_case(n)) {
+        let runs_sql = || {
+            name.to_ascii_lowercase().ends_with(RUNS_SQL)
+                && is(i + 1, &["("])
+                && !defines_table(&tokens[i + 1..])
+        };
+        if names.any(|n| name.eq_ignore_ascii_case(n)) || runs_sql() {
             return Some(name);
         }
     }
     None
+}
+
+/// Whether the parentheses that `tokens` begin with hold the columns of a
+/// table of a `WITH`: `last_query(id, sql) AS (SELECT …)`.
+fn defines_table(tokens: &[&str]) -> bool {
+    // Names alone: an argument can hold a `WITH` of its own.
+    let columns = tokens.iter().skip(1);
+    let columns = columns.take_while(|t| !matches!(**t, "(" | ")")).count();
+    let mut rest = tokens[1 + columns..].iter();
+    if rest.next() != Some(&")") {
+        return false;
+    }
+    rest.next().is_some_and(|t| t.eq_ignore_ascii_case("as"))
+        && rest
+            .find(|t| !["not", "materialized"].contains(&t.to_ascii_lowercase().as_str()))
+            .is_some_and(|t| *t == "(")
 }
 
 /// The names, texts and signs of a query, without its comments.
