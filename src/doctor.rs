@@ -71,11 +71,11 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
     };
 
     if let Some(cfg) = &config_opt {
-        let unusable: Vec<&str> = cfg
+        let unusable: Vec<String> = cfg
             .requirements
             .iter()
             .filter(|r| !crate::analyzer::is_req_id(&r.id) && r.tests.iter().all(|t| *t == r.id))
-            .map(|r| r.id.as_str())
+            .map(|r| crate::term::sanitize(&r.id))
             .collect();
         if !unusable.is_empty() {
             checks.push(DoctorCheck {
@@ -91,7 +91,7 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
 
     if let Some(cfg) = &config_opt {
         let lost: Vec<String> = crate::contracts::of_no_requirement(cfg)
-            .map(|c| format!("`{}` (`{}`)", c.name, c.requirement_id))
+            .map(|c| crate::term::sanitize(&format!("`{}` (`{}`)", c.name, c.requirement_id)))
             .collect();
         if !lost.is_empty() {
             checks.push(DoctorCheck {

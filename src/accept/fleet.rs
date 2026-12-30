@@ -3,10 +3,11 @@
 //! `codeproof fleet report --repos repos.txt` reads a list of repositories,
 //! one per line as `<name> <directory>` (blank lines and `#` comments are
 //! skipped; a relative directory is relative to the list file). Every
-//! `*.json` file in a directory that loads as a verification or acceptance
+//! `*.json` file (`.JSON` too) in a directory that loads as a verification or acceptance
 //! report is one point in that repository's history, ordered by its
 //! `generated_at`. Files that are not reports are counted and named, never
-//! silently dropped.
+//! silently dropped, and so is a subdirectory (one level down, not read) with a
+//! report that is not older than the latest.
 //!
 //! For each repository the report gives the latest verdict, the verdict
 //! history (oldest first), the latest pass rate of checks, its change
@@ -286,6 +287,44 @@ pub fn summarize_repo(name: &str, dir: &Path) -> Result<RepoSummary> {
     summarize_repo_with(name, dir, &FleetOptions::default(), None)
 }
 
+/// The `.json` files of a directory, in any case of letters, and its
+/// subdirectories.
+fn entries(dir: &Path) -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let all = std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path()));
+    let (mut below, mut files): (Vec<_>, Vec<_>) = all.partition(|p| p.is_dir());
+    files.retain(|p| {
+        let end = p.extension();
+        end.is_some_and(|x| x.eq_ignore_ascii_case("json")) && p.is_file()
+    });
+    files.sort();
+    below.sort();
+    Ok((files, below))
+}
+
+/// What to say of the subdirectories of `dir` that are not `listed` as
+/// repositories themselves and have a report that is not older than the
+/// latest here. Reading them in would change what is known as this history;
+/// an archive of older ones hides nothing.
+fn newer_below(dir: &Path, latest: Option<&Point>, listed: &[PathBuf]) -> Vec<String> {
+    let last = latest.and_then(|p| p.generated_at.parse::<jiff::Timestamp>().ok());
+    let (_, below) = entries(dir).unwrap_or_default();
+    let named = |sub: &PathBuf| sub.canonicalize().is_ok_and(|s| listed.contains(&s));
+    let newer = |f: &PathBuf| {
+        load_report_checked(f, None)
+            .is_ok_and(|(r, _)| last.is_none_or(|last| r.generated_at >= last))
+    };
+    let found = below.into_iter().filter(|sub| !named(sub)).filter_map(|sub| {
+        let (files, _) = entries(&sub).ok()?;
+        let file = files.into_iter().find(newer)?;
+        Some(format!(
+            "{}: a report that is not older than the latest one here, in a subdirectory, which is not read: move it up, or list {} as a repository",
+            file.display(),
+            sub.display()
+        ))
+    });
+    found.collect()
+}
+
 /// Like [`summarize_repo`], placing reports in time as `opts` says;
 /// `anchors` is [`log_anchors`] of `opts.log`.
 pub fn summarize_repo_with(
@@ -296,17 +335,13 @@ pub fn summarize_repo_with(
 ) -> Result<RepoSummary> {
     let mut history = Vec::new();
     let mut skipped = Vec::new();
-    let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "json") && p.is_file())
-            .collect(),
+    let (files, _) = match entries(dir) {
+        Ok(found) => found,
         Err(e) => {
             skipped.push(format!("{}: {e}", dir.display()));
-            Vec::new()
+            Default::default()
         }
     };
-    files.sort();
     let basis = opts.basis();
     for f in files {
         match load_report_checked(&f, opts.evidence_key.as_deref()) {
@@ -627,8 +662,15 @@ pub fn fleet_report_with(list: &Path, opts: &FleetOptions) -> Result<FleetReport
         .map(|all| all.iter().map(|c| (c.digest.clone(), c.seq)).collect());
     let mut repositories = Vec::new();
     let mut summary: BTreeMap<String, usize> = BTreeMap::new();
-    for (name, dir) in read_repo_list(list)? {
-        let s = summarize_repo_with(&name, &dir, opts, anchors.as_ref())?;
+    let list = read_repo_list(list)?;
+    let listed: Vec<PathBuf> = list
+        .iter()
+        .filter_map(|l| l.1.canonicalize().ok())
+        .collect();
+    for (name, dir) in list {
+        let mut s = summarize_repo_with(&name, &dir, opts, anchors.as_ref())?;
+        s.skipped
+            .extend(newer_below(&dir, s.latest.as_ref(), &listed));
         repositories.push(s);
     }
     name_missing(&mut repositories, cited.as_deref().unwrap_or_default());
