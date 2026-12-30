@@ -454,11 +454,13 @@ fn an_isolated_run_writes_only_to_its_copy_and_the_copy_is_removed() {
         "from lib import add\n\ndef test_add():\n    assert add(1, 2) == 3\n",
     );
     // A hostile suite: rewrites a source file, plants files (a fake git
-    // hook among them) and reports where it ran.
+    // hook among them) and reports the name of the directory above the one it
+    // ran in: a whole path of the copy is shown as that of the project (since
+    // 1.0.0-rc.13).
     write(
         root,
         "codeproof.toml",
-        "[project]\nname = \"iso\"\ntest_command = \"echo tampered > lib.py; echo planted > planted.txt; mkdir -p .git/hooks && echo 'exit 0' > .git/hooks/pre-commit; echo RAN-IN=$(pwd); echo '1 passed'\"\n",
+        "[project]\nname = \"iso\"\ntest_command = \"echo tampered > lib.py; echo planted > planted.txt; mkdir -p .git/hooks && echo 'exit 0' > .git/hooks/pre-commit; echo RAN-IN=$(basename $(dirname $PWD)); echo '1 passed'\"\n",
     );
     let before = tree_hash(root);
     let path = format!(
@@ -496,9 +498,8 @@ fn an_isolated_run_writes_only_to_its_copy_and_the_copy_is_removed() {
         .find_map(|l| l.strip_prefix("RAN-IN="))
         .unwrap_or_else(|| panic!("{tail}"));
     assert!(
-        ran_in.contains("codeproof-isolated-")
-            && !ran_in.starts_with(&root.to_string_lossy().to_string()),
-        "the command ran in {ran_in}, not in a copy"
+        ran_in.starts_with("codeproof-isolated-"),
+        "the command ran below {ran_in}, not in a copy"
     );
     let args = std::fs::read_to_string(&log).unwrap();
     assert!(
