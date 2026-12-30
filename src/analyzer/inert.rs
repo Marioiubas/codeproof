@@ -2962,8 +2962,11 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
                 callee(to).is_some() && words(ADDS).any(|w| w.eq_ignore_ascii_case(last))
             });
             let on = before.map_or(name, |(on, _)| on);
+            let field = on.contains('.');
+            // `state["failed"] = True` as `state.failed`
+            let is_part = field || whole[name.len()..].starts_with('[');
             let name = last_part(on);
-            let of = words(on).next().filter(|_| on.contains('.'));
+            let of = words(on).next().filter(|_| is_part);
             f.targets.insert(place(name, source));
             f.stores.push(Store {
                 at: n.start_byte(),
@@ -2974,7 +2977,7 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
                 name,
                 value: span(value),
                 local: false,
-                field: of.is_some(),
+                field,
             }));
         }
     }

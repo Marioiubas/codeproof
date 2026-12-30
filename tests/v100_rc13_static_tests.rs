@@ -2158,7 +2158,8 @@ fn a_failure_that_is_only_stored_never_earns_full_credit() {
     );
 }
 
-// A field that stores the failure (`self.failed = True`) had full credit when the
+// A field that stores the failure (`self.failed = True`, `state["failed"] = True`)
+// had full credit when the
 // test read it again for anything, be it a screenshot. What the test does with it is
 // judged no more than what a hook does: `traced` at most, the honest ones among them
 // too. The controls are an assertion about the field, which counts itself, and
@@ -2169,6 +2170,7 @@ fn a_field_that_is_read_again_earns_no_more_than_a_hook_that_names_it() {
     let field = "print(e); self.failed = True";
     let own = "print(e); failed = True";
     let error = "print(e); self.err = e";
+    let index = "print(e); state[\"failed\"] = True";
     let table = [
         ("does_more", Stored, field, "if self.failed: self.shot()"),
         ("assigns", Stored, field, "x = self.failed"),
@@ -2194,12 +2196,39 @@ fn a_field_that_is_read_again_earns_no_more_than_a_hook_that_names_it() {
             "print(e); state.failed = True",
             "x = state.failed",
         ),
+        (
+            "by_index",
+            Stored,
+            index,
+            "if state[\"failed\"]: self.shot()",
+        ),
+        ("by_index_whole", Stored, index, "x = state"),
+        (
+            "by_index_of_a_list",
+            Stored,
+            "print(e); state[0] = True",
+            "if state[0]: self.shot()",
+        ),
+        (
+            "by_index_error",
+            Quiet,
+            "state[\"bad\"].append(e)",
+            "if state[\"bad\"]: raise state[\"bad\"][0]",
+        ),
+        ("by_index_unread", EMPTY, index, "pass"),
+        (
+            "by_index_asserts",
+            Quiet,
+            index,
+            "assert not state[\"failed\"]",
+        ),
         ("prints", EMPTY, field, "print(self.failed)"),
         ("another", EMPTY, field, "x = self.other"),
         ("asserts", Quiet, field, "assert not self.failed"),
         ("own_does_more", Quiet, own, "if failed: self.shot()"),
         ("own_raises", Quiet, own, "if failed: raise ValueError()"),
         ("own_error", Quiet, "print(e); err = e", "if err: raise err"),
+        ("own_list", Quiet, "bad.append(e)", "if bad: raise bad[0]"),
     ];
     let texts = table.map(|(name, want, store, after)| {
         let store = format!("{store}\n        {after}");
@@ -2226,12 +2255,17 @@ fn a_field_that_is_read_again_earns_no_more_than_a_hook_that_names_it() {
         )
     };
     let field = node("st.failed = true;", "const x = st.failed;");
+    let index = node("st[\"failed\"] = true;", "const x = st[\"failed\"];");
     let bare = node("failed = true;", "if (failed) throw new Error('x');");
     judge(
         NODE,
         "test/{}.test.js",
         NODE_HEAD,
-        &[("field", Stored, &field), ("bare", Quiet, &bare)],
+        &[
+            ("field", Stored, &field),
+            ("index", Stored, &index),
+            ("bare", Quiet, &bare),
+        ],
     );
 }
 
