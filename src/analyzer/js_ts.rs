@@ -1,5 +1,5 @@
 use super::decl::{JsDeclaration, JsFile, js_declaration};
-use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use super::{extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::assertion::{self, Family};
 use crate::dataflow::helpers::{FileHelpers, js_callee, js_callee_asserts, without_types};
 use crate::model::{FileAnalysis, Finding, FindingKind, Severity, TestCase, TestKind};
@@ -199,19 +199,19 @@ fn walk<'t>(
             }
         }
         "throw_statement" => {
-            if !is_test_file {
-                let text = node_text(node, source);
-                if contains_placeholder_phrase(text) {
-                    out.findings.push(make_finding(
-                        FindingKind::PlaceholderImpl,
-                        Severity::Critical,
-                        file,
-                        node,
-                        "<throw>",
-                        "Placeholder throw statement found in production code",
-                        source,
-                    ));
-                }
+            if !is_test_file
+                && (super::is_unwritten_failure(node, source)
+                    || is_bare_stub(node, &ctx.links, source))
+            {
+                out.findings.push(make_finding(
+                    FindingKind::PlaceholderImpl,
+                    Severity::Critical,
+                    file,
+                    node,
+                    "<throw>",
+                    "Placeholder throw statement found in production code",
+                    source,
+                ));
             }
         }
         "catch_clause" => {
@@ -1034,6 +1034,42 @@ fn js_assertions_at<'t>(
     }
 
     (count, true)
+}
+
+/// `throw new NotImplementedError()` as all that a function does. In a class
+/// that is there to be extended the method is left to those that do.
+fn is_bare_stub<'t>(throw: Node<'t>, links: &crate::walk::Links<'t>, source: &str) -> bool {
+    let made = throw
+        .named_child(0)
+        .filter(|n| n.kind() == "new_expression");
+    let class = made.and_then(|n| n.child_by_field_name("constructor"));
+    let class = class.map_or("", |c| node_text(c, source));
+    let given = made.and_then(|n| n.child_by_field_name("arguments"));
+    if !matches!(
+        class.rsplit('.').next(),
+        Some("NotImplementedError" | "NotImplementedException")
+    ) || given.is_some_and(|a| a.named_child_count() > 0)
+        || !super::is_whole_body(throw)
+    {
+        return false;
+    }
+    let mut cur = links.parent(throw);
+    while let Some(p) = cur {
+        if matches!(
+            p.kind(),
+            "class_declaration" | "abstract_class_declaration" | "class"
+        ) {
+            let name = p.child_by_field_name("name");
+            let name = name.map_or("", |n| node_text(n, source));
+            return p.kind() == "class_declaration"
+                && !["Abstract", "Base", "Interface"]
+                    .iter()
+                    .any(|w| name.contains(w))
+                && !source.contains(&format!("extends {name}"));
+        }
+        cur = links.parent(p);
+    }
+    true
 }
 
 /// `it("x", checkAdd)`: the body of a function the file declares at the

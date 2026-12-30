@@ -1,4 +1,4 @@
-use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use super::{extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::GoFile;
 use crate::dataflow::go_tables::{Runs, Shared};
 use crate::dataflow::helpers::FileHelpers;
@@ -670,7 +670,7 @@ fn prod_issues_at(node: Node<'_>, source: &str, file: &str, fn_name: &str, out: 
         "call_expression" => {
             if let Some(func) = node.child_by_field_name("function")
                 && node_text(func, source).trim() == "panic"
-                && contains_placeholder_phrase(node_text(node, source))
+                && super::is_unwritten_failure(node, source)
             {
                 out.findings.push(make_finding(
                     FindingKind::PlaceholderImpl,

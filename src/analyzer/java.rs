@@ -1,4 +1,4 @@
-use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use super::{extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use crate::walk::{Visit, preorder, preorder_with};
@@ -264,7 +264,7 @@ fn prod_issues_at(
             let not_written = thrown == Some("NotImplementedException");
             // NetBeans writes `"Not supported yet."` into the methods it generates.
             let netbeans = compact.contains("UnsupportedOperationException(\"Notsupportedyet");
-            if contains_placeholder_phrase(txt)
+            if super::is_unwritten_failure(node, source)
                 || netbeans
                 || not_written
                 || (bare_unsupported && !is_override)

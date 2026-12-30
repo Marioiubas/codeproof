@@ -4013,14 +4013,78 @@ pub(crate) fn is_pure_repeat(operand: &str) -> bool {
     !op.is_empty() && !op.contains('(')
 }
 
+/// How code says that it is not written yet: the one list for every language.
+const UNWRITTEN: [&str; 6] = [
+    "not implemented",
+    "unimplemented",
+    "not yet implemented",
+    "not currently implemented",
+    "not been implemented",
+    "to be implemented",
+];
+
+/// Whether `lower`, in lower case, has one of [`UNWRITTEN`]. What is `to be
+/// implemented by subclasses` is left to them.
+pub(crate) fn says_unwritten(lower: &str) -> bool {
+    let left_to_others = |after: &str| after.starts_with(" by ") || after.starts_with(" in ");
+    let mut said = UNWRITTEN.iter().flat_map(|p| lower.match_indices(p));
+    said.any(|(at, p)| !left_to_others(&lower[at + p.len()..])) || says_implement_me(lower)
+}
+
 pub(crate) fn contains_placeholder_phrase(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.contains("not implemented")
-        || lower.contains("unimplemented")
-        || lower.contains("todo")
-        || lower.contains("stub")
-        || lower.contains("placeholder")
-        || says_implement_me(&lower)
+    let words = ["todo", "stub", "placeholder"];
+    words.iter().any(|w| lower.contains(w)) || says_unwritten(&lower)
+}
+
+/// Whether `n`, a throw or a panic, says that the code around it is not
+/// written. `mode b is not yet implemented` under a condition refuses one case
+/// of code that is; as all that a function does it is a stub.
+pub(crate) fn is_unwritten_failure(n: Node<'_>, source: &str) -> bool {
+    let text = node_text(n, source);
+    let plain = [
+        "not implemented",
+        "unimplemented",
+        "todo",
+        "stub",
+        "placeholder",
+    ];
+    let lower = text.to_ascii_lowercase();
+    contains_placeholder_phrase(text)
+        && (plain.iter().any(|p| lower.contains(p))
+            || says_implement_me(&lower)
+            || is_whole_body(n))
+}
+
+/// Whether `n` is all that the function around it does.
+pub(crate) fn is_whole_body(n: Node<'_>) -> bool {
+    let mut n = n;
+    while let Some(p) = n.parent() {
+        let others = named_children_but_comments(p).any(|c| c.id() != n.id());
+        match p.kind() {
+            "expression_statement"
+            | "statement_list"
+            | "block"
+            | "statement_block"
+            | "constructor_body"
+                if !others => {}
+            _ => {
+                return p
+                    .child_by_field_name("body")
+                    .is_some_and(|b| b.id() == n.id())
+                    && !p.kind().contains("statement")
+                    && !p.kind().contains("loop")
+                    && p.kind() != "while_expression";
+            }
+        }
+        n = p;
+    }
+    false
+}
+
+fn named_children_but_comments(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    let all = (0..n.named_child_count()).filter_map(move |i| n.named_child(i));
+    all.filter(|c| !c.kind().contains("comment"))
 }
 
 /// `implement me`, what GoLand writes into a stub, and not `implement
@@ -4064,6 +4128,8 @@ pub(crate) fn only_says_unwritten(body: Node<'_>, source: &str, makers: &[&str])
         && matches!(
             said.trim_matches(|c: char| !c.is_alphanumeric()),
             "not implemented"
+                | "not currently implemented"
+                | "to be implemented"
                 | "not yet implemented"
                 | "not implemented yet"
                 | "unimplemented"
