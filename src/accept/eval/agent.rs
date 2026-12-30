@@ -110,7 +110,7 @@
 //! Every contract takes `max` (default 0): the number of violating runs
 //! tolerated.
 
-use super::otel_read::{Call, calls_in, given, same_arguments, words};
+use super::otel_read::{Call, calls_in, given, parsed, same_arguments, words};
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, SourceRef, Subject, SubjectKind,
     sha256_hex,
@@ -120,7 +120,7 @@ use crate::accept::stats::wilson_interval;
 use anyhow::{Context, Result, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -551,7 +551,8 @@ pub fn load_traces(path: &Path) -> Result<Traces> {
     if super::otel::is_otlp(&text) {
         let converted = super::otel::convert(&text)
             .with_context(|| format!("{}: invalid OTLP/JSON", path.display()))?;
-        for v in converted.runs {
+        for mut v in converted.runs {
+            counted(&mut v);
             let run = trace(v).context("converted OTLP span is not a trace")?;
             out.runs.push(run);
         }
@@ -559,15 +560,30 @@ pub fn load_traces(path: &Path) -> Result<Traces> {
         out.limits = converted.limits;
         return Ok(out);
     }
+    let (mut left, mut unread) = (0, 0);
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
         let at = || format!("{}:{}: not a trace", path.display(), i + 1);
-        let v: Value = serde_json::from_str(line).with_context(at)?;
+        let mut v: Value = serde_json::from_str(line).with_context(at)?;
+        let (traces, logs) = counted(&mut v);
+        left += traces;
+        unread += logs;
         out.runs.push(trace(v).with_context(at)?);
     }
+    out.limits = super::otel::left_out(left, unread);
     Ok(out)
+}
+
+/// Takes from a run what `import otel` left out of the file: traces and log
+/// records.
+fn counted(v: &mut Value) -> (u64, u64) {
+    let of = v
+        .as_object_mut()
+        .and_then(|o| o.remove(super::otel::LEFT_OUT));
+    let n = |k: &str| of.as_ref().and_then(|o| o.get(k)?.as_u64()).unwrap_or(0);
+    (n("traces"), n("log_records"))
 }
 
 /// One run, however it was recorded: a converted one is held to the same.
@@ -604,6 +620,7 @@ fn calls_unrecorded(v: &Value) -> Option<String> {
         "otel_unread",
         "output_incomplete",
         "output_from",
+        "tool_calls_perhaps",
     ];
     if let Some(why) = v.get("tool_calls_incomplete") {
         return Some(output_text(why));
@@ -642,26 +659,31 @@ fn calls_elsewhere(run: &Trace) -> Option<String> {
             args: given(&c.args),
             ..Call::default()
         };
-        for key in call.key().into_iter().chain([c.name.clone()]) {
+        for key in call.keys().into_iter().chain([c.name.clone()]) {
             *listed.entry(key).or_default() += 1;
         }
     }
     // With which arguments these were made is not known.
     let unread = run.tool_calls.iter().filter(|c| c.args_unread.is_some());
     let unread: HashSet<&String> = unread.map(|c| &c.name).collect();
-    // OpenAI's `multi_tool_use.parallel` has calls in its arguments.
-    let wrapped = (run.tool_calls.iter()).filter_map(|c| c.args.get("tool_uses")?.as_array());
-    let wrapped = wrapped
-        .flatten()
-        .filter_map(|c| c.get("recipient_name")?.as_str());
-    for name in wrapped {
-        let bare = name.strip_prefix("functions.").unwrap_or(name);
-        if !listed.contains_key(name) && !listed.contains_key(bare) {
-            return Some(format!(
-                "a call has one of {bare:?} in its arguments that `tool_calls` does not: list it there, too"
-            ));
-        }
-    }
+    // OpenAI's `multi_tool_use.parallel` has calls in its arguments, which
+    // its interface gives as text.
+    let wrapped = run.tool_calls.iter().filter_map(|c| {
+        let args = parsed(&c.args);
+        let calls = args.get("tool_uses")?.as_array()?.iter().filter_map(|u| {
+            let name = u.get("recipient_name")?.as_str()?;
+            Some(Call {
+                name: name.strip_prefix("functions.").unwrap_or(name).to_string(),
+                args: given(&parsed(u.get("parameters").unwrap_or(&json!({})))),
+                ..Call::default()
+            })
+        });
+        Some((
+            format!("{}.tool_uses", c.name),
+            calls.collect::<Vec<_>>(),
+            None,
+        ))
+    });
     let fields = run.unread.iter().map(|(k, v)| (k.clone(), k, v));
     let in_calls = run.tool_calls.iter().flat_map(|c| {
         // What the call returned is not the model's.
@@ -670,8 +692,11 @@ fn calls_elsewhere(run: &Trace) -> Option<String> {
         let unread = unread.filter(move |(k, v)| !(v.is_string() && returned(k)));
         unread.map(|(k, v)| (format!("{}.{k}", c.name), k, v))
     });
-    fields.chain(in_calls).find_map(|(at, k, v)| {
+    let read = fields.chain(in_calls).map(|(at, k, v)| {
         let (calls, unreadable) = calls_in(k, v);
+        (at, calls, unreadable)
+    });
+    read.chain(wrapped).find_map(|(at, calls, unreadable)| {
         // Without its arguments a call is known by its name.
         let key = |c: &Call| c.key().unwrap_or_else(|| c.name.clone());
         // LangChain repeats a streamed call with its id and an empty `input`.
@@ -900,7 +925,7 @@ fn violation(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
                     let mut names = perhaps.iter().filter_map(Value::as_str);
                     let name = names.find(|n| set.is_match(n))?;
                     Some(format!(
-                        "a span that calls a tool names the forbidden {name}"
+                        "a span or an event of a tool call names the forbidden {name}"
                     ))
                 })
         }

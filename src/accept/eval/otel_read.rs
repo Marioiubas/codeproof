@@ -252,6 +252,12 @@ fn is_kind_key(k: &str) -> bool {
     matches!(end, Some(("span", "kind" | "type")))
 }
 
+/// The same for a span that may be of anything: `span.kind` is its place in
+/// a request.
+pub(super) fn is_kind_of_span(k: &str) -> bool {
+    is_kind_key(k) && k != "span.kind"
+}
+
 fn is_tool(sp: &Span) -> bool {
     let braintrust = sp.attrs.get("braintrust.span_attributes").map(parsed);
     // MLflow writes its values as JSON.
@@ -280,17 +286,18 @@ const NAME_KEYS: &[&str] = &[
 ];
 
 /// How the key of an attribute ends that names a tool, whoever writes it:
-/// `tool_name`, `acme.toolName`, `agent.tool`.
+/// `tool_name`, `acme.toolName`. The key `tool` alone does so, too.
 const NAMES_TOOL: &[&[&str]] = &[
     &["tool", "name"],
     &["toolname"],
-    &["tool"],
     &["tool", "call", "name"],
     &["tool", "call", "function", "name"],
 ];
 
-/// How one ends that does so on what is a tool call for another reason.
+/// How one ends that does so on what is a tool call for another reason:
+/// `build.tool` and `router.selected_tool` are no calls.
 const NAMES_CALLED: &[&[&str]] = &[
+    &["tool"],
     &["function", "name"],
     &["function"],
     &["entity", "name"],
@@ -299,70 +306,96 @@ const NAMES_CALLED: &[&[&str]] = &[
 
 /// The words of a key that say that a name there is not of what was called:
 /// `code.function.name` is where the source of the program is.
-const BESIDE_NAME: &str = "input inputs prompt prompts history definition definitions schema tools functions \
+const BESIDE_NAME: &str = "input inputs prompt prompts history definition definitions schema functions \
     description arguments args parameters output outputs result response completion \
-    messages code";
+    messages code config available allowed previous next fallback parent default";
 
 pub(super) fn is_one_of(word: &str, words: &str) -> bool {
     words.split(' ').any(|w| w == word)
 }
 
 /// The names in attributes whose key ends in one of `ends`, each once, with
-/// that key. What a call was given or returned and what tools there are is
-/// left out; an object is looked into once. A list of what was called
-/// (`tools_used`) names tools wherever one is asked for.
-fn named(a: &Map<String, Value>, ends: &[&[&str]]) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut add = |k: &str, w: &[String], v: &Value| {
-        let told = ends.iter().any(|e| w.ends_with_words(e));
-        let name = v.as_str().map(str::trim).unwrap_or_default();
-        if told
-            && !name.is_empty()
-            && !starts_as_json(name)
-            && k != "gen_ai.operation.name"
-            && !out.iter().any(|(_, n)| n == name)
-        {
-            out.push((k.to_string(), name.to_string()));
+/// the key of the attribute; with `bare` also those under `tool` alone.
+/// A list of what was called (`tools_used`) names tools, too, and one of what
+/// there is (`tools`, `tool_names`) none.
+fn named(a: &Map<String, Value>, ends: &[&[&str]], bare: bool) -> Vec<(String, String)> {
+    struct Names<'a> {
+        ends: &'a [&'a [&'a str]],
+        bare: bool,
+        seen: HashSet<String>,
+        out: Vec<(String, String)>,
+    }
+    impl Names<'_> {
+        fn add(&mut self, k: &str, name: &str) {
+            let name = name.trim();
+            if !name.is_empty() && !starts_as_json(name) && self.seen.insert(name.to_string()) {
+                self.out.push((k.to_string(), name.to_string()));
+            }
         }
-    };
-    let beside = |w: &[String]| w.iter().any(|w| is_one_of(w, BESIDE_NAME));
-    let not_made = "input inputs prompt prompts history available allowed";
-    for (k, v) in a {
-        let w = words(k);
-        let v = parsed(v);
-        let list = match &v {
-            Value::Array(all) => all.clone(),
-            // `search, db.write`
-            Value::String(s) => s.split(',').map(|n| n.trim().into()).collect(),
-            _ => Vec::new(),
-        };
-        let plural = w.iter().any(|w| w == "tools") || v.is_array();
-        if plural
-            && !list.is_empty()
-            && ends.contains(&["tool"].as_slice())
-            && (call_in_name(k).is_some_and(|n| n.is_empty())
-                || w.ends_with_words(&["tool", "names"]))
-            && !w.iter().any(|w| is_one_of(w, not_made))
-        {
-            list.iter().for_each(|v| add(k, &["tool".into()], v));
-            continue;
-        }
-        if beside(&w) {
-            continue;
-        }
-        match v {
-            Value::Object(o) => {
-                for (inner, v) in &o {
-                    let own = words(inner);
-                    if !beside(&own) {
-                        add(k, &[w.clone(), own].concat(), v);
+        /// `path`: the words of all keys down to `v`, the last `own` of them
+        /// those of its own.
+        fn walk(&mut self, k: &str, path: &mut Vec<String>, own: usize, v: &Value) {
+            let last = &path[path.len() - own..];
+            if last
+                .iter()
+                .any(|w| w == "tools" || is_one_of(w, BESIDE_NAME))
+            {
+                return;
+            }
+            match v {
+                Value::String(name) => {
+                    if self.ends.iter().any(|e| path.ends_with_words(e))
+                        || (self.bare && last == ["tool"])
+                    {
+                        self.add(k, name);
                     }
                 }
+                Value::Array(all) => all.iter().for_each(|v| self.walk(k, path, own, v)),
+                Value::Object(o) => {
+                    for (inner, v) in o {
+                        let from = path.len();
+                        path.extend(words(inner));
+                        self.walk(k, path, path.len() - from, v);
+                        path.truncate(from);
+                    }
+                }
+                _ => {}
             }
-            v => add(k, &w, &v),
         }
     }
-    out
+    let mut all = Names {
+        ends,
+        bare,
+        seen: HashSet::new(),
+        out: Vec::new(),
+    };
+    for (k, v) in a {
+        if k == "gen_ai.operation.name" {
+            continue;
+        }
+        let mut w = words(k);
+        let v = parsed(v);
+        let plural = v.is_array() || w.iter().any(|w| w == "tools");
+        let made = plural && call_in_name(k).is_some_and(|n| n.is_empty());
+        if !made {
+            all.walk(k, &mut w.clone(), w.len(), &v);
+            continue;
+        }
+        w.retain(|w| is_one_of(w, BESIDE_NAME));
+        match v {
+            _ if !w.is_empty() => {}
+            // `search, db.write`
+            Value::String(s) => s.split(',').for_each(|n| all.add(k, n)),
+            Value::Array(of) => {
+                for v in &of {
+                    let name = ["name", "tool", "tool_name"].iter().find_map(|k| v.get(*k));
+                    all.add(k, name.unwrap_or(v).as_str().unwrap_or_default());
+                }
+            }
+            _ => {}
+        }
+    }
+    all.out
 }
 
 trait Ends {
@@ -401,15 +434,35 @@ pub(super) fn beside_word(name: &str) -> Option<String> {
     rest.or(called).filter(|n| !n.is_empty())
 }
 
+/// Whether two names are of one tool: `search`, `srv_search` with that of the
+/// server before it, and `search_2`.
+fn agree(a: &str, b: &str) -> bool {
+    let longer = |a: &str, b: &str| {
+        let before = a.strip_suffix(b).and_then(|r| r.chars().next_back());
+        is_again(a, b) || before.is_some_and(|c| !c.is_alphanumeric())
+    };
+    a == b || longer(a, b) || longer(b, a)
+}
+
 /// `search_2`, as MLflow calls the second span of one name in a trace.
 fn is_again(own: &str, name: &str) -> bool {
     let number = own.strip_prefix(name).and_then(|r| r.strip_prefix('_'));
     number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The tool a span calls, if it is a tool span; where that is not certain,
-/// the names that it may have.
-fn tool_name(sp: &Span) -> Option<Result<String, Vec<String>>> {
+/// The tool that a span calls.
+#[derive(Default)]
+struct Tool {
+    /// Its name, if that is certain.
+    sure: Option<String>,
+    /// The names that the span gives it, best first.
+    names: Vec<String>,
+    /// The first of them is where a convention has it.
+    known: bool,
+}
+
+/// The tool a span calls, if it is a tool span.
+fn tool(sp: &Span) -> Option<Tool> {
     let marked = is_tool(sp);
     let known = attr(sp, NAME_KEYS).map(text_of).filter(|n| !n.is_empty());
     // OpenLIT writes the tools a model asked for on the model's span.
@@ -422,63 +475,85 @@ fn tool_name(sp: &Span) -> Option<Result<String, Vec<String>>> {
         .find_map(|p| sp.name.strip_prefix(p))
         .filter(|n| !n.is_empty());
     let own = told.unwrap_or(&sp.name).to_string();
-    let mut names = named(&sp.attrs, NAMES_TOOL);
-    if names.len() > 1 {
-        return Some(Err(names.into_iter().map(|(_, n)| n).collect()));
-    }
     let by_name = told.is_some() || own_name_is_the_tool(sp);
-    let name = match names.pop() {
-        Some((_, n)) if known.is_some() || !by_name || n == own => n,
-        Some((_, n)) => return Some(Err(vec![own, n])),
-        None => {
-            let mut others = named(&sp.attrs, NAMES_CALLED);
-            let braintrust = sp.attrs.get("braintrust.span_attributes").map(parsed);
-            if let Some(Value::String(n)) = braintrust.as_ref().and_then(|b| b.get("name")) {
-                others.push(("braintrust.span_attributes".into(), n.clone()));
-            }
-            let numbered = sp.attrs.contains_key("mlflow.spanType")
-                && own.rsplit_once('_').is_some_and(|(n, _)| is_again(&own, n));
-            // `traceloop.entity.name` beside `traceloop.span.kind`.
-            let of_kind = |k: &str| {
-                let writer = k.strip_suffix(".entity.name");
-                writer.is_some_and(|w| is(sp, &format!("{w}.span.kind"), "tool"))
-            };
-            match &others[..] {
-                [(k, n)] if of_kind(k) || (by_name && (*n == own || is_again(&own, n))) => {
-                    n.clone()
-                }
-                [] if by_name && !numbered && beside_word(&own).is_none() => own,
-                [] if own.starts_with("handoff to ") => own,
-                _ => {
-                    let part = beside_word(&own);
-                    let others = part.into_iter().chain(others.into_iter().map(|(_, n)| n));
-                    return Some(Err(std::iter::once(own).chain(others).collect()));
-                }
-            }
+    let said = named(&sp.attrs, NAMES_TOOL, true);
+    let mut names: Vec<String> = known.iter().cloned().collect();
+    names.extend(
+        said.into_iter()
+            .map(|(_, n)| n)
+            .filter(|n| known.as_ref() != Some(n)),
+    );
+    let sure = if let Some(first) = names.first().cloned() {
+        if told.is_some() || (by_name && known.is_none()) {
+            names.push(own);
         }
+        names.iter().all(|n| agree(n, &first)).then_some(first)
+    } else {
+        let mut others = named(&sp.attrs, NAMES_CALLED, false);
+        let braintrust = sp.attrs.get("braintrust.span_attributes").map(parsed);
+        if let Some(Value::String(n)) = braintrust.as_ref().and_then(|b| b.get("name")) {
+            others.push(("braintrust.span_attributes".into(), n.clone()));
+        }
+        let numbered = sp.attrs.contains_key("mlflow.spanType")
+            && own.rsplit_once('_').is_some_and(|(n, _)| is_again(&own, n));
+        // `traceloop.entity.name` beside `traceloop.span.kind`.
+        let of_kind = |k: &str| {
+            let writer = k.strip_suffix(".entity.name");
+            writer.is_some_and(|w| is(sp, &format!("{w}.span.kind"), "tool"))
+        };
+        let part = beside_word(&own);
+        let sure = match &others[..] {
+            [(k, n)] if of_kind(k) || (by_name && (*n == own || is_again(&own, n))) => Some(n),
+            [] if by_name && !numbered && part.is_none() => Some(&own),
+            [] if own.starts_with("handoff to ") => Some(&own),
+            _ => None,
+        };
+        let sure = sure.cloned();
+        names.push(own);
+        names.extend(part.into_iter().chain(others.into_iter().map(|(_, n)| n)));
+        sure
     };
-    if let Some(agent) = name.strip_prefix("handoff to ")
+    if let Some(agent) = sure.as_deref().and_then(|n| n.strip_prefix("handoff to "))
         && is(sp, "openinference.span.kind", "TOOL")
     {
         // OpenAI's Agents SDK: the model called the tool of that agent.
         let word = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
         let agent = agent.chars().map(word).collect::<String>();
-        return Some(Ok(format!("transfer_to_{}", agent.to_lowercase())));
+        return Some(Tool {
+            sure: Some(format!("transfer_to_{}", agent.to_lowercase())),
+            ..Tool::default()
+        });
     }
-    Some(Ok(name))
+    let known = known.is_some();
+    Some(Tool { sure, names, known })
 }
 
-/// The names that a tool span may have where which tool it calls is not
-/// certain.
+/// The names that a tool span gives where which tool it calls is not certain.
 pub(super) fn uncertain_tool(sp: &Span) -> Option<Vec<String>> {
-    tool_name(sp)?.err()
+    tool(sp).filter(|t| t.sure.is_none()).map(|t| t.names)
+}
+
+/// The names that the tool of a span may have beside the one it is counted
+/// under. What contradicts a name where a convention has it is none.
+pub(super) fn perhaps(sp: &Span) -> Vec<String> {
+    let Some(t) = tool(sp) else { return vec![] };
+    let of = if t.known && t.sure.is_none() {
+        1
+    } else {
+        t.names.len()
+    };
+    let mut names = t.names;
+    names.truncate(of);
+    names.retain(|n| Some(n) != t.sure.as_ref());
+    names
 }
 
 /// Whether the name of a span, an event or a log record says that a tool is
-/// called (`tool_call`, `execute_tool`), and which if it says that too:
-/// `tool_call: search`. A piece of a call that is streamed is none.
+/// called (`tool_call`, `execute_tool`), and which if it says that too, set
+/// off from it: `tool_call: search`. A piece of a call that is streamed is
+/// none, and nor is what goes on in words: `run_tool_loop`.
 pub(super) fn call_in_name(s: &str) -> Option<String> {
-    const DOES: &str = "call calls called calling execute executed executing execution run running use \
+    const DOES: &str = "call calls called execute executed executing execution run running use \
         used invoke invoked invocation result";
     const PIECE: &str = "delta chunk progress stream partial";
     const STATE: &str = "start started begin end ended finish finished complete completed done error \
@@ -493,29 +568,35 @@ pub(super) fn call_in_name(s: &str) -> Option<String> {
     });
     let one = || w.iter().position(|w| w == "toolcall" || w == "tooluse");
     let (from, to) = pair.map(|p| (p, p + 1)).or_else(|| one().map(|p| (p, p)))?;
-    let rest = &w[to + 1..];
-    if rest.iter().any(|w| is_one_of(w, PIECE)) {
-        return None;
-    }
-    if rest.iter().all(|w| is_one_of(w, STATE)) {
-        return Some(String::new());
-    }
-    // What follows the words, as it is written.
     let low = s.to_ascii_lowercase();
-    let mut at = 0;
-    for w in &w[from..=to] {
+    let (mut start, mut at) = (0, 0);
+    for (i, w) in w[..=to].iter().enumerate() {
+        start = if i == from { at } else { start };
         at += low[at..].find(w.as_str())? + w.len();
     }
-    Some(
-        s[at..]
-            .trim_matches(|c: char| !c.is_alphanumeric())
-            .to_string(),
-    )
+    let (head, tail) = (s[start..at].trim(), &s[at..]);
+    let (state, name) = tail
+        .split_once([':', '.', '/', ' '])
+        .map_or((tail, ""), |(state, name)| (state, name.trim()));
+    let piece = |s: &str| words(s).iter().any(|w| is_one_of(w, PIECE));
+    let only = |s: &str| {
+        let of = [DOES, PIECE, STATE];
+        (words(s).iter()).all(|w| of.iter().any(|of| is_one_of(w, of)))
+    };
+    if !only(state) {
+        return None;
+    }
+    if only(name) {
+        return (!piece(tail)).then(String::new);
+    }
+    // `Run tools in parallel` is a sentence.
+    let sentence = head.contains(' ') && s[at + state.len()..].starts_with(' ');
+    (!sentence).then(|| name.to_string())
 }
 
 /// Whether attributes say that a tool is called without the name of it: its
 /// arguments, the id of the call, or a kind such as `tool_call`.
-pub(super) fn call_in_attributes(a: &Map<String, Value>) -> bool {
+pub(super) fn call_in_attributes(a: &Map<String, Value>, loose: bool) -> bool {
     const PARTS: &[&[&str]] = &[
         &["tool", "arguments"],
         &["tool", "args"],
@@ -525,21 +606,33 @@ pub(super) fn call_in_attributes(a: &Map<String, Value>) -> bool {
         &["tool", "call", "args"],
         &["tool", "call", "id"],
     ];
-    const KINDS: &[&[&str]] = &[
+    a.iter().any(|(k, v)| {
+        let w = words(k);
+        !v.is_null() && PARTS.iter().any(|e| w.ends_with_words(e))
+            || is_kind(&w) && {
+                let v = text_of(&parsed(v));
+                // Outside of any span a tool may be a drill.
+                let tool = || !loose && words(&v).iter().any(|w| w == "tool") && !names_agent(&v);
+                call_in_name(&v).is_some() || tool()
+            }
+    })
+}
+
+fn names_agent(s: &str) -> bool {
+    words(s).iter().any(|w| w == "agent")
+}
+
+/// Whether a key says of what kind something is, other than the agent, the
+/// tool or an error: `event.type`, `ai.operationId`.
+fn is_kind(w: &[String]) -> bool {
+    let ends: [&[&str]; 4] = [
         &["kind"],
         &["type"],
         &["operation", "name"],
         &["operation", "id"],
     ];
-    a.iter().any(|(k, v)| {
-        let w = words(k);
-        let kind = KINDS.iter().any(|e| w.ends_with_words(e)) && !w.contains(&"tool".into());
-        !v.is_null() && PARTS.iter().any(|e| w.ends_with_words(e))
-            || kind && {
-                let v = text_of(&parsed(v));
-                call_in_name(&v).is_some() || words(&v).iter().any(|w| w == "tool")
-            }
-    })
+    ends.iter().any(|e| w.ends_with_words(e))
+        && !w.iter().any(|w| is_one_of(w, "tool agent error exception"))
 }
 
 /// Whether an event is about a call that was refused, and so not made:
@@ -552,28 +645,57 @@ fn is_refused(e: &Event) -> bool {
     })
 }
 
-/// The tools that an event or a log record names in the sign of a call that
-/// it shows; empty if it shows one and names none. `loose`: it belongs to no
-/// span, so that a word in it need not be about the agent.
-pub(super) fn call_sign(e: &Event, loose: bool) -> Option<Vec<String>> {
-    if is_history_event(&e.name) || e.name == "gen_ai.choice" || is_refused(e) {
+/// The sign of a tool call in an event or a log record.
+#[derive(Default)]
+pub(super) struct Sign {
+    /// The tools it names, if any.
+    pub names: Vec<String>,
+    /// What it says that they were called with.
+    pub args: Option<Value>,
+    /// The name of the event says that a tool is called.
+    pub says: bool,
+}
+
+/// `loose`: the record belongs to no span, so that a word in it need not be
+/// about the agent.
+pub(super) fn call_sign(e: &Event, loose: bool) -> Option<Sign> {
+    if is_history_event(&e.name)
+        || ["gen_ai.choice", "exception"].contains(&e.name.as_str())
+        || is_refused(e)
+    {
         return None;
     }
     let by_name = call_in_name(&e.name);
-    let shows = by_name.is_some() || call_in_attributes(&e.attrs);
-    let ends = if shows || !loose {
-        NAMES_TOOL
-    } else {
-        &NAMES_TOOL[..2]
-    };
-    let mut names = named(&e.attrs, ends);
+    let says = by_name.is_some();
+    let shows = says || call_in_attributes(&e.attrs, loose);
+    let mut names = named(&e.attrs, NAMES_TOOL, shows || !loose);
     if shows && names.is_empty() {
-        names = named(&e.attrs, NAMES_CALLED);
+        names = named(&e.attrs, NAMES_CALLED, false);
         let own = by_name.filter(|n| !n.is_empty());
         let own = own.or_else(|| Some(e.attrs.get("name")?.as_str()?.to_string()));
         names.extend(own.map(|n| (String::new(), n)));
     }
-    (shows || !names.is_empty()).then(|| names.into_iter().map(|(_, n)| n).collect())
+    if !shows && names.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = names.into_iter().map(|(_, n)| n).collect();
+    let tool = names.first().map(String::as_str).unwrap_or_default();
+    let known = ARGUMENT_KEYS
+        .iter()
+        .find_map(|(k, w)| Some((e.attrs.get(*k)?, *w)));
+    let given = known.or_else(|| {
+        let ends = "arguments args input parameters params";
+        let last = |k: &String| words(k).last().is_some_and(|w| is_one_of(w, ends));
+        let mut all = e.attrs.iter().filter(|(k, v)| last(k) && !v.is_number());
+        all.next().map(|(_, v)| (v, false))
+    });
+    let args = given.map(|(v, wrapped)| unwrap(v, tool, wrapped).0);
+    let none = |v: &Value| v.is_null() || v.as_object().is_some_and(Map::is_empty);
+    Some(Sign {
+        args: args.filter(|v| !none(v) && !is_definition(v)),
+        names,
+        says,
+    })
 }
 
 /// Google ADK's summary of calls made at once, which have a span each.
@@ -874,7 +996,7 @@ fn tool_arguments(sp: &Span, tool: &str, silent_adk: bool) -> (Value, Option<Str
 
 /// The tool call a span is, if it is one.
 pub(super) fn tool_call(sp: &Span, silent_adk: bool) -> Option<Call> {
-    let name = tool_name(sp)?.ok()?;
+    let name = tool(sp)?.sure?;
     let (args, unread) = tool_arguments(sp, &name, silent_adk);
     Some(Call {
         id: attr(sp, ID_KEYS).map(text_of).unwrap_or_default(),
@@ -1037,6 +1159,23 @@ impl Call {
             canonical(&self.args, &mut out);
             out
         })
+    }
+
+    /// The [`key`](Self::key) of the call, and those with one text of its
+    /// arguments in their place: LangChain writes the only one of a tool so.
+    pub(super) fn keys(&self) -> Vec<String> {
+        let texts = self.args.as_object().into_iter().flat_map(Map::values);
+        let alone = texts.filter(|v| v.is_string()).map(|v| Call {
+            name: self.name.clone(),
+            args: v.clone(),
+            unread: self.unread.clone(),
+            ..Call::default()
+        });
+        let alone: Vec<Call> = alone.collect();
+        std::iter::once(self)
+            .chain(&alone)
+            .filter_map(Call::key)
+            .collect()
     }
 
     pub(super) fn args_alike(&self, other: &Call) -> bool {
@@ -2089,7 +2228,7 @@ pub(super) fn event_texts(sp: &Span) -> Vec<Value> {
 /// The names of tools in attributes of a span that is no tool span, each
 /// with its key. What is read as calls of a model or an agent is left out.
 pub(super) fn unknown_tools(sp: &Span) -> Vec<(String, String)> {
-    let mut all = named(&sp.attrs, NAMES_TOOL);
+    let mut all = named(&sp.attrs, NAMES_TOOL, true);
     all.retain(|(k, _)| {
         k != "gen_ai.agent.action.tool" && !(k == "gen_ai.tool.name" && is_model(sp))
     });

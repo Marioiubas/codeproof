@@ -200,7 +200,7 @@ fn otlp_spans_become_agent_runs_and_drive_contracts() {
 #[test]
 fn otlp_root_status_sets_completion_or_harness_error() {
     let mk = |status: Value, extra: Vec<Value>| {
-        let mut root = span("t9", "r", "", "run", 1, extra);
+        let mut root = span("t9", "r", "", "agent.run", 1, extra);
         root["status"] = status;
         json!({"resourceSpans": [{"scopeSpans": [{"spans": [root]}]}]}).to_string()
     };

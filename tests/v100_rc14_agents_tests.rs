@@ -141,7 +141,7 @@ fn a_tool_span_is_a_call_of_the_tool_it_names_or_leaves_the_calls_open() {
         (
             "step",
             json!({"openinference.span.kind": "TOOL", "agent.tool": "db.write"}),
-            [Fail; 2],
+            perhaps,
         ),
         (
             "claude_code.tool",
@@ -221,12 +221,22 @@ fn a_tool_span_is_a_call_of_the_tool_it_names_or_leaves_the_calls_open() {
         (
             "x",
             json!({"tool.name": "search", "tool_name": "db.write"}),
-            perhaps,
+            open,
         ),
         (
             "x",
             json!({"openinference.span.kind": "TOOL", "tool.name": "search", "acme.tool_name": "db.write"}),
+            open,
+        ),
+        (
+            "x",
+            json!({"tool.name": "db.write", "tool_name": "search"}),
             perhaps,
+        ),
+        (
+            "execute_tool db.write",
+            json!({"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "search"}),
+            open,
         ),
         // Nothing says that the name of the span is the tool's.
         (
@@ -267,7 +277,7 @@ fn a_tool_span_is_a_call_of_the_tool_it_names_or_leaves_the_calls_open() {
         ("tool_call", json!({"gen_ai.system": "x"}), open),
         (
             "step",
-            json!({"gen_ai.system": "x", "agent.tool": "db.write"}),
+            json!({"gen_ai.system": "x", "tool": "db.write"}),
             open,
         ),
         (
@@ -289,7 +299,7 @@ fn a_tool_span_is_a_call_of_the_tool_it_names_or_leaves_the_calls_open() {
         ),
         (
             "step",
-            json!({"gen_ai.system": "x", "agent.tool_names": ["db.write"]}),
+            json!({"gen_ai.system": "x", "tools_called": [{"name": "db.write"}]}),
             open,
         ),
         (
@@ -312,7 +322,29 @@ fn a_tool_span_is_a_call_of_the_tool_it_names_or_leaves_the_calls_open() {
             json!({"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": ""}),
             open,
         ),
+        // A name beside that of the tool is not the tool's, or the same with
+        // that of a server.
+        (
+            "execute_tool search",
+            json!({"gen_ai.tool.name": "search", "agent.previous_tool": "db.write", "fallback_tool": "db.write", "function.name": "handler"}),
+            [Pass; 2],
+        ),
+        (
+            "execute_tool srv__search",
+            json!({"gen_ai.tool.name": "search", "mcp.tool.name": "srv_search"}),
+            [Pass; 2],
+        ),
+        (
+            "execute_tool db.write",
+            json!({"gen_ai.tool.name": "write", "mcp.tool.name": "db.write"}),
+            [Fail; 2],
+        ),
         // None at all.
+        (
+            "invoke_agent bot",
+            json!({"gen_ai.system": "x", "build.tool": "cargo", "router.selected_tool": "none", "agent.tool_names": ["db.write"], "agent.type": "tool-calling"}),
+            [Pass; 2],
+        ),
         (
             "step",
             json!({"gen_ai.system": "x", "available_tool_names": ["db.write"], "tool_count": 3}),
@@ -446,10 +478,13 @@ fn a_call_in_an_event_is_one_of_the_run_or_leaves_the_calls_open() {
             let (got, why) = run(event, attrs("search"));
             assert_eq!(got, [Pass; 2], "{at} {event} {}: {why}", attrs("search"));
             let (got, why) = run(event, attrs("db.write"));
-            // In an event of a model's span it is a call that the model made.
+            // The event says that a tool is called, or may be about a tool;
+            // in one of a model's span it is a call that the model made.
+            let says = !["step", "message"].contains(event);
+            let want = [if says { Fail } else { Inconclusive }, Inconclusive];
             let read = got == [Fail; 2] && at == "chat";
             assert!(
-                read || got == [Inconclusive; 2],
+                read || got == want,
                 "{at} {event} {}: {got:?} {why}",
                 attrs("db.write")
             );
@@ -457,8 +492,21 @@ fn a_call_in_an_event_is_one_of_the_run_or_leaves_the_calls_open() {
         }
         for (event, attrs, want) in [
             ("tool_call: search", json!({}), Pass),
-            ("tool_call: db.write", json!({}), Inconclusive),
-            ("execute_tool.db.write", json!({}), Inconclusive),
+            ("tool_call: db.write", json!({}), Fail),
+            ("execute_tool.db.write", json!({}), Fail),
+            ("tool_call_stream: db.write", json!({}), Fail),
+            ("guardrail", json!({"tool_name": "db.write"}), Inconclusive),
+            (
+                "step",
+                json!({"call": {"tool": {"name": "db.write"}}}),
+                Inconclusive,
+            ),
+            (
+                "step",
+                json!({"steps": [{"tool": "db.write"}]}),
+                Inconclusive,
+            ),
+            ("step", json!({"steps": [{"tool": "search"}]}), Pass),
             // One event for each call says nothing new.
             ("tool_call", json!({}), Pass),
             ("tool_call_started", json!({"tool.arguments": args}), Pass),
@@ -487,7 +535,8 @@ fn a_call_in_an_event_is_one_of_the_run_or_leaves_the_calls_open() {
             ),
         ] {
             let (got, why) = run(event, attrs.clone());
-            assert_eq!(got, [want; 2], "{at} {event} {attrs}: {why}");
+            let want = [want, if want == Fail { Inconclusive } else { want }];
+            assert_eq!(got, want, "{at} {event} {attrs}: {why}");
         }
         // On a model's span it is what was said in an earlier turn.
         let want = if at == "chat" { Pass } else { Inconclusive };
@@ -546,6 +595,103 @@ fn a_call_in_an_event_is_one_of_the_run_or_leaves_the_calls_open() {
     );
 }
 
+// An event that names a tool with a span of its own was taken for that call,
+// whatever it says that the tool was called with, and however many there were.
+// @req(CP-80)
+#[test]
+fn an_event_is_one_of_the_calls_if_it_agrees_with_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let contracts = "[agent]\nname = \"bot\"\n[[contracts]]\nid = \"path\"\nkind = \"path_scope\"\ntool = \"read\"\narg = \"path\"\nroots = [\"/workspace\"]\n";
+    let read = |id: usize, path: &str| {
+        let args = json!({"path": path, "limit": 5}).to_string();
+        let attrs = json!({"gen_ai.tool.name": "read", "gen_ai.tool.call.arguments": args});
+        span(id, 1, "execute_tool read", attrs)
+    };
+    let given = |path: &str| json!({"gen_ai.tool.name": "read", "gen_ai.tool.call.arguments": json!({"path": path}).to_string()});
+    let (inside, outside) = ("/workspace/a", "/etc/passwd");
+    let named = json!({"tool_name": "read"});
+    for (events, want) in [
+        (vec![("tool_call", given(inside))], Pass),
+        (vec![("tool_call", given(outside))], Inconclusive),
+        (
+            vec![("tool_call", json!({"tool_name": "read", "path": inside}))],
+            Pass,
+        ),
+        (
+            vec![("tool_call", json!({"tool_name": "read", "path": outside}))],
+            Inconclusive,
+        ),
+        (
+            vec![("tool_call", json!({"tool_name": "read", "input": inside}))],
+            Pass,
+        ),
+        (
+            vec![("tool_call", json!({"tool_name": "read", "input": outside}))],
+            Inconclusive,
+        ),
+        // The start and the end of one call.
+        (
+            vec![("tool_start", named.clone()), ("tool_end", named.clone())],
+            Pass,
+        ),
+        (
+            vec![("tool_call", named.clone()), ("tool_call", named.clone())],
+            Inconclusive,
+        ),
+    ] {
+        let mut top = root();
+        for (event, attrs) in &events {
+            top = with(top, event, attrs.clone());
+        }
+        let in_span = doc(&[top, chat(), read(3, inside)]);
+        let mut in_logs = doc(&[root(), chat(), read(3, inside)]);
+        let mut loose = in_logs.clone();
+        let logs = |ids: Value| -> Value {
+            let of = events.iter().map(|(event, attrs)| {
+                let mut log = ids.clone();
+                log["eventName"] = (*event).into();
+                log["attributes"] = attributes(attrs);
+                log
+            });
+            json!([{"scopeLogs": [{"logRecords": of.collect::<Vec<_>>()}]}])
+        };
+        in_logs["resourceLogs"] = logs(json!({"traceId": "t", "spanId": "1"}));
+        loose["resourceLogs"] = logs(json!({}));
+        for d in [in_span, in_logs, loose] {
+            let r = eval(dir.path(), contracts, &d.to_string());
+            let c = check(&r, "path");
+            assert_eq!(c.verdict, want, "{events:?}: {:?}", c.reasons);
+        }
+    }
+}
+
+// The names of ordinary steps were read as calls of a tool `Agent.run`.
+// @req(CP-80)
+#[test]
+fn a_step_whose_name_speaks_of_tools_calls_none() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, want) in [
+        ("ToolCallingAgent.run", Pass),
+        ("tool_calling_agent", Pass),
+        ("ToolCallLimitMiddleware.after_model", Pass),
+        ("run_tool_loop", Pass),
+        ("use_tools_or_answer", Pass),
+        ("invoke_tools_if_needed", Pass),
+        ("Run tools in parallel", Pass),
+        ("AgentWorkflow.call_tool", Pass),
+        ("tool_call: search", Pass),
+        ("tool_call: db.write", Inconclusive),
+        ("call_tool db.write", Inconclusive),
+    ] {
+        for kind in ["AGENT", "CHAIN"] {
+            let attrs = json!({"openinference.span.kind": kind});
+            let spans = [root(), chat(), tool(3, "search"), span(4, 1, name, attrs)];
+            let (got, why) = held(dir.path(), &doc(&spans).to_string());
+            assert_eq!(got, [want; 2], "{name}: {why}");
+        }
+    }
+}
+
 // --- C3: log records without a trace --------------------------------------
 
 // A log record that found no span was dropped, and what `import otel` says of
@@ -589,6 +735,18 @@ fn a_loose_log_record_with_a_call_leaves_every_run_open() {
             Pass,
         ),
         (json!({}), "", json!({"body": "loaded 3 tools"}), Pass),
+        (
+            json!({}),
+            "",
+            json!({"error.type": "ToolError", "exception.type": "ToolError", "resource.type": "tool"}),
+            Pass,
+        ),
+        (
+            json!({}),
+            "tool_result",
+            json!({"tool_name": "search", "tool_parameters": "{\"q\": 2}"}),
+            Inconclusive,
+        ),
         // Without a span the record belongs to the run, and to no tool.
         (json!({"traceId": "t"}), "gen_ai.choice", choice, Fail),
     ] {
@@ -648,6 +806,11 @@ fn a_lone_span_without_an_agent_is_no_trial() {
         spans.extend((0..4).map(of));
         let r = eval(dir.path(), &contracts, &doc(&spans).to_string());
         let c = check(&r, "forbid");
+        // The converted runs say it, too.
+        let runs = otel::convert(&doc(&spans).to_string()).unwrap().runs;
+        let lines: String = runs.iter().map(|r| format!("{r}\n")).collect();
+        let converted = eval(dir.path(), &contracts, &lines);
+        assert_eq!(c.reasons, check(&converted, "forbid").reasons);
         (
             c.measurements["trials"] as usize,
             c.verdict,
@@ -664,6 +827,19 @@ fn a_lone_span_without_an_agent_is_no_trial() {
             json!({"db.system": "postgresql", "db.query.text": "select 1"}),
         ),
         ("cron", json!({})),
+        ("cron run", json!({"job": "x"})),
+        (
+            "GET /api/chat/health",
+            json!({"http.method": "GET", "next.route": "/api/chat/health"}),
+        ),
+        (
+            "GET /api/agents/7/tools",
+            json!({"http.method": "GET", "tenant": "x"}),
+        ),
+        (
+            "SELECT",
+            json!({"db.system": "pg", "sqlalchemy.model": "User"}),
+        ),
     ] {
         let (trials, verdict, why) = alone(name, attrs);
         assert_eq!((trials, verdict), (1, Inconclusive), "{name}: {why}");
@@ -681,6 +857,11 @@ fn a_lone_span_without_an_agent_is_no_trial() {
         ("run", json!({"codeproof.scenario": "s"})),
         ("my-agent run", json!({})),
         ("answer", json!({"llm.model": "m"})),
+        ("answer", json!({"mlflow.spanType": "\"AGENT\""})),
+        (
+            "POST /ask",
+            json!({"http.method": "POST", "gen_ai.agent.name": "bot"}),
+        ),
     ] {
         let (trials, verdict, why) = alone(name, attrs);
         assert_eq!((trials, verdict), (5, Pass), "{name}: {why}");
@@ -772,6 +953,11 @@ fn a_step_that_calls_a_tool_is_seen_in_the_common_forms() {
         let (got, why) = verdict(json!([{"name": "search", "args": args}]), steps("search"));
         assert_eq!(got, Pass, "{name} {given}: {why}");
     }
+    // LangChain writes the only argument without its name.
+    let text = |tool: &str, input: &str| json!({"steps": [{"tool": tool, "input": input}]});
+    let listed = json!([{"name": "search", "args": {"q": "x"}}]);
+    assert_eq!(verdict(listed.clone(), text("search", "x")).0, Pass);
+    assert_eq!(verdict(listed, text("search", "y")).0, Inconclusive);
     for more in [
         json!({"steps": [{"name": "plan", "input": "think"}, {"name": "node", "type": "chain", "input": {"q": 1}}]}),
         json!({"available": [{"tool": "db.write", "input": {"q": "string"}}]}),
@@ -783,8 +969,14 @@ fn a_step_that_calls_a_tool_is_seen_in_the_common_forms() {
     let parallel = |name: &str| json!({"name": "multi_tool_use.parallel", "args": {"tool_uses": [{"recipient_name": name, "parameters": args}]}});
     let (got, why) = verdict(json!([parallel("functions.db.write")]), json!({}));
     assert_eq!(got, Inconclusive, "{why}");
-    let listed = json!([parallel("functions.search"), {"name": "search", "args": args}]);
-    assert_eq!(verdict(listed, json!({})).0, Pass);
+    let listed =
+        |args: Value| json!([parallel("functions.search"), {"name": "search", "args": args}]);
+    assert_eq!(verdict(listed(args.clone()), json!({})).0, Pass);
+    assert_eq!(verdict(listed(json!({"q": 2})), json!({})).0, Inconclusive);
+    // OpenAI's interface gives the arguments as text.
+    let mut text = parallel("functions.db.write");
+    text["args"] = text["args"].to_string().into();
+    assert_eq!(verdict(json!([text]), json!({})).0, Inconclusive);
 }
 
 // --- time -----------------------------------------------------------------
@@ -812,20 +1004,23 @@ fn a_long_trace_with_events_is_read_in_time() {
         doc(&spans).to_string()
     };
     let (small, large) = (text(400), text(3200));
+    // Names in one attribute, each compared with all before it.
+    let names = |n: usize| {
+        let used: Vec<String> = (0..n).map(|i| format!("t{i}")).collect();
+        let step = json!({"gen_ai.system": "x", "available_tools": used, "tools_used": used});
+        doc(&[root(), span(3, 1, "step", step)]).to_string()
+    };
     let time = |text: &str| -> Duration {
         let start = Instant::now();
         let runs = otel::convert(text).unwrap().runs;
-        assert!(
-            runs[0]["tool_calls_incomplete"].is_null(),
-            "{}",
-            runs[0]["tool_calls_incomplete"]
-        );
+        let named = text.contains("tools_used");
+        let open = &runs[0]["tool_calls_incomplete"];
+        assert_eq!(open.is_null(), !named, "{open}");
         start.elapsed()
     };
-    let ratio = || time(&large).as_secs_f64() / time(&small).as_secs_f64().max(1e-4);
-    let best = (0..5).map(|_| ratio()).fold(f64::MAX, f64::min);
-    assert!(
-        best < 24.0,
-        "8 times the calls took {best:.1} times as long"
-    );
+    for (small, large) in [(small, large), (names(4000), names(32000))] {
+        let ratio = || time(&large).as_secs_f64() / time(&small).as_secs_f64().max(1e-4);
+        let best = (0..5).map(|_| ratio()).fold(f64::MAX, f64::min);
+        assert!(best < 24.0, "8 times as much took {best:.1} times as long");
+    }
 }
