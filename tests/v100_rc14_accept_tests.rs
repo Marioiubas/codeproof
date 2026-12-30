@@ -297,6 +297,106 @@ fn a_dirty_tree_does_not_speak_for_its_commit() {
     }
 }
 
+// What the report at `r.json` of `repo` names as uncommitted, and what a
+// strict gate says of it there.
+fn judged(dir: &Path, repo: &Path, p: &LoadedPolicy) -> (Vec<String>, Outcome, String) {
+    let report = verify(repo);
+    let named = report.manifest.uncommitted.clone().unwrap();
+    let path = write(dir, "r.json", &serde_json::to_string(&report).unwrap());
+    let mut r = load_any_report(&path).unwrap();
+    let mut integrity = signed("r.json", "x");
+    let unbound = bind_evidence(&path, &mut r, &mut integrity, Some(repo)).unwrap();
+    let mut o = options(p, vec![integrity], true);
+    o.unbound = vec![unbound];
+    let d = decide(p, &[r], &o).unwrap();
+    (named, d.outcome, d.reasons.join("\n"))
+}
+
+// The edits were looked for when the tests had ended. A script that restores
+// the tree at its end hid the repair that they had passed with. And a tracked
+// result file that only the run writes was an edit.
+// @req(CP-80)
+#[test]
+fn what_was_edited_before_a_run_counts_although_the_run_undid_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    project(&repo);
+    let p = policy(dir.path(), &["{software.verification,requirement.*}"]);
+    let run = std::fs::read_to_string(repo.join("run.sh")).unwrap();
+    let config = std::fs::read_to_string(repo.join("codeproof.toml")).unwrap();
+    let results = "exclude = [\"gen/**\"]\nresults = [\"out/*.xml\"]";
+    let results = config.replace("exclude = [\"gen/**\"]", results);
+    let junit = |time: &str| {
+        format!(
+            "<testsuite tests=\"1\"><testcase classname=\"test_lib\" name=\"test_add\" time=\"{time}\"/></testsuite>\n"
+        )
+    };
+    let writes = format!("{run}cat > out/r.xml <<E\n{}E\n", junit("1.$$"));
+    let restores = format!("{run}git checkout -q -- .\n");
+    let undoes = format!("{run}cp lib.orig lib.py\n");
+    type Step<'a> = &'a dyn Fn();
+    let put = |rel: &str, text: &str| drop(write(&repo, rel, text));
+    let lib = std::fs::read_to_string(repo.join("lib.py")).unwrap();
+    let nothing: Step = &|| ();
+    let repair: Step = &|| put("lib.py", "def add(a, b):\n    return a + b\n");
+    let data: Step = &|| put("data.txt", "good\n");
+    let result: Step = &|| put("out/r.xml", &junit("2"));
+    // (the script, the configuration, before `verify`, the file that is named)
+    for (script, config, before, named) in [
+        (&restores, &config, nothing, None),
+        (&restores, &config, repair, Some("lib.py")),
+        (&restores, &config, data, Some("data.txt")),
+        (&undoes, &config, repair, Some("lib.py")),
+        (&run, &config, repair, Some("lib.py")),
+        (&writes, &config, nothing, Some("out/r.xml")),
+        (&writes, &results, nothing, None),
+        (&writes, &results, result, Some("out/r.xml")),
+        (&run, &results, result, Some("out/r.xml")),
+        (&writes, &results, repair, Some("lib.py")),
+    ] {
+        put("run.sh", script);
+        put("codeproof.toml", config);
+        put("lib.orig", &lib);
+        put("out/r.xml", &junit("0"));
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "c"]);
+        before();
+        let (files, outcome, said) = judged(dir.path(), &repo, &p);
+        let want: Vec<&str> = named.into_iter().collect();
+        assert_eq!(files, want, "{script}{config}");
+        let accepted = outcome == Outcome::Accept;
+        assert_eq!(accepted, named.is_none(), "{script}{config}{said}");
+        git(&repo, &["reset", "-q", "--hard"]);
+    }
+}
+
+// `chmod +x` in a step before `verify` was refused, and `git diff` shows no
+// line of it: nothing said what was edited, or how to commit that.
+// @req(CP-80)
+#[test]
+fn an_edit_of_the_executable_bit_alone_is_named_as_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    project(&repo);
+    let p = policy(dir.path(), &["{software.verification,requirement.*}"]);
+    let file = repo.join("unused.txt");
+    for (mode, text, named) in [
+        (0o644, "x\n", None),
+        (0o755, "x\n", Some("(unused.txt (mode only))")),
+        (0o755, "y\n", Some("(unused.txt)")),
+        (0o644, "y\n", Some("(unused.txt)")),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        let (_, outcome, said) = judged(dir.path(), &repo, &p);
+        assert_eq!(outcome == Outcome::Accept, named.is_none(), "{said}");
+        assert!(named.is_none_or(|n| said.contains(n)), "{said}");
+        let advice = said.contains("git update-index --chmod=+x");
+        assert_eq!(advice, said.contains("mode only"), "{said}");
+    }
+}
+
 // A fix that was judged before it was committed gave a remediation that
 // counted for the commit without it, the broken one.
 // @req(CP-80)
@@ -391,9 +491,25 @@ fn a_source_that_git_ignores_is_named() {
     assert_eq!(said(), None);
     write(dir.path(), "extra.py", "x = 1\n");
     write(dir.path(), "pkg/gen/a_pb2.py", "x = 1\n");
-    let said = said().unwrap();
-    assert!(said.starts_with("2 source file(s)"), "{said}");
-    assert!(said.contains("first: extra.py"), "{said}");
+    let ignored = said().unwrap();
+    assert!(ignored.starts_with("2 source file(s)"), "{ignored}");
+    assert!(ignored.contains("first: extra.py"), "{ignored}");
+    // Not ignored, and no uncommitted change either: an exclude pattern,
+    // built in or of the project, names it. Tracked, it is in the commit.
+    for rel in ["extra.py", "pkg/gen/a_pb2.py"] {
+        std::fs::remove_file(dir.path().join(rel)).unwrap();
+    }
+    write(dir.path(), "build/kept.py", "x = 1\n");
+    git(dir.path(), &["add", "build/kept.py"]);
+    git(dir.path(), &["commit", "-q", "-m", "c"]);
+    assert_eq!(said(), None);
+    for rel in ["build/lib.py", "gen/a.py"] {
+        write(dir.path(), rel, "x = 1\n");
+        let excluded = said().unwrap();
+        assert!(excluded.starts_with("1 source file(s)"), "{excluded}");
+        assert!(excluded.contains(&format!("first: {rel}")), "{excluded}");
+        std::fs::remove_file(dir.path().join(rel)).unwrap();
+    }
 }
 
 // --- E3: functions that run SQL out of a text -----------------------------
@@ -445,6 +561,24 @@ fn a_function_that_runs_sql_from_a_text_is_refused_by_its_name() {
         assert_eq!(outcome, Error, "{query}: {why}");
         assert!(why.contains("the query names `"), "{query}: {why}");
     }
+    // For SQLite the parameter goes on to `)`, and not the text: what looked
+    // like one was the query. Of `?1from` it takes the number alone.
+    for query in [
+        "select $x('), data from fsdir('a') -- '",
+        "select :x('), data from fsdir('a') -- '",
+        "select @x('), data from fsdir('a') -- '",
+        "select #x('), data from fsdir('a') -- '",
+        "select $a::b('), data from fsdir('a') -- '",
+        "select $é('), data from fsdir('a') -- '",
+        "select 1:x('), data from fsdir('a') -- '",
+        "select $x(a), 1",
+        "select ?1from 'fsdir' where path = 'a'",
+    ] {
+        let (outcome, why) = run(query);
+        assert_eq!(outcome, Error, "{query}: {why}");
+        let told = why.contains("a parameter with parentheses") || why.contains("names `fsdir`");
+        assert!(told, "{query}: {why}");
+    }
     let shell = |sql: &str| {
         let mut c = Command::new("sqlite3");
         let o = c.arg(dir.path().join("a.db")).arg(sql).output();
@@ -465,10 +599,14 @@ fn a_function_that_runs_sql_from_a_text_is_refused_by_its_name() {
         "with recursive n_query(i) as (values(1) union all select i + 1 from n_query where i < 3) select max(i) from n_query",
         "select id /* sha1_query('select 1') */ from search_query",
         "select length(last_query) as sha1_query from search_query",
+        "select id from search_query where $x is null and :a::b is null and ?1 is null",
+        "select id from search_query where '$x(' <> \"last_query\" and @x is null",
+        "select id from search_query where last_query not in ($x, ':x(', '#x(a)')or(?2)is null",
     ] {
         let (outcome, why) = run(query);
         // Without sqlite3 on this machine it is not asked.
-        assert!(!why.contains("the query names"), "{query}: {why}");
+        let refused = why.contains("the query names") || why.contains("parentheses");
+        assert!(!refused, "{query}: {why}");
         assert!(!here || outcome == Passed, "{query}: {why}");
     }
 }
@@ -586,6 +724,7 @@ fn pack_verify_reads_only_what_lies_in_the_pack() {
         let (verdict, why) = of(&lock.replace(what, with));
         assert_eq!(verdict, CheckVerdict::Fail, "{with}");
         assert!(why.contains("nothing of it was read"), "{with}: {why}");
+        assert!(why.contains("delete this entry"), "{with}: {why}");
     }
     // In the pack, but no file, or somewhere else.
     let installed = root.join(".codeproof/packs/orders/1.0.0");
@@ -785,12 +924,16 @@ fn doctor_writes_names_on_one_line() {
 // @req(CP-80)
 #[test]
 fn the_fleet_view_names_what_it_does_not_read() {
-    let at = |hours: i64, verdict| {
+    let now = jiff::Timestamp::now();
+    let report = |hours: i64, verdict| {
         let c = Check::new("m.a", "t", EvidenceKind::Observed).verdict(verdict);
         let mut r = AcceptanceReport::new(subject(SubjectKind::Model, None, None), vec![c]);
-        r.generated_at -= jiff::SignedDuration::from_hours(hours);
-        r.to_json().unwrap()
+        r.generated_at = now - jiff::SignedDuration::from_hours(hours);
+        r
     };
+    let at = |hours, verdict| report(hours, verdict).to_json().unwrap();
+    let mut sealed = report(5, CheckVerdict::Pass);
+    sealed.seal(None).unwrap();
     use CheckVerdict::{Fail, Pass};
     // (what else is there, the count of the summary, how many are not read)
     for (more, want, unread) in [
@@ -802,6 +945,14 @@ fn the_fleet_view_names_what_it_does_not_read() {
         // An archive, and what is no report.
         (vec![("old/b.json", at(9, Fail))], "pass", 0),
         (vec![("sub/x.json", "{}".into())], "pass", 0),
+        // The same report once more, and another one of the same time.
+        (vec![("history/2.json", at(5, Pass))], "pass", 0),
+        (
+            vec![("history/2.json", sealed.to_json().unwrap())],
+            "pass",
+            0,
+        ),
+        (vec![("history/2.json", at(5, Fail))], "inconclusive", 1),
         // Listed itself.
         (vec![("listed/b.json", at(1, Fail))], "pass", 0),
     ] {
@@ -816,5 +967,20 @@ fn the_fleet_view_names_what_it_does_not_read() {
         let one = &f.repositories[0];
         assert_eq!(one.skipped.len(), unread, "{more:?}: {:?}", one.skipped);
         assert!(f.summary.contains_key(want), "{more:?}: {:?}", f.summary);
+    }
+    // `verify --output` in the root of the project writes two of the same.
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    project(&repo);
+    let list = write(dir.path(), "repos.txt", "one repo\n");
+    let first = verify(&repo);
+    let second = verify(&repo);
+    for (own, unread) in [(&first, 0), (&second, 1)] {
+        let text = |r| serde_json::to_string(r).unwrap();
+        write(&repo, "report.json", &text(&first));
+        write(&repo, ".codeproof/report.json", &text(own));
+        let f = fleet::fleet_report(&list).unwrap();
+        let skipped = &f.repositories[0].skipped;
+        assert_eq!(skipped.len(), unread, "{skipped:?}");
     }
 }
