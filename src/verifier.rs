@@ -222,6 +222,9 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     // Taken before the tests run, so it describes the inputs the evidence
     // was produced from.
     let inputs = crate::artifact::InputsBefore::read(&root).ok();
+    let ignored = opts
+        .run_tests
+        .then(|| crate::analyzer::ignored_sources_note(&root));
     let test_run = if opts.run_tests {
         let _span = crate::telemetry::span("verify.tests");
         run_baseline_tests(&root, &config, &policy)?
@@ -547,6 +550,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             .map(|n| crate::term::sanitize(&redact_secrets(n))),
     );
     limitations.extend(crate::analyzer::excluded_sources_note(&root, &config)?);
+    limitations.extend(ignored.flatten());
     limitations.extend(crate::analyzer::build_output_note(
         findings.iter().map(|f| f.file.as_str()),
     ));

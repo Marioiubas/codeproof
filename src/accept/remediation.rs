@@ -769,12 +769,18 @@ pub fn reevaluate_in(input: &RemediationInput, repo: Option<&Path>) -> Result<Ac
     } else if !nested && (f.protection.strict || !f.subjects.iter().any(infra)) {
         c = c.attr(JUDGED_CODE, "false");
     }
-    checks.push(match f.outcome {
-        Outcome::Accept => c.verdict(CheckVerdict::Pass),
-        Outcome::Block => c
+    // What was judged is in no commit, least of all in the one named above.
+    let uncommitted = f.evidence.iter().find(|e| e.uncommitted);
+    checks.push(match (f.outcome, uncommitted) {
+        (Outcome::Accept, Some(e)) => c.verdict(CheckVerdict::Inconclusive).reason(format!(
+            "{} was made with uncommitted changes, so no commit holds the fix that was judged: commit it, then verify and gate it again",
+            e.path
+        )),
+        (Outcome::Accept, None) => c.verdict(CheckVerdict::Pass),
+        (Outcome::Block, _) => c
             .verdict(CheckVerdict::Fail)
             .reason("the fix is still blocked"),
-        Outcome::Escalate => c
+        (Outcome::Escalate, _) => c
             .verdict(CheckVerdict::Inconclusive)
             .reason("the fresh decision escalated to a person"),
     });
