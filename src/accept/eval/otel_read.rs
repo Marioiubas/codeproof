@@ -251,7 +251,7 @@ fn is_tool(sp: &Span) -> bool {
         || (sp.attrs.iter()).any(|(k, v)| is_kind_key(k) && tool(v))
         || is(sp, "langfuse.observation.type", "tool")
         || is(sp, "mcp.method.name", "tools/call")
-        || braintrust.is_some_and(|b| b.get("type").is_some_and(&tool))
+        || braintrust.is_some_and(|b| b.get("type").is_some_and(tool))
 }
 
 const ID_KEYS: &[&str] = &[
