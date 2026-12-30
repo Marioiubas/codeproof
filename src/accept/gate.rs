@@ -2025,8 +2025,14 @@ pub fn bind_evidence(
             (_, None) => "and it does not record all of them",
             _ => "and they are not the same any more",
         };
+        let mut limits = report.limitations.iter();
+        if limits.any(|l| l.starts_with(crate::artifact::HEAD_MOVED)) {
+            return Ok(Some(format!(
+                "{named} does not speak for the commit that it names: HEAD moved while its tests ran, and before that the work tree was another one{what}. Let the test script leave HEAD where it is, then verify and gate again"
+            )));
+        }
         return Ok(Some(format!(
-            "{named} was made on a work tree with uncommitted changes{what}, {since}. Commit them{mode}, then verify and gate again. What only a run writes: take it out of git (`git rm --cached <file>`) and have git ignore it, or name it in [project].results if it holds test results. List generated code that stays out of the commit in [project].exclude"
+            "{named} was made on a work tree with uncommitted changes{what}, {since}. Commit them{mode}, then verify and gate again. What only a run writes: take it out of git (`git rm --cached <file>`) and have git ignore it. A file of test results can stay if [project].results names it and it is as committed when `verify` starts (`git checkout -- <file>`). List generated code that stays out of the commit in [project].exclude"
         )));
     }
     // Of a report that was made elsewhere, the commit is all that is known,

@@ -1116,6 +1116,14 @@ pub(crate) fn mode_only_edits(top: &Path) -> HashSet<String> {
     lines.unwrap_or_default().iter().filter_map(none).collect()
 }
 
+/// The files that differ between two commits, as paths from `top`.
+pub(crate) fn differ_between(top: &Path, (a, b): (&str, &str)) -> Result<Vec<String>> {
+    let args = ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"];
+    let more = ["--no-textconv", "--ignore-submodules=none", a, b, "--"];
+    let files = fields(hardened_git(top), &[&args[..], &more].concat())?;
+    Ok(without_own_files(files))
+}
+
 /// The top of the work tree that `root` lies in, and the path from there to
 /// `root`: empty, or with a `/` at the end.
 pub fn top_and_prefix(root: &Path) -> Option<(PathBuf, String)> {
