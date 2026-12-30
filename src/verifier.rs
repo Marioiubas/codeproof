@@ -2213,7 +2213,7 @@ fn evaluate_single_requirement(
         let by = beside.rebound.get(&(t.file.clone(), t.line));
         if by == Some(&0) {
             limitations.push(format!(
-                "{} ({}:{}) only stores that it failed, and leaves it to a hook that runs after the test. What the hook does with it is not judged, so a result of the test earns no more than the evidence level `traced`. Raise the error again in the test.",
+                "{} ({}:{}) only stores that it failed. What a hook that runs after the test, a fixture, or the test itself does with that is not judged, so a result of the test earns no more than the evidence level `traced`. Raise the error again where it is caught.",
                 t.name, t.file, t.line
             ));
         } else if let Some(by) = by {

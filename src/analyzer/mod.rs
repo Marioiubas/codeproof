@@ -794,16 +794,29 @@ fn placeholder_lost_to_syntax_errors(root: Node<'_>, source: &str) -> Option<Str
     lost
 }
 
-/// Notes each test all of whose assertions only store that they fail.
-/// `counted` are those of the file, each with whether it does.
-fn doubt_stored(mut counted: Vec<(usize, bool)>, analysis: &mut crate::model::FileAnalysis) {
+/// Notes each test all of whose assertions only store that they fail, and says
+/// of one that has none where a failure is lost. `counted` are the assertions
+/// of the file, as [`stored::COUNTED`] has them.
+fn doubt_stored(
+    mut counted: Vec<(usize, Option<bool>)>,
+    analysis: &mut crate::model::FileAnalysis,
+) {
     counted.sort_unstable();
+    let mut caught = std::collections::HashSet::new();
     for t in &analysis.tests {
         let first = counted.partition_point(|(line, _)| *line < t.line);
         let of = counted[first..].iter();
-        let mut of = of.take_while(|(line, _)| *line <= t.end_line).peekable();
-        if of.peek().is_some() && of.all(|(_, stored)| *stored) {
+        let of = of.take_while(|(line, _)| *line <= t.end_line);
+        let mut of = of.filter_map(|(_, stored)| *stored).peekable();
+        if of.peek().is_none() && first < counted.len() && counted[first].0 <= t.end_line {
+            caught.insert(t.line);
+        } else if of.peek().is_some() && of.all(|stored| stored) {
             analysis.rebound.push((t.line, 0));
+        }
+    }
+    for f in &mut analysis.findings {
+        if caught.contains(&f.line) && stored::is_bare(f) && f.message.ends_with("assertions") {
+            f.message.push_str(": a failure there is caught and goes no further. Raise the error again where it is caught");
         }
     }
 }
@@ -3101,6 +3114,7 @@ fn analyze_whole(
         }
     }
     doubt_stored(stored::COUNTED.replace(around), &mut analysis);
+    stored::doubt_callers(root, source, language, &mut analysis);
     // What was read is still reported; what was lost makes the file partial.
     analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests)
         .or_else(|| {
