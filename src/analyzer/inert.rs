@@ -1107,6 +1107,11 @@ struct Reader<'s, 'h> {
 impl<'s> Reader<'s, '_> {
     /// What a condition in the body always says.
     fn holds(&self, condition: Node<'_>) -> Option<bool> {
+        // `cfg!(any())`
+        if self.family == Family::Rust && condition.kind() == "macro_invocation" {
+            let of = node_text(condition, self.source).strip_prefix("cfg!")?;
+            return crate::language::rust_cfg_holds(&format!("#[cfg{of}]"));
+        }
         literal_condition(condition, self.source, self.family, &self.helpers.constants)
     }
 
@@ -1647,6 +1652,12 @@ struct Found<'t> {
     /// Starts of the nodes that report a failure, in document order.
     reports: Vec<usize>,
     guarded: Vec<Guarded<'t>>,
+    /// Rust: variables that have the result of what may have panicked, and
+    /// where one is left: by the start of its code, which in `guarded`.
+    holding: HashSet<&'t str>,
+    left_at: HashMap<usize, usize>,
+    /// Rust: the threads and tasks that are started and left.
+    loose: Vec<Span>,
     /// Uses of a name other than to log it, by the name.
     uses: HashMap<&'t str, Vec<usize>>,
     /// Where a handler names the error it caught, which is no use of it.
@@ -1822,6 +1833,11 @@ struct Guarded<'t> {
     handler: Span,
     /// The handler's name for the error.
     error: Option<&'t str>,
+    /// Rust: the same, of each branch; and the variable that gets the result,
+    /// or what is made of it; and whether the thread is waited for.
+    errors: Vec<&'t str>,
+    to: Option<&'t str>,
+    ended: bool,
     /// All the handler asks of the error holds for a failed assertion too.
     any: bool,
     /// The exceptions the handler takes, unless it takes all.
@@ -1843,6 +1859,34 @@ impl Guarded<'_> {
     /// True when the handler, or what comes after it, may let the failure
     /// count, whatever becomes of the error itself: undecided is yes.
     fn may_report(&self, f: &Found<'_>) -> bool {
+        self.may_report_by(f, self.ended, 8)
+    }
+
+    /// Rust: whether something judges what the variable `name` got here, in
+    /// `deep` more steps from one to the next.
+    fn is_judged(&self, f: &Found<'_>, name: &str, mut ended: bool, deep: usize) -> bool {
+        let of_handle = !ended;
+        let judged = f
+            .reads(name, self.by.1, usize::MAX)
+            .enumerate()
+            .any(|(i, at)| {
+                let left = f.left_at.get(&at).filter(|_| i < 32 && deep > 0);
+                left.is_none_or(|g| {
+                    let g = &f.guarded[*g];
+                    // `drop(handle)` does not wait.
+                    let waits = !of_handle || g.ended || g.to.is_some();
+                    ended |= waits;
+                    waits && g.may_report_by(f, !of_handle || g.ended, deep - 1)
+                })
+            });
+        // A thread that nobody waits for is another matter.
+        judged || !ended
+    }
+
+    fn may_report_by(&self, f: &Found<'_>, ended: bool, deep: usize) -> bool {
+        if self.to.is_some_and(|to| self.is_judged(f, to, ended, deep)) {
+            return true;
+        }
         // `errors.push(e)`, and nobody reads them.
         if self.keeps.is_some_and(|name| f.names_twice(name)) {
             return false;
@@ -1892,7 +1936,8 @@ impl Guarded<'_> {
     /// Whether the handler gives the error, or what is made of it, to anything
     /// but a log.
     fn passes_on(&self, f: &Found<'_>) -> bool {
-        let mut names: Vec<_> = self.error.map(|e| (e, self.handler)).into_iter().collect();
+        let errors = self.error.iter().chain(&self.errors);
+        let mut names: Vec<_> = errors.map(|e| (*e, self.handler)).collect();
         let mut seen: Vec<usize> = Vec::new();
         while let Some((name, (from, to))) = names.pop() {
             for p in f.reads(name, from, to) {
@@ -1939,7 +1984,17 @@ impl Guarded<'_> {
             f.leaves.get(name).is_some_and(|at| at.len() == 2)
                 && (of(&f.settles, true) || of(&f.parameters, own))
         });
-        let all = || self.held.into_iter().chain([self.code]).collect();
+        let all = || {
+            let (mut from, end) = self.code;
+            let mut all: Vec<Span> = self.held.into_iter().collect();
+            let inside = f.loose[f.loose.partition_point(|s| s.0 <= from)..].iter();
+            for s in inside.take_while(|s| s.1 <= end) {
+                all.push((from, s.0.max(from)));
+                from = from.max(s.1);
+            }
+            all.push((from, end));
+            all
+        };
         ends.map_or_else(all, |(_, rest)| rest.clone())
     }
 }
@@ -2269,6 +2324,15 @@ impl<'s> Inert<'s> {
                     f.leaves.entry(name).or_default().push(n.start_byte());
                     if !at.logged && !f.caught.contains(&n.start_byte()) {
                         f.uses.entry(name).or_default().push(n.start_byte());
+                        // `format!("{r:?}")`
+                        if family == Family::Rust && n.kind() == "string_content" {
+                            for named in name.split('{').skip(1) {
+                                let of = words(named).next().unwrap_or("");
+                                let of = Some(of).filter(|of| named.starts_with(of));
+                                let at = of.map(|of| f.uses.entry(of).or_default());
+                                at.into_iter().for_each(|at| at.push(n.start_byte()));
+                            }
+                        }
                     }
                 }
                 if r.reports_failure(n) {
@@ -2643,7 +2707,8 @@ impl<'s> Inert<'s> {
         super::reading::note_assertion(n, counts);
         let stored = Self::is_of(&self.kept, n);
         if counts || encloses(&self.caught, n, false) {
-            let of = (n.start_position().row + 1, counts.then_some(stored));
+            let span = (n.start_byte() as u32, n.end_byte() as u32);
+            let of = (n.start_position().row + 1, counts.then_some(stored), span);
             super::stored::COUNTED.with_borrow_mut(|all| all.push(of));
         }
         if counts { count } else { 0 }
@@ -2751,14 +2816,29 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             .filter(|k| k.id() != c.id() && Some(k.id()) != other);
         f.inert.extend(dead.map(span));
     }
-    if r.family == Family::Rust
-        && let Some((code, error)) = super::caught::handled(n, source)
-    {
-        guard(span(code), n, r, f);
-        f.caught.extend(error.map(|e| e.start_byte()));
-        if let Some(g) = f.guarded.last_mut() {
-            let error = error.map(|e| node_text(e, source));
-            (g.handler.0, g.error, g.any) = (code.end_byte(), error, false);
+    if r.family == Family::Rust {
+        // `Err(e) if e.is::<String>()`
+        if kind == "match_pattern"
+            && let Some(asked) = n.child_by_field_name("condition")
+        {
+            f.ifs.push((span(asked), n.end_byte()));
+        }
+        let holds = |name: &str| f.holding.contains(name);
+        f.loose.extend(super::caught::loose(n, source).map(span));
+        if let Some(left) = super::caught::handled(n, source, at.bare, &holds) {
+            guard(span(left.code), n, r, f);
+            let errors = left.errors.iter();
+            f.caught.extend(errors.clone().map(|e| e.start_byte()));
+            f.left_at
+                .insert(left.code.start_byte(), f.guarded.len() - 1);
+            let to = left.to.map(|to| node_text(to, source));
+            f.holding.extend(to);
+            if let Some(g) = f.guarded.last_mut() {
+                g.handler.0 = left.code.end_byte();
+                g.errors = errors.map(|e| node_text(*e, source)).collect();
+                g.any = false;
+                (g.to, g.ended) = (to, left.ended);
+            }
         }
     }
     match kind {
@@ -2790,6 +2870,17 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             {
                 f.inert.push(span(b));
             }
+        }
+        // `#[cfg(any())]` on a statement.
+        "attribute_item"
+            if r.family == Family::Rust
+                && crate::language::rust_cfg_holds(node_text(n, source)) == Some(false) =>
+        {
+            let mut next = n.next_named_sibling();
+            while let Some(s) = next.filter(|s| s.kind() == "attribute_item") {
+                next = s.next_named_sibling();
+            }
+            f.inert.extend(next.map(span));
         }
         // Go's `switch { case false: … }`.
         "expression_switch_statement" if n.child_by_field_name("value").is_none() => {
@@ -3370,6 +3461,9 @@ fn rejection<'t>(
         code,
         handler: (handler.start_byte(), handler.start_byte()),
         error: None,
+        errors: Vec::new(),
+        to: None,
+        ended: false,
         any: false,
         types: None,
         does: Some(if asserts { Does::HandsOn } else { does }),
@@ -3433,6 +3527,9 @@ fn guard<'t>(code: Span, handler: Node<'t>, r: &Reader<'t, '_>, f: &mut Found<'t
         code,
         handler: span(handler),
         error: error.map(|e| node_text(e, r.source)),
+        errors: Vec::new(),
+        to: None,
+        ended: false,
         any: r.settles_for_any(handler),
         types: r.handler_types(handler),
         does: None,

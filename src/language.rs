@@ -297,19 +297,22 @@ fn is_ruby_test_file(normalized: &str, file_name: &str) -> bool {
 /// `#[cfg(test)]`, `#[cfg(all(test, ...))]` or `#[cfg(any(test, test))]`.
 /// `#[cfg(not(test))]`, `#[cfg(feature = "latest")]` and `#[cfg_attr(...)]` are not.
 pub fn rust_cfg_is_test(attr: &str) -> bool {
+    cfg_of(attr).is_some_and(|c| c.requires_test())
+}
+
+/// Whether a test build has the item under `#[cfg(…)]`, where that is certain:
+/// never for `any()`, always for `not(any())`. What a feature, a target or a
+/// name of the project's own says is not looked up.
+pub(crate) fn rust_cfg_holds(attr: &str) -> Option<bool> {
+    cfg_of(attr)?.holds()
+}
+
+fn cfg_of(attr: &str) -> Option<CfgPred> {
     let compact: String = attr.chars().filter(|c| !c.is_whitespace()).collect();
-    let Some(inner) = compact
-        .strip_prefix("#[cfg(")
-        .and_then(|r| r.strip_suffix(")]"))
-    else {
-        return false;
-    };
+    let inner = compact.strip_prefix("#[cfg(")?.strip_suffix(")]")?;
     let tokens = cfg_tokens(inner);
     let mut pos = 0;
-    match parse_cfg(&tokens, &mut pos, 0) {
-        Some(pred) if pos == tokens.len() => pred.requires_test(),
-        _ => false,
-    }
+    parse_cfg(&tokens, &mut pos, 0).filter(|_| pos == tokens.len())
 }
 
 enum CfgPred {
@@ -317,16 +320,34 @@ enum CfgPred {
     Other,
     All(Vec<CfgPred>),
     Any(Vec<CfgPred>),
-    Not,
+    Not(Vec<CfgPred>),
 }
 
 impl CfgPred {
     fn requires_test(&self) -> bool {
         match self {
             CfgPred::Test => true,
-            CfgPred::Other | CfgPred::Not => false,
+            CfgPred::Other | CfgPred::Not(_) => false,
             CfgPred::All(v) => v.iter().any(CfgPred::requires_test),
             CfgPred::Any(v) => !v.is_empty() && v.iter().all(CfgPred::requires_test),
+        }
+    }
+
+    fn holds(&self) -> Option<bool> {
+        // Decided by one that is `value`, or by all that are not.
+        let one = |v: &[CfgPred], value: bool| {
+            let all: Vec<_> = v.iter().map(CfgPred::holds).collect();
+            match all.contains(&Some(value)) {
+                true => Some(value),
+                false => all.iter().all(Option::is_some).then_some(!value),
+            }
+        };
+        match self {
+            CfgPred::Test => Some(true),
+            CfgPred::Other => None,
+            CfgPred::All(v) => one(v, false),
+            CfgPred::Any(v) => one(v, true),
+            CfgPred::Not(v) => v.first()?.holds().map(|h| !h),
         }
     }
 }
@@ -385,7 +406,7 @@ fn parse_cfg(t: &[String], pos: &mut usize, depth: usize) -> Option<CfgPred> {
             Some(match name.as_str() {
                 "all" => CfgPred::All(args),
                 "any" => CfgPred::Any(args),
-                "not" => CfgPred::Not,
+                "not" => CfgPred::Not(args),
                 _ => CfgPred::Other,
             })
         }
