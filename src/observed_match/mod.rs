@@ -180,6 +180,9 @@ pub struct Matches {
     /// Tests whose titles are not known, where a result that no call of the
     /// project explains says that something was skipped.
     unread: BTreeSet<usize>,
+    /// Tests of scripts without a result whose whole title the source does not
+    /// tell. Known only of results that are read for their skips.
+    untitled: BTreeSet<usize>,
     /// The tests that would have passed by results that were left out: these
     /// name no file, and the runner starts outside of the project.
     nameless: BTreeSet<usize>,
@@ -240,6 +243,13 @@ impl Matches {
         self.index
             .get(&(test.file.clone(), test.line, test.name.clone()))
             .is_some_and(|i| self.unread.contains(i))
+    }
+
+    /// Whether the title of `test`, which has no result, is not known.
+    fn is_untitled(&self, test: &TestCase) -> bool {
+        let at = (test.file.clone(), test.line, test.name.clone());
+        test.name.contains(|c: char| c == '\\' || c.is_control())
+            || (self.index.get(&at)).is_none_or(|i| self.untitled.contains(i))
     }
 
     /// What `test` did for `spec`: when a tag gives it to a subtest, what
@@ -1149,7 +1159,14 @@ fn match_all(
         .enumerate()
         .map(|(i, t)| ((t.file.clone(), t.line, t.name.clone()), i))
         .collect();
+    let is_untitled = |i: &usize| {
+        for_skips
+            && by_test[*i] == Observation::NotObserved
+            && is_script(langs[*i])
+            && tree.titles().is_none_or(|t| t.unwritten(*i).is_some())
+    };
     let out = Matches {
+        untitled: (0..tests.len()).filter(is_untitled).collect(),
         by_test,
         why,
         unsure,

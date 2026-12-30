@@ -88,8 +88,8 @@ pub(crate) struct Said {
     names_tasks: bool,
     /// Of these, the tests that Turborepo does not show.
     unseen: BTreeSet<String>,
-    /// The tests that Node's runner lists.
-    node: crate::node_run::Listing,
+    /// The files that Node's runner lists as a test each.
+    node: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -128,7 +128,6 @@ impl Said {
         self.names_tasks |= part.names_tasks;
         self.unseen.extend(part.unseen.iter().cloned());
         self.unread = true;
-        self.node.is_part = true;
     }
 
     /// Puts the sums of the part that is not kept in their place. `stream` is
@@ -146,10 +145,12 @@ impl Said {
         }
         let mut texts: Vec<&str> = self.scripts.iter().map(|(_, s)| s.as_str()).collect();
         texts.push(command);
-        let list = &self.node;
-        let unlisted = root.map(|root| crate::node_run::unlisted(root, &texts, &started, list));
+        let texts = crate::node_run::all_texts(&texts, &started);
+        let ended = root.and_then(|root| crate::node_run::ended(root, &texts, &self.node));
         Failures {
-            unlisted: unlisted.unwrap_or_default(),
+            ended,
+            picked: root.is_some_and(|root| crate::node_run::picks(root, &texts))
+                || texts.iter().any(|t| t.contains("--test-shard")),
             started,
             sums: self.sums,
             cached,
@@ -435,7 +436,6 @@ pub(crate) fn said(root: Option<&Path>, stdout: &str, stderr: &str) -> Said {
             }
             echo.read(raw, &mut said);
             node.read(raw);
-            said.node.read(raw);
             tap.read(raw, &node);
             tap.has_sum |= said.read(raw, Some(&mut node));
         }
@@ -444,6 +444,7 @@ pub(crate) fn said(root: Option<&Path>, stdout: &str, stderr: &str) -> Said {
             said.add(says);
         }
     }
+    said.node = node.names;
     said
 }
 
@@ -597,13 +598,17 @@ impl Tap {
 /// Files that Node's runner counts as a test each, because nothing in them
 /// was one, or because a pattern left out all that they hold. The reports
 /// are the same: which it is, the file tells.
-struct NodeFiles<'a> {
+pub(crate) struct NodeFiles<'a> {
     root: Option<&'a Path>,
     /// Points for such files since the last sum.
     files: usize,
     last_was_one: bool,
     /// Whether something ran within the point that comes next.
     inner: bool,
+    /// The names of all of them, and those in each format whose sum is still to
+    /// come: a test can print a line that is in another one.
+    names: BTreeSet<String>,
+    open: [BTreeSet<String>; 3],
     /// The files below `root` by their last name, once they are needed.
     known: Option<BTreeMap<std::ffi::OsString, Vec<PathBuf>>>,
     /// What was found of each name, and how many had to be looked for.
@@ -612,9 +617,11 @@ struct NodeFiles<'a> {
 }
 
 impl<'a> NodeFiles<'a> {
-    fn new(root: Option<&'a Path>) -> Self {
+    pub(crate) fn new(root: Option<&'a Path>) -> Self {
         Self {
             root,
+            names: BTreeSet::new(),
+            open: Default::default(),
             files: 0,
             last_was_one: false,
             inner: false,
@@ -628,9 +635,10 @@ impl<'a> NodeFiles<'a> {
         let Some(root) = self.root else { return };
         let name = [&*NODE_SPEC_POINT, &*NODE_TAP_POINT, &*NODE_JUNIT_POINT]
             .iter()
-            .find_map(|p| p.captures(raw))
-            .map(|c| c.extract::<1>().1[0].to_string());
-        let Some(name) = name else {
+            .enumerate()
+            .find_map(|(i, p)| Some((i, p.captures(raw)?)))
+            .map(|(i, c)| (i, c.extract::<1>().1[0].to_string()));
+        let Some((format, name)) = name else {
             let line = raw.trim_start();
             self.last_was_one = false;
             let point = ["ok ", "not ok ", "✔ ", "✖ "]
@@ -642,7 +650,9 @@ impl<'a> NodeFiles<'a> {
             return;
         };
         let inner = std::mem::take(&mut self.inner);
-        self.last_was_one = !inner && NODE_FILE.is_match(&name) && self.is_left_out(root, &name);
+        let is_file = !inner && NODE_FILE.is_match(&name);
+        self.last_was_one = is_file && self.is_left_out(root, &name);
+        self.open[format].extend(is_file.then_some(name));
         self.files += usize::from(self.last_was_one);
     }
 
@@ -651,6 +661,8 @@ impl<'a> NodeFiles<'a> {
         let Some(c) = NODE.captures(line).filter(|c| &c[1] == "pass") else {
             return false;
         };
+        let format = ["ℹ", "#", "<"].iter().position(|m| line.starts_with(m));
+        self.names.append(&mut self.open[format.unwrap_or(0)]);
         let files = std::mem::take(&mut self.files);
         files > 0 && c[2].parse::<usize>().is_ok_and(|n| n <= files)
     }
@@ -662,8 +674,17 @@ impl<'a> NodeFiles<'a> {
         if let Some(known) = self.left_out.get(&name) {
             return *known;
         }
+        let files = self.find(root, &name);
+        let left_out = !files.is_empty() && files.iter().all(|f| declares_node_tests(f, &name));
+        self.left_out.insert(name, left_out);
+        left_out
+    }
+
+    /// The files that the name in a list can be of.
+    pub(crate) fn find(&mut self, root: &Path, name: &str) -> Vec<PathBuf> {
+        let name = name.replace('\\', "/").replace("&amp;", "&");
         let direct = root.join(&name);
-        let files: Vec<PathBuf> = if direct.is_file() {
+        if direct.is_file() {
             vec![direct]
         } else if self.looked_for >= MAX_LOOKED_FOR {
             Vec::new()
@@ -682,10 +703,7 @@ impl<'a> NodeFiles<'a> {
             let same = known.get(last).into_iter().flatten();
             let named = same.filter(|f| f.ends_with(&name));
             named.map(|f| root.join(f)).collect()
-        };
-        let left_out = !files.is_empty() && files.iter().all(|f| declares_node_tests(f, &name));
-        self.left_out.insert(name, left_out);
-        left_out
+        }
     }
 }
 

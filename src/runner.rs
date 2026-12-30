@@ -461,11 +461,15 @@ pub(crate) fn run_command_leaving_out(
     ))
 }
 
-/// What a run in a copy of the project printed, or wrote to a results file, with
+/// What a run in a copy of the project printed, or a path in a results file, with
 /// the paths of the project itself: those below the copy, or below the place
 /// where a container has it. A path that is elsewhere stays as it is.
+///
+/// A space, a colon, a quote or a bracket ends a path; any other character makes
+/// it a longer name (`/workspace2`, `/workspace@2`). In a line of JSON or XML the
+/// root is written as that has it.
 pub(crate) fn in_project(
-    text: String,
+    mut text: String,
     copy: &Path,
     policy: &ExecutionPolicy,
     root: &Path,
@@ -476,29 +480,43 @@ pub(crate) fn in_project(
         .as_ref()
         .filter(|_| policy.mode == ExecutionMode::Isolated);
     let mounted = Path::new(mounted.map_or("", |c| c.workdir_mount.trim_end_matches('/')));
-    let mut text = text;
+    let root = root.to_string_lossy();
+    let json = root.replace('\\', "\\\\").replace('"', "\\\"");
+    let xml = root.replace('&', "&amp;").replace('<', "&lt;");
+    let xml = xml.replace('"', "&quot;");
+    let is_apart = |c: char| c.is_whitespace() || "'\"`()[]{}<>,;|".contains(c);
     // `/private/var/x` has `/var/x` in it.
     for from in [real.as_path(), copy, mounted] {
-        let (from, to) = (from.to_string_lossy(), root.to_string_lossy());
-        if from.is_empty() || from == to || !text.contains(&*from) {
+        let from = from.to_string_lossy();
+        if from.is_empty() || from == root || !text.contains(&*from) {
             continue;
         }
         let mut out = String::with_capacity(text.len());
-        let mut rest = text.as_str();
-        while let Some(at) = rest.find(&*from) {
-            let (before, behind) = (&rest[..at], &rest[at + from.len()..]);
-            let is_name = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
-            // `/x/workspace` and `/workspace2` are others; `/workspace.` ends a
-            // sentence.
-            let more = behind.trim_start_matches('.');
-            let is_it = !before
-                .ends_with(|c: char| is_name(c) || c == '/' && !before.ends_with("//"))
-                && !more.starts_with(is_name);
-            out.push_str(before);
-            out.push_str(if is_it { &to } else { &from });
-            rest = behind;
+        for line in text.split_inclusive('\n') {
+            let to = match line.trim_start().chars().next() {
+                Some('{') => json.as_str(),
+                Some('<') => xml.as_str(),
+                _ => &root,
+            };
+            let mut rest = line;
+            while let Some(at) = rest.find(&*from) {
+                let (before, behind) = (&rest[..at], &rest[at + from.len()..]);
+                // `/workspace.` ends a sentence.
+                let ends = |c: char| is_apart(c) || matches!(c, '/' | '\\' | ':');
+                let more = behind.trim_start_matches('.').chars().next();
+                let begins = before.chars().next_back();
+                let is_it =
+                    begins.is_none_or(|c| is_apart(c) || c == '=') || before.ends_with("://");
+                out.push_str(before);
+                out.push_str(if is_it && more.is_none_or(ends) {
+                    to
+                } else {
+                    &from
+                });
+                rest = behind;
+            }
+            out.push_str(rest);
         }
-        out.push_str(rest);
         text = out;
     }
     text
@@ -1054,12 +1072,23 @@ mod tests {
             ("/srv/workspace".to_string(), false),
             ("/workspace2".to_string(), false),
             ("/workspace.old".to_string(), false),
+            ("/workspace@2".to_string(), false),
+            ("/workspace~".to_string(), false),
+            ("/home/~/workspace".to_string(), false),
+            ("/data:/workspace".to_string(), false),
         ] {
             let to = if is_it { "/home/me/app" } else { &from };
             let text = |p: &str| format!("rootdir: {p}\n{p}/a.py:3: x\nsee file://{p}/b, {p}.\n");
             let got = in_project(text(&from), &copy, &policy, root);
             assert_eq!(got, text(to), "{from}");
         }
+        // JSON and XML write some signs in another way.
+        let text =
+            "{\"at\":\"/workspace/a\"}\n<a at=\"/workspace/a\"/>\n/workspace/a\n".to_string();
+        let got = in_project(text, &copy, &policy, Path::new("/C:\\a&\"b"));
+        let want =
+            "{\"at\":\"/C:\\\\a&\\\"b/a\"}\n<a at=\"/C:\\a&amp;&quot;b/a\"/>\n/C:\\a&\"b/a\n";
+        assert_eq!(got, want);
         // The broker has it nowhere else.
         policy.mode = ExecutionMode::Brokered;
         let kept = in_project("rootdir: /workspace\n".into(), &copy, &policy, root);

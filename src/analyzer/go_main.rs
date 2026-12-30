@@ -267,8 +267,14 @@ impl<'t, 's> Live<'t, 's> {
         });
     }
 
-    /// `code > 1`, `code >= 2` or `code == 2` of the result of `m.Run()`.
+    /// `code > 1`, `1 < code`, `code >= 2` or `code == 2` of the result of
+    /// `m.Run()`.
     fn is_past_a_failure(&self, condition: &str) -> bool {
+        let condition = condition.trim_matches(['(', ')']);
+        let turned = condition
+            .split_once('<')
+            .map(|(n, name)| format!("{name}>{n}"));
+        let condition = turned.as_deref().unwrap_or(condition);
         let at = condition.find(['>', '=']).unwrap_or(0);
         let (name, rest) = condition.split_at(at);
         let digits = rest.trim_start_matches(['>', '=']);

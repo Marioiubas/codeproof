@@ -412,12 +412,11 @@ impl CodeProofConfig {
     /// nearly any run reaches.
     pub(crate) fn small_percentages(&self) -> Vec<String> {
         let small = |(key, v): (String, Option<f64>)| {
-            let v = v.filter(|v| *v > 0.0 && *v < 1.0)?;
+            let v = v.filter(|v| *v >= 1e-4 && *v < 1.0)?;
+            let whole = (v * 1e4).round() / 100.0;
             Some(format!(
-                "{} = {v} is a percentage: it asks for {v} % (write {} for {} %).",
-                crate::term::sanitize(&key),
-                (v * 1e4).round() / 100.0,
-                (v * 1e4).round() / 100.0
+                "{} = {v} asks for {v} %, which nearly any run reaches: the setting is a percentage. If {whole} % is meant, write {whole}.",
+                crate::term::sanitize(&key)
             ))
         };
         self.percentages().into_iter().filter_map(small).collect()

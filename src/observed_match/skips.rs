@@ -10,6 +10,11 @@
 //! For Python and Ruby, whose skips are looked for in the source, those that
 //! can skip did not run when the count covers all of them.
 //!
+//! Node's own list has every test that ran, if there are as many as its sum
+//! says. A mapped test of `node:test` with a title that can be read did not run
+//! if it is not there: its file may have ended itself (`process.exit(0)`), which
+//! Node takes for a pass ([`Listed::lacks`]).
+//!
 //! What `unittest -v` and `minitest -v` name as passed is credited under the
 //! rules for a result with that class and name ([`CanSkip::shown`]), when the
 //! line has nothing but the name, a docstring and `ok` or `.`, and the runner
@@ -481,6 +486,9 @@ pub(crate) enum Skipped {
     /// Its title is not known, and nothing in the source has that of one that
     /// was skipped.
     Unread,
+    /// Node's list does not have it, and that may be for want of its title, or
+    /// since the list is not whole.
+    Unlisted,
 }
 
 /// What a run's skips say of `test` for `spec`.
@@ -492,7 +500,7 @@ pub(crate) fn of(
     test: &TestCase,
     spec: &RequirementSpec,
 ) -> Option<Skipped> {
-    let mut note = None;
+    let (mut note, mut lacks) = (None, None);
     for listed in can.listed.iter().filter(|l| l.covers(test)) {
         let (said, why) = listed.matches.for_requirement(test, spec);
         if listed.doubtful {
@@ -510,9 +518,15 @@ pub(crate) fn of(
         if let Some(skipped) = listed.of(test, said, why) {
             return Some(skipped);
         }
+        if said == Observation::NotObserved && can.of_node.contains(&test.file) {
+            lacks = lacks.or(listed.lacks(test, can.picked));
+        }
     }
     if let Some(said) = can.reported.get(&(test.file.clone(), test.line)) {
         return Some(said.clone());
+    }
+    if lacks.is_some() {
+        return lacks;
     }
     let named: Vec<&SkipNote> = can.notes(test).map(|i| &skips.named[i]).collect();
     if named.iter().any(|n| n.subtest.is_none()) && !can.passed_elsewhere(test) {
@@ -631,6 +645,10 @@ pub(crate) struct CanSkip {
     left: HashMap<Language, usize>,
     /// How many tests the source marks as skipped.
     marked: usize,
+    /// The files with tests of `node:test`, if there is a list of node.
+    of_node: HashSet<String>,
+    /// The command has node leave out some of them.
+    pub picked: bool,
 }
 
 /// What results that only tell of skips say of each test.
@@ -650,6 +668,9 @@ struct Listed {
     gone: HashSet<Vec<String>>,
     /// What had something in it that ran.
     live: HashSet<Vec<String>>,
+    /// Node wrote it, and the names of what has something in it there.
+    by_node: bool,
+    around: HashSet<String>,
 }
 
 impl Listed {
@@ -679,6 +700,7 @@ impl Listed {
                 }
             }
         }
+        let around = obs.located.iter().flat_map(|r| &r.suites);
         let whole = obs.complete;
         let read_for = super::ReadFor::Skips { whole };
         Self {
@@ -690,7 +712,24 @@ impl Listed {
             skipped,
             gone,
             live,
+            by_node: false,
+            around: around.map(|s| squeeze(s)).collect(),
         }
+    }
+
+    /// What it means that node's list does not have `test`. One with subtests
+    /// can be there as what is around them only.
+    fn lacks(&self, test: &TestCase, picked: bool) -> Option<Skipped> {
+        let name = squeeze(&test.name);
+        if !self.by_node || self.around.contains(&name) {
+            return None;
+        }
+        let is_sure = self.complete && !picked && !self.matches.is_untitled(test);
+        let why = "Node's list of the tests that ran does not have it";
+        Some(match is_sure {
+            true => Skipped::Named(why.into()),
+            false => Skipped::Unlisted,
+        })
     }
 
     /// How many of those that it names as skipped no known test can be. Their
@@ -857,6 +896,14 @@ impl CanSkip {
             marked: tests.iter().filter(|t| t.skipped).count(),
             ..Self::default()
         };
+        if skips.listed.is_some() {
+            out.listed[0].by_node = true;
+            let takes = |f: &&ScannedFile| {
+                crate::zero_tests::takes_node_tests(&root.join(&f.rel_path), &f.source, 0)
+            };
+            let of_node = files.iter().filter(takes);
+            out.of_node = of_node.map(|f| f.rel_path.clone()).collect();
+        }
         for i in 0..out.listed.len() {
             let l = &out.listed[i];
             let (of, n) = (l.of.clone(), l.unknown(tests));
