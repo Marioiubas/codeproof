@@ -24,6 +24,7 @@
 use super::cache::Probes;
 use super::{Abstention, FileSymbols, Import, ImportKind, IndexInput, LanguageStats, line_of};
 use crate::analyzer::node_text;
+use crate::language::Has;
 use crate::walk::Links;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,6 +43,9 @@ pub struct RustModDecl {
     /// followed.
     #[serde(default)]
     pub nested: bool,
+    /// Under a `#[cfg]` that does not hold in any build of the tests.
+    #[serde(default)]
+    pub left_out: bool,
 }
 
 /// Macros of the standard library that neither assert nor call helpers.
@@ -184,6 +188,7 @@ pub(super) fn rust_node<'t>(
                 line: line_of(n),
                 path,
                 nested: inline_depth(n, fam) > 0,
+                left_out: crate::language::rust_builds(&attrs) == [Has::No; 2],
             });
         }
         // `extern crate test_support as checks;`, `extern crate self as shop;`
@@ -390,6 +395,10 @@ pub(super) struct RustTree {
     ids: BTreeMap<String, String>,
     /// (module id, child name) → the child's module id, or why not.
     children: BTreeMap<(String, String), Result<String, &'static str>>,
+    /// (file, child name) → how often there is a `mod` of that name, and each
+    /// file that it may mean: more than one where it is written twice, under
+    /// conditions. `None` where one of them is not known.
+    beneath: BTreeMap<(String, String), Beneath>,
     /// Library crate name → its root module id, `None` when two packages
     /// share the name.
     crates: BTreeMap<String, Option<String>>,
@@ -403,22 +412,28 @@ pub(super) struct RustTree {
     beside: BTreeMap<String, Beside>,
     /// The directory of a package → the file at the top of its library.
     tops: BTreeMap<String, String>,
+    /// The file at the top of each crate, and whether that is a library.
+    roots: BTreeMap<String, bool>,
 }
 
+type Beneath = (usize, Option<Vec<String>>);
 type Beside = BTreeMap<String, Option<String>>;
 
 /// Which files the `mod` declarations of each Rust file name.
 #[derive(Debug, Default)]
 pub(crate) struct RustFiles {
-    /// By file and by the name of the module; `None` where it is not known
-    /// which file that is.
-    pub children: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    /// By file and by the name of the module, how often it is written, and all
+    /// that it may be; `None` where that is not known.
+    pub children: BTreeMap<String, BTreeMap<String, Beneath>>,
     /// The libraries of the repository, by the name of the crate.
     pub crates: BTreeMap<String, Option<String>>,
     /// The directory of each `Cargo.toml` → the dependencies it has by a
     /// `path`, by the names the code calls them, which may be other names than
     /// those of the crates. `None` where the library was not read.
     pub beside: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    /// The file at the top of each crate, and whether that is a library: what
+    /// others link has been built without `test`.
+    pub roots: BTreeMap<String, bool>,
 }
 
 /// What a Rust `use` or `mod` binds.
@@ -692,6 +707,7 @@ impl RustTree {
         let mut queue: Vec<(String, String)> = Vec::new();
         for (rel, pkg, is_lib) in &roots {
             let rel = rel.as_str();
+            t.roots.insert(rel.to_string(), *is_lib);
             if *is_lib {
                 t.tops.insert(pkg.clone(), rel.to_string());
                 let name = manifest(pkg)
@@ -727,7 +743,10 @@ impl RustTree {
             } else {
                 in_dir(dir, name.trim_end_matches(".rs"))
             };
-            for m in &input.symbols.rust_mods {
+            let mods = &input.symbols.rust_mods;
+            let there = mods.iter().filter(|m| !m.left_out);
+            let there: BTreeSet<&str> = there.map(|m| m.name.as_str()).collect();
+            for m in mods {
                 let key = (id.clone(), m.name.clone());
                 let found: Result<String, &'static str> = if m.nested {
                     Err("module declared inside an inline module")
@@ -745,6 +764,17 @@ impl RustTree {
                         (false, false) => Err("module file missing (cfg-gated or generated)"),
                     }
                 };
+                let known = (t.beneath.entry((rel.clone(), m.name.clone())))
+                    .or_insert_with(|| (0, Some(Vec::new())));
+                known.0 += 1;
+                match (&found, known.1.as_mut()) {
+                    // One that the build leaves out is none where another has
+                    // its name.
+                    _ if m.left_out && there.contains(m.name.as_str()) => {}
+                    (Ok(file), Some(all)) if !all.contains(file) => all.push(file.clone()),
+                    (Err(_), _) => known.1 = None,
+                    _ => {}
+                }
                 let child = found.map(|file| match t.ids.get(&file) {
                     // Already reached from another root: the same module.
                     Some(existing) => existing.clone(),
@@ -762,13 +792,16 @@ impl RustTree {
     }
 
     /// The tree by files.
-    pub(super) fn files(&self, inputs: &[IndexInput<'_>]) -> RustFiles {
+    pub(super) fn files(&self) -> RustFiles {
         let of: BTreeMap<&str, &str> = self
             .ids
             .iter()
             .map(|(file, id)| (id.as_str(), file.as_str()))
             .collect();
-        let mut out = RustFiles::default();
+        let mut out = RustFiles {
+            roots: self.roots.clone(),
+            ..RustFiles::default()
+        };
         for (name, root) in &self.crates {
             let root = root.as_deref().and_then(|r| of.get(r));
             out.crates
@@ -779,22 +812,9 @@ impl RustTree {
             let all = all.iter().map(|(name, at)| (name.clone(), top(at)));
             out.beside.insert(dir.clone(), all.collect());
         }
-        for input in inputs {
-            let Some(id) = self.ids.get(input.rel_path) else {
-                continue;
-            };
-            for m in &input.symbols.rust_mods {
-                let child = match self.child(id, &m.name) {
-                    Some(Ok(c)) => of.get(c.as_str()).map(|f| (*f).to_string()),
-                    _ => None,
-                };
-                let all = out.children.entry(input.rel_path.to_string()).or_default();
-                all.entry(m.name.clone())
-                    // Written twice, under conditions: which one is meant is
-                    // not known.
-                    .and_modify(|c| *c = None)
-                    .or_insert(child);
-            }
+        for ((file, name), child) in &self.beneath {
+            let all = out.children.entry(file.clone()).or_default();
+            all.insert(name.clone(), child.clone());
         }
         out
     }

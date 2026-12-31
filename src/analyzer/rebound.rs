@@ -14,6 +14,9 @@
 //! names by any other way than a plain statement (a star import, `exec`,
 //! `globals()`, `setattr`, `class_eval`) has all its tests in doubt. Then there
 //! is no finding, and the test earns its requirement no more than `traced`.
+//!
+//! In Ruby a call of `send` is the call of the method it names, and what the
+//! block of an `each` renames is every word of the list written before it.
 
 use super::inert::{Span, logs, named, short, span, words};
 use super::node_text;
@@ -43,6 +46,9 @@ const CHANGES: &str = "update setdefault pop popitem clear __setitem__ __delitem
 
 /// How deep blocks are told apart, and how many alternatives of a name.
 const MOST: usize = 64;
+
+/// How many words of a list are gone through.
+const LONGEST: usize = 1024;
 
 /// Whether `later` runs where `first` did, `None` when it cannot be told.
 fn runs(first: &Block, later: &Block) -> Option<bool> {
@@ -86,6 +92,8 @@ struct At {
     /// whether all are of libraries that keep no function, and whether one is
     /// of this file and may leave the function out.
     decorated: Option<(usize, bool, bool)>,
+    /// Ruby: the list whose words the block around is given.
+    list: Option<Span>,
 }
 
 #[derive(Default)]
@@ -118,6 +126,8 @@ struct Reading<'s> {
     indirect: Option<usize>,
     /// What the names begin with that `setattr` writes, and in which line.
     begins: HashMap<&'s str, usize>,
+    /// Ruby: the lists of blocks yet to be read.
+    lists: HashMap<usize, Span>,
 }
 
 fn part<'s>(n: Node<'_>, field: &str, source: &'s str) -> &'s str {
@@ -524,6 +534,11 @@ impl<'s> Reading<'s> {
             "singleton_method" | "singleton_class" | "lambda" => at.scope = None,
             // `describe "…" do`: a class of its own.
             "do_block" | "block" => {
+                at.list = self.lists.remove(&n.id());
+                if at.list.is_some() {
+                    at.block = self.open(at.block, None, false);
+                    return;
+                }
                 self.scopes += 1;
                 at.scope = at.scope.map(|_| self.scopes);
                 at.block = 0;
@@ -542,8 +557,24 @@ impl<'s> Reading<'s> {
                 };
             }
             "call" => {
-                let method = part(n, "method", source);
-                let given = field("arguments").map(named).unwrap_or_default();
+                let mut method = part(n, "method", source);
+                let mut given = field("arguments").map(named).unwrap_or_default();
+                let on = field("receiver");
+                let sends = matches!(method, "send" | "public_send" | "__send__");
+                if sends
+                    && on.is_none()
+                    && let Some(name) = given.first()
+                    && let name = node_text(*name, source).trim_matches([':', '"', '\''])
+                    && let "alias_method" | "define_method" | "remove_method" | "undef_method" =
+                        name
+                {
+                    method = name;
+                    given.remove(0);
+                }
+                let list = on.filter(|r| r.kind().ends_with("array") && method == "each");
+                if let (Some(list), Some(block)) = (list, field("block")) {
+                    self.lists.insert(block.id(), span(list));
+                }
                 let all = match method {
                     "alias_method" | "define_method" => 1,
                     "remove_method" | "undef_method" | "attr_reader" | "attr_accessor" => {
@@ -551,12 +582,12 @@ impl<'s> Reading<'s> {
                     }
                     _ => 0,
                 };
-                let on = field("receiver");
                 let own = on.is_none_or(|r| node_text(r, source) == "self");
                 if all > 0 && at.scope.is_some() && own {
                     for name in given.iter().take(all) {
                         let value = given.get(1).filter(|_| all == 1).copied();
                         self.bind(*name, n, value, true, at);
+                        self.bind_listed(*name, n, at);
                     }
                     return;
                 }
@@ -564,7 +595,7 @@ impl<'s> Reading<'s> {
                     .first()
                     .filter(|_| method.ends_with("send") || method == "__send__");
                 let method = sent.map_or(method, |g| node_text(*g, source));
-                let writes = match method.trim_start_matches(':') {
+                let writes = match method.trim_matches([':', '"', '\'']) {
                     "define_method" | "alias_method" | "remove_method" | "undef_method" => {
                         on.is_some()
                     }
@@ -598,6 +629,32 @@ impl<'s> Reading<'s> {
                 self.branch(n, at.block);
             }
             _ => {}
+        }
+    }
+
+    /// Ruby: `alias_method n, :other` in the block of a list: each test that
+    /// the list names is bound.
+    fn bind_listed(&mut self, name: Node<'s>, by: Node<'s>, at: &At) {
+        let Some((list, scope)) = at
+            .list
+            .filter(|_| name.kind() == "identifier")
+            .zip(at.scope)
+        else {
+            return;
+        };
+        let list = self.source.get(list.0..list.1).unwrap_or("");
+        for name in words(list).take(LONGEST) {
+            if self.known.contains(name) {
+                self.binds.push(Bind {
+                    scope,
+                    name,
+                    block: at.block,
+                    at: span(by),
+                    line: line(by),
+                    doubt: true,
+                    ..Bind::default()
+                });
+            }
         }
     }
 

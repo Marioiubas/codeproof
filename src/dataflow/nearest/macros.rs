@@ -289,6 +289,24 @@ impl<'a> Engine<'a> {
         together(of.iter().filter_map(own))
     }
 
+    /// The imports of a file by the scope of each, `None` where that is not
+    /// known, and by the name they give, in their order.
+    fn imports_by_scope(&self, file: u32) -> Rc<ByScope<'a>> {
+        if let Some(known) = self.by_scope.borrow().get(&file) {
+            return known.clone();
+        }
+        let f = &self.files[file as usize];
+        let mut out = ByScope::new();
+        for (i, imp) in f.imports.iter().enumerate() {
+            let scope = f.defs.uses.get(&imp.line).copied();
+            let of = out.entry((scope, &*imp.local)).or_default();
+            of.push((i, imp));
+        }
+        let out = Rc::new(out);
+        self.by_scope.borrow_mut().insert(file, out.clone());
+        out
+    }
+
     /// The macro that the `use` of a module brings in, or that of a function
     /// in it: what those of another module of the file say is not known there.
     fn macro_by_import(&self, at: Place, name: &str, hops: usize) -> Option<Means> {
@@ -301,13 +319,16 @@ impl<'a> Engine<'a> {
                 break;
             }
         }
-        let uses = &self.files[at.0 as usize].defs.uses;
+        let all = self.imports_by_scope(at.0);
         let imports = |name: &str| {
-            let all = self.imports[at.0 as usize].get(name).into_iter().flatten();
-            all.filter(|i| uses.get(&i.line).is_none_or(|s| seen.contains(s)))
-                .take(NAMESAKES)
+            let scopes = seen.iter().map(|s| Some(*s)).chain([None]);
+            let of = scopes.filter_map(|s| all.get(&(s, name)));
+            let mut of: Vec<_> = of.flat_map(|of| of.iter().take(NAMESAKES)).collect();
+            of.sort_unstable_by_key(|(i, _)| *i);
+            let of = of.into_iter().map(|(_, i)| *i).take(NAMESAKES);
+            of.collect::<Vec<&'a Import>>()
         };
-        let of = |i: &&'a Import, path: &str, name: &str| {
+        let of = |i: &'a Import, path: &str, name: &str| {
             Some(match self.lead((at.0, 0), path, hops, Some(i)) {
                 Lead::In(mut of) => {
                     of.retain(|m| *m != at || path.len() < i.spec.len());
@@ -317,7 +338,7 @@ impl<'a> Engine<'a> {
                 Lead::Unknown => return None,
             })
         };
-        let named = imports(name).filter_map(|i| {
+        let named = imports(name).into_iter().filter_map(|i| {
             let ImportKind::Name(n) = &i.kind else {
                 return None;
             };
@@ -328,7 +349,13 @@ impl<'a> Engine<'a> {
             };
             Some(found.unwrap_or(Lead::Unknown))
         });
-        together(named).or_else(|| together(imports("*").filter_map(|i| of(i, &i.spec, name))))
+        together(named).or_else(|| {
+            together(
+                imports("*")
+                    .into_iter()
+                    .filter_map(|i| of(i, &i.spec, name)),
+            )
+        })
     }
 
     /// Whether a macro is one of the code under test that is not named as an

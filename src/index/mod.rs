@@ -1159,6 +1159,7 @@ pub struct SymbolIndex {
     /// file → what each of its calls that names a function of the
     /// repository does ([`crate::dataflow::nearest`]).
     pub(crate) verdicts: BTreeMap<String, crate::dataflow::nearest::Verdicts>,
+    pub(crate) splits: BTreeMap<String, crate::dataflow::nearest::Splits>,
     /// The files that are test code ([`is_judged_as_test_code`]).
     pub(crate) test_code: BTreeSet<String>,
     /// The Rust files in each other, for the paths that a call writes.
@@ -1309,7 +1310,7 @@ impl SymbolIndex {
         let mut modules: BTreeMap<&'static str, BTreeMap<String, Module>> = BTreeMap::new();
         let mut file_module: BTreeMap<&str, (&'static str, String)> = BTreeMap::new();
         let rust_tree = rust_mod::RustTree::build(inputs, probes);
-        ix.rust = rust_tree.files(inputs);
+        ix.rust = rust_tree.files();
         for input in inputs {
             let Some(fam) = family(input.language) else {
                 continue;

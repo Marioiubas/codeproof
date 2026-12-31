@@ -45,6 +45,9 @@ pub struct FileSetup {
     pub asserts_on: bool,
     /// Bun may run the tests.
     pub bun: bool,
+    /// Rust: the system the tests are built for, where that is the one this
+    /// runs on; empty where it may be another.
+    pub host: &'static str,
 }
 
 /// What one directory's configuration files say.
@@ -98,6 +101,10 @@ pub struct Setup {
     /// The files that a requirement is about, of those whose directories could
     /// be there for tests by their names.
     products: BTreeSet<String>,
+    /// Rust: the tests are built for the system this runs on.
+    here: bool,
+    /// The Go files whose build condition is decided: whether the run has each.
+    go: BTreeMap<String, bool>,
 }
 
 const LARGEST: u64 = 1 << 20;
@@ -141,6 +148,9 @@ impl Setup {
         });
         if let Some(root) = root {
             (out.named, out.plain) = jest::commanded(&out.command, root);
+        }
+        if let Some(root) = root.filter(|_| files.iter().any(|f| f.language == Language::Rust)) {
+            out.here = is_built_here(&out.command, root);
         }
         // Each directory is asked about once in each language.
         let mut asked: BTreeSet<(PathBuf, u8)> = BTreeSet::new();
@@ -206,7 +216,20 @@ impl Setup {
         };
         let products = files.iter().filter(named).map(|f| f.rel_path.clone());
         self.products = products.collect();
+        let command = config.project.test_command.as_deref();
+        self.go = crate::observed_match::conditions(files, command);
         self
+    }
+
+    /// Whether the run has a Go file that is built under a condition.
+    pub fn is_built(&self, path: &str) -> Option<bool> {
+        self.go.get(path).copied()
+    }
+
+    /// The same of all, as a part of a key; empty where there is none.
+    pub fn built_key(&self) -> String {
+        let digest = || crate::analysis_cache::digest_debug(&self.go);
+        (!self.go.is_empty()).then(digest).unwrap_or_default()
     }
 
     /// Whether a requirement is about `file`, and not about what tests it.
@@ -277,9 +300,54 @@ impl Setup {
                 && !names_asserts(&self.command)
                 && !any(|d| d.asserts_unsure);
             out.maven = maven && !named && any(|d| d.maven) && !any(|d| d.maven_unread);
+        } else if file.language == Language::Rust {
+            out.host = if self.here { std::env::consts::OS } else { "" };
         }
         out
     }
+}
+
+/// Whether Cargo is certain to build for the system this runs on: the command
+/// is a plain `cargo test`, and no configuration of Cargo's from the project's
+/// directory up says more of it. What a script or another tool does with it is
+/// not known.
+fn is_built_here(command: &str, root: &Path) -> bool {
+    static PLAIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let plain = r"^\s*(\w+=[\w./:-]*[ \t]+)*cargo[ \t]+(\+\w+[ \t]+)?(test|t|nextest[ \t]+run)([ \t]+[\w./:=,*-]+)*\s*$";
+        regex::Regex::new(plain).expect("a constant pattern")
+    });
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from);
+    let home = home.or_else(|| Some(std::env::home_dir()?.join(".cargo")));
+    let own = root.ancestors().map(|d| d.join(".cargo"));
+    let says_more = |dir: PathBuf| {
+        ["config.toml", "config"].iter().any(|name| {
+            read(&dir.join(name)).is_some_and(|text| {
+                let config = text.parse::<toml::Table>();
+                let has = |c: &toml::Table, k: &str, of: &str| c.get(k)?.get(of).map(|_| ());
+                config.map_or(true, |c| {
+                    let renamed = ["test", "t", "nextest"].map(|of| has(&c, "alias", of));
+                    c.contains_key("include")
+                        || has(&c, "build", "target").is_some()
+                        || renamed.iter().any(Option::is_some)
+                })
+            })
+        })
+    };
+    // `channel = "stable-x86_64-pc-windows-gnu"`: a toolchain for another system.
+    let other_host = |dir: &Path| {
+        let of = ["rust-toolchain.toml", "rust-toolchain"].map(|name| read(&dir.join(name)));
+        let systems = ["-linux", "-windows", "-apple", "-unknown", "-pc-"];
+        of.iter()
+            .flatten()
+            .any(|text| systems.iter().any(|s| text.contains(s)))
+    };
+    PLAIN.is_match(command)
+        && !root.ancestors().any(other_host)
+        && !["--target", "--config", "CARGO_", "RUSTUP_", "-C"]
+            .iter()
+            .any(|w| command.contains(w))
+        && std::env::var_os("CARGO_BUILD_TARGET").is_none()
+        && !own.chain(home).any(says_more)
 }
 
 /// The modules of [`Setup::imported`].
@@ -933,6 +1001,7 @@ thread_local! {
             asserts_on: false,
             maven: false,
             bun: false,
+            host: "",
         })
     };
 }

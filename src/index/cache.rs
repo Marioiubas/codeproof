@@ -115,6 +115,8 @@ struct Stored {
     abstentions: Vec<Abstention>,
     /// By file: where a call is, and its verdict.
     verdicts: BTreeMap<String, Vec<Judged>>,
+    #[serde(default)]
+    splits: BTreeMap<String, crate::dataflow::nearest::Splits>,
     test_code: BTreeSet<String>,
 }
 
@@ -157,6 +159,7 @@ pub fn load(cache: &crate::analysis_cache::AnalysisCache, key: &str) -> Option<S
             .into_iter()
             .map(|(f, v)| (f, v.into_iter().collect()))
             .collect(),
+        splits: stored.splits,
         test_code: stored.test_code,
         // Only what works the verdicts out needs it.
         rust: Default::default(),
@@ -188,6 +191,7 @@ pub fn store(
             .iter()
             .map(|(f, v)| (f.clone(), v.iter().map(|(k, v)| (*k, v.clone())).collect()))
             .collect(),
+        splits: ix.splits.clone(),
         test_code: ix.test_code.clone(),
     };
     cache.put_kind("index", key, &stored);

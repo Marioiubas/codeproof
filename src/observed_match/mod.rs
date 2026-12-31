@@ -51,7 +51,7 @@ pub(crate) use advice::{
     Runners, is_unlisted, listed_beside, named_as_failed, names_each, not_named, skipped_beside,
 };
 pub(crate) use finished::Finished;
-pub(crate) use go_build::is_for_one_platform;
+pub(crate) use go_build::{conditions, is_for_one_platform};
 pub(crate) use made::runs_elsewhere;
 pub(crate) use places::{ask_once, files, reading};
 pub(crate) use skips::{CanSkip, Skipped, of as skipped_of, read as read_skips};

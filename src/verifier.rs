@@ -182,6 +182,12 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     };
     let rebound = analyses.iter().flat_map(of).collect();
     let of = |a: &crate::model::FileAnalysis| {
+        let all = a.split_checks.clone().into_iter();
+        all.map(|(at, two)| ((a.path.clone(), at), two))
+            .collect::<Vec<_>>()
+    };
+    let split_checks = analyses.iter().flat_map(of).collect();
+    let of = |a: &crate::model::FileAnalysis| {
         let tags = a.loose_tags.clone().into_iter();
         tags.map(|t| (a.path.clone(), t)).collect::<Vec<_>>()
     };
@@ -478,6 +484,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             by_keyword,
             unsure_output,
             rebound,
+            split_checks,
             unread_checks,
             loose,
             focuses,
@@ -1420,6 +1427,9 @@ struct Beside<'a> {
     /// The tests that may not be what runs under their name, and the line that
     /// may give it another meaning.
     rebound: BTreeMap<(String, usize), usize>,
+    /// The tests that check something only if one of two definitions is meant,
+    /// and the two.
+    split_checks: BTreeMap<(String, usize), String>,
     unread_checks: BTreeSet<(String, usize)>,
     /// The tags that bind to no test, by their files.
     loose: Vec<(String, crate::analyzer::LooseTag)>,
@@ -2221,7 +2231,10 @@ fn evaluate_single_requirement(
     // What takes the place of a test has its name in the results too, and one
     // that only stores its failure passes. As for one that is skipped, the
     // other tests do not speak for it.
-    let rebound = |t: &&TestCase| beside.rebound.contains_key(&(t.file.clone(), t.line));
+    let rebound = |t: &&TestCase| {
+        let at = (t.file.clone(), t.line);
+        beside.rebound.contains_key(&at) || beside.split_checks.contains_key(&at)
+    };
     let in_doubt = active_tests.iter().any(|t| rebound(t));
     per_test_confirmed &= !in_doubt;
 
@@ -2260,6 +2273,12 @@ fn evaluate_single_requirement(
         } else if let Some(by) = by {
             limitations.push(format!(
                 "{} ({}:{}) may not be the test that runs: line {by} may give its name another meaning, so a result under that name earns no more than the evidence level `traced`. Define it once, and bind its name nowhere else.",
+                t.name, t.file, t.line
+            ));
+        }
+        if let Some(two) = beside.split_checks.get(&(t.file.clone(), t.line)) {
+            limitations.push(format!(
+                "{} ({}:{}) checks only by {two}, so a result of the test earns no more than the evidence level `traced`. Make sure that it checks something, or assert in the test as well.",
                 t.name, t.file, t.line
             ));
         }

@@ -3,8 +3,10 @@
 
 use super::parts;
 use super::places::{read, simple_commands};
+use crate::analyzer::ScannedFile;
+use crate::language::Language;
 use regex::Regex;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -309,6 +311,27 @@ impl GoRun {
         let (any, all, _) = open.pop()?;
         or(any, all)
     }
+}
+
+/// Of the Go files of a project, those that are built under a condition of
+/// which it is certain what it comes to in the run that `command` starts.
+pub(crate) fn conditions(files: &[ScannedFile], command: Option<&str>) -> BTreeMap<String, bool> {
+    let run = GoRun::new(command);
+    let certain = |f: &ScannedFile| {
+        let name = parts(&f.rel_path).pop()?;
+        let header = Header::of(&f.source);
+        let ignored = name.starts_with(['_', '.']);
+        let asks = !header.go_build.is_empty() || !header.plus_build.is_empty();
+        if !(ignored || asks || is_for_one_platform(name)) {
+            return None;
+        }
+        let root = f.abs_path.ancestors().nth(parts(&f.rel_path).len())?;
+        let floor = go_version(root, &f.rel_path);
+        let built = and(run.has_name(name, floor), run.has_header(&header, floor))?;
+        Some((f.rel_path.clone(), built))
+    };
+    let go = files.iter().filter(|f| f.language == Language::Go);
+    go.filter_map(certain).collect()
 }
 
 /// The minor version of Go that the module of `file` asks for: a toolchain

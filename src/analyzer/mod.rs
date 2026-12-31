@@ -822,24 +822,39 @@ fn placeholder_lost_to_syntax_errors(root: Node<'_>, source: &str) -> Option<Str
     lost
 }
 
-/// Notes each test all of whose assertions only store that they fail, and says
-/// of one that has none where a failure is lost. `counted` are the assertions
-/// of the file, as [`stored::COUNTED`] has them.
+/// Notes each test all of whose assertions only store that they fail, or check
+/// something by one of two definitions and nothing by the other (`splits`), and
+/// says of one that has none where a failure is lost. `counted` are the
+/// assertions of the file, as [`stored::COUNTED`] has them.
 fn doubt_stored(
-    mut counted: Vec<(usize, Option<bool>)>,
+    mut counted: Vec<stored::Counted>,
+    splits: &[((u32, u32), String)],
     analysis: &mut crate::model::FileAnalysis,
 ) {
+    let splits: std::collections::HashMap<_, _> =
+        splits.iter().map(|(at, two)| (at, two)).collect();
     counted.sort_unstable();
     let mut caught = std::collections::HashSet::new();
     for t in &analysis.tests {
-        let first = counted.partition_point(|(line, _)| *line < t.line);
+        let first = counted.partition_point(|c| c.0 < t.line);
         let of = counted[first..].iter();
-        let of = of.take_while(|(line, _)| *line <= t.end_line);
-        let mut of = of.filter_map(|(_, stored)| *stored).peekable();
+        let of = of.take_while(|c| c.0 <= t.end_line);
+        let mut of = of.filter_map(|c| Some((c.1?, &c.2))).peekable();
         if of.peek().is_none() && first < counted.len() && counted[first].0 <= t.end_line {
             caught.insert(t.line);
-        } else if of.peek().is_some() && of.all(|stored| stored) {
-            analysis.rebound.push((t.line, 0));
+        } else if of.peek().is_some() {
+            let mut by = None;
+            // By none of these is it certain that the test can fail.
+            if of.all(|(stored, at)| {
+                let two = splits.get(&at).copied();
+                by = by.or(two);
+                stored || two.is_some()
+            }) {
+                match by {
+                    Some(two) => analysis.split_checks.push((t.line, two.clone())),
+                    None => analysis.rebound.push((t.line, 0)),
+                }
+            }
         }
     }
     for f in &mut analysis.findings {
@@ -2000,6 +2015,7 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         unwaited: Vec::new(),
         unread_handlers: Vec::new(),
         rebound: Vec::new(),
+        split_checks: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
         unread_checks: Vec::new(),
@@ -2077,6 +2093,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         unwaited: Vec::new(),
         unread_handlers: Vec::new(),
         rebound: Vec::new(),
+        split_checks: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
         unread_checks: Vec::new(),
@@ -2260,7 +2277,9 @@ impl PackageIndex {
             let key = cache.map(|_| {
                 let key = crate::analysis_cache::extract_key(f);
                 // Read otherwise, it says something else.
-                if own_setup.jsdom {
+                if f.language == Language::Rust {
+                    format!("{key}-{}", own_setup.host)
+                } else if own_setup.jsdom {
                     format!("{key}-jsdom-{}-{}", own_setup.rxjs, own_setup.rxjs_ends)
                 } else {
                     key
@@ -2360,7 +2379,11 @@ impl PackageIndex {
             // Past the deadline the inputs may be partial: never stored.
             let key = (keyed && !crate::deadline::expired())
                 .then(|| crate::index::cache::index_key(&parts))
-                .map(|k| if mixed { format!("{k}-mixed") } else { k });
+                .map(|k| if mixed { format!("{k}-mixed") } else { k })
+                .map(|k| match setup.built_key() {
+                    built if built.is_empty() => k,
+                    built => format!("{k}-{built}"),
+                });
             match (cache, &key) {
                 (Some(c), Some(k)) => match crate::index::cache::load(c, k) {
                     Some(ix) => (ix, true),
@@ -2387,11 +2410,34 @@ impl PackageIndex {
         let mut calls: Vec<Calls<'_>> = Vec::new();
         let mut flows: BTreeMap<String, bool> = BTreeMap::new();
         let mut shapes = Vec::new();
+        // Go: what the run leaves out has a name only where nothing else does.
+        let mut left_out: Vec<(String, FileHelpers)> = Vec::new();
+        let mut stopping: std::collections::BTreeSet<(String, String)> = Default::default();
+        let required = std::cell::LazyCell::new(|| {
+            let ruby = files.iter().filter(|f| f.language == Language::Ruby);
+            let lines = ruby.flat_map(|f| f.source.lines());
+            let all = lines.filter_map(|l| l.trim_start().strip_prefix("require"));
+            let last = all.filter_map(|l| l.rsplit(['/', '"', '\'']).nth(1));
+            last.map(|name| name.trim_end_matches(".rb"))
+                .collect::<std::collections::HashSet<_>>()
+        });
         for (f, item) in files.iter().zip(extracted) {
             let Some((scope, share, typed, mut h, classes, mut file_syms, _)) = item else {
                 continue;
             };
-            let defs = std::mem::take(&mut h.defs);
+            let mut defs = std::mem::take(&mut h.defs);
+            let built = setup.is_built(&f.rel_path);
+            if built.is_none() {
+                defs.on_some();
+            }
+            if f.language == Language::Go && built != Some(false) {
+                stopping.extend(defs.stopping().map(|n| (scope.clone(), n.clone())));
+            }
+            // The tests of another file have it only if one requires it.
+            let stem = Path::new(&f.rel_path).file_stem().and_then(|s| s.to_str());
+            if f.language == Language::Ruby && !stem.is_some_and(|s| required.contains(s)) {
+                h.owners.close_minitest();
+            }
             let own = std::mem::take(&mut h.shapes);
             if !own.is_empty() {
                 shapes.push((f.rel_path.clone(), own));
@@ -2407,6 +2453,7 @@ impl PackageIndex {
                     } else {
                         scope.clone()
                     },
+                    built,
                     defs,
                     own: FileHelpers {
                         asserting: h.asserting.clone(),
@@ -2508,8 +2555,21 @@ impl PackageIndex {
                 if h.is_empty() {
                     continue;
                 }
-                scopes.entry(scope).or_default().extend(&h);
+                if built == Some(false) {
+                    left_out.push((scope, h));
+                } else {
+                    scopes.entry(scope).or_default().extend(&h);
+                }
             }
+        }
+        for (scope, mut h) in left_out {
+            let all = scopes.entry(scope.clone()).or_default();
+            // One that skips the test here has no say in what it does there.
+            h.leave_out(|n| {
+                (all.free.contains(n) || all.methods.contains(n))
+                    && !stopping.contains(&(scope.clone(), n.clone()))
+            });
+            all.extend(&h);
         }
         let started = std::time::Instant::now();
         let scopes: BTreeMap<String, Shared> = scopes
@@ -2517,7 +2577,8 @@ impl PackageIndex {
             .map(|(scope, h)| (scope, Shared::new(h)))
             .collect();
         if !reused && !crate::deadline::expired() {
-            symbols.verdicts = judge_calls(&calls, mixed, &scopes, &symbols, &symbols.test_code);
+            (symbols.verdicts, symbols.splits) =
+                judge_calls(&calls, mixed, &scopes, &symbols, &symbols.test_code);
         }
         if let Some((cache, key, probes)) = unstored
             && !crate::deadline::expired()
@@ -2762,6 +2823,8 @@ impl PackageIndex {
         if let Some(v) = self.symbols.verdicts.get(&file.rel_path) {
             out.calls_to = v.clone();
         }
+        let splits = self.symbols.splits.get(&file.rel_path);
+        out.splits = splits.cloned().unwrap_or_default();
         // The data flow of these languages resolves production names through
         // the index alone, never by guessing from the file.
         if matches!(
@@ -2804,6 +2867,8 @@ impl PackageIndex {
 struct Calls<'a> {
     path: &'a str,
     scope: String,
+    /// Go: what the condition it is built under comes to.
+    built: Option<bool>,
     defs: crate::dataflow::defs::Defs,
     own: crate::dataflow::helpers::FileHelpers,
     package: Option<String>,
@@ -2858,6 +2923,7 @@ fn as_nearest<'a>(
         group: c.scope.clone(),
         support: support.contains(c.path),
         modules: &index.rust,
+        built: c.built,
     };
     calls.iter().map(file).collect()
 }
@@ -2889,7 +2955,11 @@ fn read_definitions<'a>(
                     Some((scope, _)) if !scope.is_empty() => scope,
                     _ => format!("!{dir}"),
                 },
-                defs: std::mem::take(&mut h.defs),
+                built: None,
+                defs: {
+                    h.defs.on_some();
+                    std::mem::take(&mut h.defs)
+                },
                 own: Default::default(),
                 package: symbols.package,
                 imports: Some(symbols.imports),
@@ -2907,7 +2977,10 @@ fn judge_calls(
     scopes: &std::collections::BTreeMap<String, crate::dataflow::shared::Shared>,
     index: &crate::index::SymbolIndex,
     support: &std::collections::BTreeSet<String>,
-) -> std::collections::BTreeMap<String, crate::dataflow::nearest::Verdicts> {
+) -> (
+    std::collections::BTreeMap<String, crate::dataflow::nearest::Verdicts>,
+    std::collections::BTreeMap<String, crate::dataflow::nearest::Splits>,
+) {
     let files = as_nearest(calls, index, support);
     let by_name = |i: usize, callee: &str| {
         let c = &calls[i];
@@ -2920,9 +2993,8 @@ fn judge_calls(
     crate::dataflow::nearest::verdicts(&files, mixed, &by_name)
         .into_iter()
         .zip(calls)
-        .filter(|(v, _)| !v.is_empty())
-        .map(|(v, c)| (c.path.to_string(), v))
-        .collect()
+        .map(|((v, splits), c)| ((c.path.to_string(), v), (c.path.to_string(), splits)))
+        .unzip()
 }
 
 /// The directories above the Python files, up to the scanned root, whose
@@ -3141,7 +3213,8 @@ fn analyze_whole(
             );
         }
     }
-    doubt_stored(stored::COUNTED.replace(around), &mut analysis);
+    let splits = package.map_or(&[][..], |p| &p.splits);
+    doubt_stored(stored::COUNTED.replace(around), splits, &mut analysis);
     stored::doubt_callers(root, source, language, &mut analysis);
     // What was read is still reported; what was lost makes the file partial.
     analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests)
