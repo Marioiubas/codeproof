@@ -926,82 +926,64 @@ fn a_ruby_method_is_written_again_by_send_and_by_a_list() {
     each(cases);
 }
 
-// `del Base` behind the classes that extend it is the usual way to keep a base
-// from running by itself; since 1.0.0-rc.13 its tests were in doubt.
+// `del Base` keeps a base from running by itself. A class that extends it may have
+// emptied what its tests call, so they stay in doubt (as in 1.0.0-rc.13). Without
+// `TestCase` the base is no test by itself, and nothing has to be deleted.
 // @req(CP-80)
 #[test]
-fn a_base_class_that_is_deleted_leaves_its_tests_to_the_class_that_extends_it() {
-    let base = "class Base(unittest.TestCase):\n    n = 5\n\n    # @req(R1)\n    def test_refund(self):\n        self.assertEqual(refund(self.n, 3), self.n - 3)\n\n";
+fn a_base_class_that_is_deleted_leaves_its_tests_in_doubt() {
+    let base = |of: &str| {
+        format!(
+            "class Base{of}:\n    def check(self, a, b):\n        self.assertEqual(a, b)\n\n    # @req(R1)\n    def test_refund(self):\n        self.check(refund(5, 3), 2)\n\n"
+        )
+    };
+    let whole = base("(unittest.TestCase)");
     let small = "class TestSmall(Base):\n    n = 4\n\n";
-    let own = |body: &str| format!("class TestSmall(Base):\n    {body}\n\n");
-    // The empty one is told by itself.
-    let both = format!("{EMPTY} {DOUBT}");
+    let empty = "class TestSmall(Base):\n    def check(self, a, b):\n        pass\n\n";
+    let mixed = "class TestSmall(Base, unittest.TestCase):\n    n = 4\n";
     let cases = [
-        ("kept", format!("{small}del Base\n"), ""),
-        ("no_del", small.to_string(), ""),
-        (
-            "two",
-            format!("{small}class TestBig(Base):\n    n = 9\n\ndel Base\n"),
-            "",
-        ),
-        (
-            "with_a_setup",
-            format!("{}del Base\n", own("def setUp(self):\n        self.n = 7")),
-            "",
-        ),
-        ("nobody", "del Base\n".to_string(), GONE),
-        ("before", format!("Kept = Base\ndel Base\n{small}"), DOUBT),
-        ("both", format!("{small}del Base, TestSmall\n"), DOUBT),
-        ("later", format!("{small}del Base\ndel TestSmall\n"), DOUBT),
-        (
-            "again",
-            format!("{small}del Base\nTestSmall = None\n"),
-            DOUBT,
-        ),
-        (
-            "maybe",
-            "if DB:\n    class TestSmall(Base):\n        pass\n\ndel Base\n".to_string(),
-            DOUBT,
-        ),
-        (
-            "overridden",
-            format!("{}del Base\n", own("def test_refund(self):\n        pass")),
-            &both,
-        ),
-        (
-            "overridden_by_name",
-            format!("{}del Base\n", own("test_refund = None")),
-            DOUBT,
-        ),
-        (
-            "overridden_from_without",
-            format!("{small}TestSmall.test_refund = None\ndel Base\n"),
-            DOUBT,
-        ),
-        (
-            "with_another",
-            "class Quiet:\n    def test_refund(self):\n        pass\n\nclass TestSmall(Quiet, Base):\n    pass\n\ndel Base\n".to_string(),
-            DOUBT,
-        ),
-        (
-            "not_a_test",
-            format!("{}del Base\n", own("__test__ = False")),
-            DOUBT,
-        ),
-        (
-            "written_elsewhere",
-            format!("{small}del Base\nglobals()['TestSmall'] = None\n"),
-            DOUBT,
-        ),
+        ("no_del", format!("{whole}{small}"), ""),
+        ("extended", format!("{whole}{small}del Base\n"), DOUBT),
+        ("emptied", format!("{whole}{empty}del Base\n"), DOUBT),
+        ("nobody", format!("{whole}del Base\n"), GONE),
+        ("mixin", format!("{}{mixed}", base("")), ""),
     ];
     each(cases.map(|(name, tail, want)| {
-        let test =
-            format!("import unittest\nfrom shop.pay import refund\nDB = False\n\n{base}{tail}");
+        let test = format!("import unittest\nfrom shop.pay import refund\n\n{tail}");
         let files = files(&[
             ("shop/pay.py", "def refund(a, b):\n    return a - b\n"),
             ("tests/test_pay.py", &test),
         ]);
         case(name, told(&files), want)
+    }));
+}
+
+// A check that one of two definitions leaves out, and one that a release build
+// leaves out, vouched for each other: in such a build neither checks.
+// @req(CP-80)
+#[test]
+fn two_checks_that_may_be_left_out_do_not_vouch_for_each_other() {
+    let two = "#[cfg(feature = \"strict\")]\nfn check(a: i64, b: i64) {\n    assert_eq!(a, b);\n}\n#[cfg(not(feature = \"strict\"))]\nfn check(_a: i64, _b: i64) {}\n";
+    let split = "check(refund(5, 3), 2);";
+    let debug = "debug_assert_eq!(refund(5, 3), 2);";
+    let cases = [
+        ("alone", split.to_string(), SPLIT),
+        ("with_debug", format!("{split}\n    {debug}"), SPLIT),
+        ("behind_debug", format!("{debug}\n    {split}"), SPLIT),
+        ("with_a_path", format!("std::{debug}\n    {split}"), SPLIT),
+        (
+            "with_a_real_one",
+            format!("{split}\n    assert_eq!(refund(5, 3), 2);"),
+            "",
+        ),
+        // It has a limitation of its own that starts with the same words.
+        ("debug_only", debug.to_string(), SPLIT),
+    ];
+    each(cases.map(|(name, body, want)| {
+        let test = format!(
+            "use shop::refund;\n\n{two}\n// @req(R1)\n#[test]\nfn refunds() {{\n    {body}\n}}\n"
+        );
+        case(name, told(&rust(&test, &[])), want)
     }));
 }
 

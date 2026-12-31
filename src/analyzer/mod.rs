@@ -826,14 +826,22 @@ fn placeholder_lost_to_syntax_errors(root: Node<'_>, source: &str) -> Option<Str
 /// Notes each test all of whose assertions only store that they fail, or check
 /// something by one of two definitions and nothing by the other (`splits`), and
 /// says of one that has none where a failure is lost. `counted` are the
-/// assertions of the file, as [`stored::COUNTED`] has them.
+/// assertions of the file, as [`stored::COUNTED`] has them. A `debug_assert!`
+/// of Rust, which a release build leaves out, vouches for none of the others.
 fn doubt_stored(
     mut counted: Vec<stored::Counted>,
+    source: &str,
     splits: &[((u32, u32), String)],
     analysis: &mut crate::model::FileAnalysis,
 ) {
     let splits: std::collections::HashMap<_, _> =
         splits.iter().map(|(at, two)| (at, two)).collect();
+    let debug = |at: &(u32, u32)| {
+        let text = source.get(at.0 as usize..at.1 as usize).unwrap_or("");
+        let name = text.split('!').next().unwrap_or("");
+        let name = name.rsplit("::").next().unwrap_or("");
+        name.trim_start().starts_with("debug_assert")
+    };
     counted.sort_unstable();
     let mut caught = std::collections::HashSet::new();
     for t in &analysis.tests {
@@ -846,14 +854,17 @@ fn doubt_stored(
         } else if of.peek().is_some() {
             let mut by = None;
             // By none of these is it certain that the test can fail.
+            let mut lost = false;
             if of.all(|(stored, at)| {
                 let two = splits.get(&at).copied();
                 by = by.or(two);
-                stored || two.is_some()
+                lost |= stored;
+                stored || two.is_some() || debug(at)
             }) {
                 match by {
                     Some(two) => analysis.split_checks.push((t.line, two.clone())),
-                    None => analysis.rebound.push((t.line, 0)),
+                    None if lost => analysis.rebound.push((t.line, 0)),
+                    None => {}
                 }
             }
         }
@@ -3223,7 +3234,12 @@ fn analyze_whole(
         }
     }
     let splits = package.map_or(&[][..], |p| &p.splits);
-    doubt_stored(stored::COUNTED.replace(around), splits, &mut analysis);
+    doubt_stored(
+        stored::COUNTED.replace(around),
+        source,
+        splits,
+        &mut analysis,
+    );
     stored::doubt_callers(root, source, language, &mut analysis);
     let told = stored::TOLD.replace(given);
     stored::STORING.set(storing);

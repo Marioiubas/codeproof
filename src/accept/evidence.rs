@@ -829,7 +829,11 @@ pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport
         let failed = crate::run_outcome::gate_in(&report.inconclusive_gates);
         let mut c = Check::new("tests.suite", "Test suite run", EvidenceKind::Observed)
             .verdict(
-                if run.timed_out || run.zero_tests_detected || failed.is_some() || unseen {
+                if run.timed_out
+                    || run.zero_tests_detected
+                    || failed.is_some()
+                    || unseen && run.passed
+                {
                     CheckVerdict::Inconclusive
                 } else if run.passed {
                     CheckVerdict::Pass

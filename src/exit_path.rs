@@ -855,7 +855,8 @@ impl Walk<'_> {
         let is_head = self.lost.is_some() && matches!(texts[..], [_, "in", ..]);
         // `mvn -f tests compile` is known to test nothing, and may fail.
         let builds = matches!(tests_of(bare), Some(By::Surefire | By::Gradle));
-        let builds = builds && plan == listing::Plan::default();
+        // So may `uv sync`, and it is one more program that wrote something.
+        let builds = (builds || !listing::starts_no_program(words)) && plan == Default::default();
         let is_program = plan.other || !plan.scripts.is_empty() || builds;
         if !is_program || QUIET.contains(&first) || looks_up || is_head {
             return;

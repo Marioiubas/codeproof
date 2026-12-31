@@ -246,6 +246,28 @@ fn sets_up(words: &[Word]) -> bool {
     }
 }
 
+/// Whether 1.0.0-rc.13 took a command for one that starts nothing. Of any other
+/// that sets a run up it is asked what a program is asked: with it, the output
+/// and one results file do not tell what became of the run beside it.
+pub(crate) fn starts_no_program(words: &[Word]) -> bool {
+    const SHELL: &str = "cd echo printf export unset set true false : mkdir cat tee exit wait \
+        sleep pwd ls date rm touch cp mv chmod test [ [[ which type uname";
+    let own = words.iter().skip_while(|w| setting(w).is_some());
+    let texts: Vec<&str> = own.map(|w| w.text.as_str()).collect();
+    match texts[..] {
+        [] => true,
+        [first, ..] if one_of(first, SHELL) => true,
+        ["command", second, ..] => matches!(second, "-v" | "-V"),
+        ["source" | ".", second, ..] => second.ends_with("/activate"),
+        ["npm" | "pnpm" | "yarn" | "pip" | "pip3", second, ..] => one_of(second, "ci install i"),
+        ["cargo", ref rest @ ..] => {
+            let sub = rest.iter().find(|w| !w.starts_with('+'));
+            sub.is_some_and(|w| one_of(w, "build b check c clippy fmt"))
+        }
+        _ => false,
+    }
+}
+
 /// Goals of Maven and Gradle that only build.
 const BUILDS: &str = "assemble bundle classes clean compile go-offline install jar package \
     resolve test-compile testclasses testcompile validate";

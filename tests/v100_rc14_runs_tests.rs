@@ -370,6 +370,44 @@ fn what_prepares_a_run_does_not_hide_that_it_only_plans() {
     check_plans(&cases);
 }
 
+// A test that writes a results file of its own and ends the process with 0 leaves
+// no sum. Beside a command that only sets up, the file was believed all the same.
+// @req(CP-80)
+#[test]
+fn what_prepares_a_run_does_not_hide_that_it_never_ended() {
+    let report = |command: &str, out: &str| {
+        let config = format!(
+            "[project]\nname = \"x\"\ntest_command = '''PATH=\"$PWD/bin:$PATH\"; {command}'''\nresults = [\"junit.xml\"]\n{MAPPED}"
+        );
+        let d = Dir::new(&[
+            ("codeproof.toml", &config),
+            ("pay.py", PAY_PY),
+            ("tests/test_pay.py", TEST_PY),
+            ("bin/pytest", RUNS),
+            ("bin/pytest.xml", &pytest_xml(COUNTS_1, CASE)),
+            ("bin/pytest.out", out),
+        ]);
+        for bin in ["uv", "poetry", "bundle", "corepack", "dotnet"] {
+            d.write(&format!("bin/{bin}"), "#!/bin/sh\nexit 0\n");
+        }
+        d.report()
+    };
+    let ran = ".                                                                        [100%]\n1 passed in 0.02s\n";
+    for before in [
+        "uv sync &&",
+        "poetry install &&",
+        "bundle install;",
+        "corepack enable;",
+        "A=1 dotnet restore &&",
+    ] {
+        let command = format!("{before} pytest -q --junitxml=junit.xml");
+        let healthy = report(&command, ran);
+        assert_eq!(said(&healthy), YES, "{command}: {}", why(&healthy));
+        let ended = said(&report(&command, ""));
+        assert!(ended.starts_with("inconclusive"), "{command}: {ended}");
+    }
+}
+
 // Where the option stands in a file that is not read (a shell script, a
 // Makefile, `conftest.py`), the report of pytest says itself that it called
 // less than it lists. Surefire miscounts healthy runs in that way.
@@ -919,6 +957,29 @@ fn a_report_does_not_call_a_run_without_tests_a_pass() {
     }
 }
 
+// That nobody saw a test hid that the command failed: a gate said that the check
+// is inconclusive, and no more that it failed.
+// @req(CP-80)
+#[test]
+fn a_command_that_fails_and_starts_no_test_still_blocks() {
+    let rules = "[[rules]]\nid = \"s\"\nchecks = \"tests.suite\"\n";
+    for (command, outcome) in [
+        ("false", Outcome::Block),
+        ("true; exit 1", Outcome::Block),
+        ("true", Outcome::Escalate),
+    ] {
+        let config = format!("[project]\nname = \"x\"\ntest_command = \"{command}\"\n");
+        let d = Dir::new(&[
+            ("codeproof.toml", config.as_str()),
+            ("pay.py", PAY_PY),
+            ("tests/test_pay.py", TEST_PY),
+        ]);
+        let made = from_verification_report(&d.report());
+        let made = gate(&made, rules, false, "pay.py");
+        assert_eq!(made.outcome, outcome, "{command}: {:?}", made.reasons);
+    }
+}
+
 // The policies that the documentation prints protected `conftest.py` at the
 // top only: `tests/conftest.py` can have no test called, and was accepted. So
 // was a new `tox.ini` that loads a plugin which does the same.
@@ -930,6 +991,10 @@ fn the_printed_policies_protect_nested_files_too() {
         .lines()
         .filter(|l| l.starts_with("paths = ["))
         .collect();
+    assert_eq!(printed.len(), 3, "{printed:?}");
+    let all = printed.iter().all(|l| l.contains("\"**/codeproof.toml\""));
+    assert!(all, "{printed:?}");
+    let printed: Vec<_> = printed.into_iter().filter(|l| l.contains(',')).collect();
     assert_eq!(printed.len(), 2, "{printed:?}");
     let config = "[project]\nname = \"x\"\ntest_command = \"bin/run\"\n";
     let ran = from_verification_report(
@@ -956,6 +1021,8 @@ fn the_printed_policies_protect_nested_files_too() {
             "tox.ini",
             "setup.cfg",
             "package.json",
+            ".mocharc.json",
+            ".mocharc.js",
         ] {
             for changed in [name.to_string(), format!("a/b/{name}")] {
                 let made = gate(&ran, &rules, true, &changed);
