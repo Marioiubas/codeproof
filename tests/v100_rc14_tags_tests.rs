@@ -960,7 +960,7 @@ fn a_base_class_that_is_deleted_leaves_its_tests_to_the_class_that_extends_it() 
         ),
         (
             "maybe",
-            format!("if DB:\n    class TestSmall(Base):\n        pass\n\ndel Base\n"),
+            "if DB:\n    class TestSmall(Base):\n        pass\n\ndel Base\n".to_string(),
             DOUBT,
         ),
         (
@@ -980,9 +980,7 @@ fn a_base_class_that_is_deleted_leaves_its_tests_to_the_class_that_extends_it() 
         ),
         (
             "with_another",
-            format!(
-                "class Quiet:\n    def test_refund(self):\n        pass\n\nclass TestSmall(Quiet, Base):\n    pass\n\ndel Base\n"
-            ),
+            "class Quiet:\n    def test_refund(self):\n        pass\n\nclass TestSmall(Quiet, Base):\n    pass\n\ndel Base\n".to_string(),
             DOUBT,
         ),
         (
