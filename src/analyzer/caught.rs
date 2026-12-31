@@ -30,6 +30,9 @@ pub(super) struct Left<'t> {
 const PASSES: &str = "ok err is_ok is_err is_ok_and is_err_and is_some is_none is_some_and is_none_or map map_err map_or map_or_else unwrap_or unwrap_or_default unwrap_or_else and and_then or or_else inspect inspect_err as_ref as_mut iter copied cloned clone flatten transpose filter take join";
 const GIVEN: &str = "map_or unwrap_or and or";
 
+/// How many branches are looked at to say that none has a value.
+const MOST_BRANCHES: usize = 64;
+
 /// What starts a thread or a task.
 const STARTS: [&str; 3] = ["spawn", "spawn_blocking", "spawn_local"];
 
@@ -42,13 +45,9 @@ pub(super) fn handled<'t>(
     holds: &dyn Fn(&str) -> bool,
 ) -> Option<Left<'t>> {
     let (mut value, mut to) = (n, None);
+    let branched = matches!(n.kind(), "if_expression" | "match_expression");
     match n.kind() {
-        "if_expression" | "match_expression" => {
-            let mut ends = branches(n, source).into_iter();
-            if !(alone || ends.all(|does| drops(does, source))) {
-                return None;
-            }
-        }
+        _ if branched => {}
         "expression_statement" => {
             value = n.named_child(0)?;
             if value.kind() == "assignment_expression" {
@@ -63,6 +62,10 @@ pub(super) fn handled<'t>(
             value = n.child_by_field_name("value")?;
             to = n.child_by_field_name("pattern");
             to = to.filter(|p| node_text(*p, source) != "_");
+            // `let Ok(()) = r else { return };`
+            if let Some(other) = n.child_by_field_name("alternative") {
+                to = to.filter(|_| !drops(other, source));
+            }
             if to.is_some_and(|p| p.kind() != "identifier") {
                 return None;
             }
@@ -135,6 +138,12 @@ pub(super) fn handled<'t>(
             _ => return None,
         };
     }
+    if branched && !alone {
+        let ends = branches(n, source);
+        if ends.len() > MOST_BRANCHES || !ends.into_iter().all(|does| drops(does, source)) {
+            return None;
+        }
+    }
     (ended || to.is_some() || value.kind() == "identifier").then_some(Left {
         code: value,
         errors,
@@ -183,7 +192,7 @@ fn branches<'t>(n: Node<'t>, source: &str) -> Vec<Node<'t>> {
         .filter_map(|a| a.child_by_field_name("value"))
         .collect();
     let mut next = Some(n).filter(|n| n.kind() == "if_expression");
-    while let Some(n) = next {
+    while let Some(n) = next.filter(|_| out.len() <= MOST_BRANCHES) {
         out.extend(n.child_by_field_name("consequence"));
         let other = n.child_by_field_name("alternative");
         let other = other.and_then(|o| o.named_child(0));

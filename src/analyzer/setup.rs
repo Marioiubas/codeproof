@@ -45,6 +45,11 @@ pub struct FileSetup {
     pub asserts_on: bool,
     /// Bun may run the tests.
     pub bun: bool,
+    /// Rust: the system the tests are built for, where that is the one this
+    /// runs on; empty where it may be another.
+    pub host: &'static str,
+    /// Miri runs them.
+    pub miri: bool,
 }
 
 /// What one directory's configuration files say.
@@ -98,6 +103,8 @@ pub struct Setup {
     /// The files that a requirement is about, of those whose directories could
     /// be there for tests by their names.
     products: BTreeSet<String>,
+    /// Rust: a configuration of Cargo's may name another system.
+    elsewhere: bool,
     /// The Go files whose build condition is decided: whether the run has each.
     go: BTreeMap<String, bool>,
 }
@@ -143,6 +150,9 @@ impl Setup {
         });
         if let Some(root) = root {
             (out.named, out.plain) = jest::commanded(&out.command, root);
+        }
+        if let Some(root) = root.filter(|_| files.iter().any(|f| f.language == Language::Rust)) {
+            out.elsewhere = names_a_target(&out.command, root);
         }
         // Each directory is asked about once in each language.
         let mut asked: BTreeSet<(PathBuf, u8)> = BTreeSet::new();
@@ -292,9 +302,45 @@ impl Setup {
                 && !names_asserts(&self.command)
                 && !any(|d| d.asserts_unsure);
             out.maven = maven && !named && any(|d| d.maven) && !any(|d| d.maven_unread);
+        } else if file.language == Language::Rust {
+            out.host = if self.elsewhere {
+                ""
+            } else {
+                std::env::consts::OS
+            };
+            out.miri = self.command.split_whitespace().any(|w| w == "miri");
         }
         out
     }
+}
+
+/// Whether Cargo may build for another system than this one: the command or the
+/// environment says so, or a configuration from the project's directory up.
+fn names_a_target(command: &str, root: &Path) -> bool {
+    let words = [
+        "--target ",
+        "--target=",
+        "build.target",
+        "CARGO_BUILD_TARGET",
+    ];
+    let tools = ["cross", "wasm-pack", "ndk", "zigbuild", "xwin"];
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from);
+    let home = home.or_else(|| Some(std::env::home_dir()?.join(".cargo")));
+    let own = root.ancestors().map(|d| d.join(".cargo"));
+    let names = |dir: PathBuf| {
+        ["config.toml", "config"].iter().any(|name| {
+            read(&dir.join(name)).is_some_and(|text| {
+                let config = text.parse::<toml::Table>();
+                config.map_or(true, |c| {
+                    c.get("build").is_some_and(|b| b.get("target").is_some())
+                })
+            })
+        })
+    };
+    std::env::var_os("CARGO_BUILD_TARGET").is_some()
+        || words.iter().any(|w| command.contains(w))
+        || (command.split_whitespace()).any(|w| tools.contains(&w))
+        || own.chain(home).any(names)
 }
 
 /// The modules of [`Setup::imported`].
@@ -948,6 +994,8 @@ thread_local! {
             asserts_on: false,
             maven: false,
             bun: false,
+            host: "",
+            miri: false,
         })
     };
 }

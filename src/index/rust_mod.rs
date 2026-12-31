@@ -24,6 +24,7 @@
 use super::cache::Probes;
 use super::{Abstention, FileSymbols, Import, ImportKind, IndexInput, LanguageStats, line_of};
 use crate::analyzer::node_text;
+use crate::language::Has;
 use crate::walk::Links;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,6 +43,9 @@ pub struct RustModDecl {
     /// followed.
     #[serde(default)]
     pub nested: bool,
+    /// Under a `#[cfg]` that does not hold in any build of the tests.
+    #[serde(default)]
+    pub left_out: bool,
 }
 
 /// Macros of the standard library that neither assert nor call helpers.
@@ -174,9 +178,6 @@ pub(super) fn rust_node<'t>(
                 s.inline_mods.insert(name);
                 return;
             }
-            if (attrs.iter()).any(|a| crate::language::rust_cfg_holds(a) == Some(false)) {
-                return;
-            }
             let path = attrs.iter().find_map(|a| {
                 let inner = a.trim_start_matches("#[").trim_end_matches(']').trim();
                 let rest = inner.strip_prefix("path")?.trim_start().strip_prefix('=')?;
@@ -187,6 +188,7 @@ pub(super) fn rust_node<'t>(
                 line: line_of(n),
                 path,
                 nested: inline_depth(n, fam) > 0,
+                left_out: crate::language::rust_builds(&attrs) == [Has::No; 2],
             });
         }
         // `extern crate test_support as checks;`, `extern crate self as shop;`
@@ -410,6 +412,8 @@ pub(super) struct RustTree {
     beside: BTreeMap<String, Beside>,
     /// The directory of a package → the file at the top of its library.
     tops: BTreeMap<String, String>,
+    /// The file at the top of each crate, and whether that is a library.
+    roots: BTreeMap<String, bool>,
 }
 
 type Beside = BTreeMap<String, Option<String>>;
@@ -426,6 +430,9 @@ pub(crate) struct RustFiles {
     /// `path`, by the names the code calls them, which may be other names than
     /// those of the crates. `None` where the library was not read.
     pub beside: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    /// The file at the top of each crate, and whether that is a library: what
+    /// others link has been built without `test`.
+    pub roots: BTreeMap<String, bool>,
 }
 
 /// What a Rust `use` or `mod` binds.
@@ -699,6 +706,7 @@ impl RustTree {
         let mut queue: Vec<(String, String)> = Vec::new();
         for (rel, pkg, is_lib) in &roots {
             let rel = rel.as_str();
+            t.roots.insert(rel.to_string(), *is_lib);
             if *is_lib {
                 t.tops.insert(pkg.clone(), rel.to_string());
                 let name = manifest(pkg)
@@ -734,7 +742,14 @@ impl RustTree {
             } else {
                 in_dir(dir, name.trim_end_matches(".rs"))
             };
-            for m in &input.symbols.rust_mods {
+            // One that the build leaves out is none where another has its name.
+            let mods = &input.symbols.rust_mods;
+            let there = mods.iter().filter(|m| !m.left_out);
+            let there: BTreeSet<&str> = there.map(|m| m.name.as_str()).collect();
+            for m in mods {
+                if m.left_out && there.contains(m.name.as_str()) {
+                    continue;
+                }
                 let key = (id.clone(), m.name.clone());
                 let found: Result<String, &'static str> = if m.nested {
                     Err("module declared inside an inline module")
@@ -782,7 +797,10 @@ impl RustTree {
             .iter()
             .map(|(file, id)| (id.as_str(), file.as_str()))
             .collect();
-        let mut out = RustFiles::default();
+        let mut out = RustFiles {
+            roots: self.roots.clone(),
+            ..RustFiles::default()
+        };
         for (name, root) in &self.crates {
             let root = root.as_deref().and_then(|r| of.get(r));
             out.crates

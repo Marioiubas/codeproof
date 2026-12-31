@@ -2248,7 +2248,9 @@ impl PackageIndex {
             let key = cache.map(|_| {
                 let key = crate::analysis_cache::extract_key(f);
                 // Read otherwise, it says something else.
-                if own_setup.jsdom {
+                if f.language == Language::Rust {
+                    format!("{key}-{}-{}", own_setup.host, own_setup.miri)
+                } else if own_setup.jsdom {
                     format!("{key}-jsdom-{}-{}", own_setup.rxjs, own_setup.rxjs_ends)
                 } else {
                     key
@@ -2397,7 +2399,7 @@ impl PackageIndex {
         let mut calls: Vec<Calls<'_>> = Vec::new();
         let mut flows: BTreeMap<String, bool> = BTreeMap::new();
         let mut shapes = Vec::new();
-        // Go: what the run leaves out is seen by what it leaves out, alone.
+        // Go: what the run leaves out has a name only where nothing else does.
         let mut left_out: Vec<(String, FileHelpers)> = Vec::new();
         for (f, item) in files.iter().zip(extracted) {
             let Some((scope, share, typed, mut h, classes, mut file_syms, _)) = item else {
@@ -2405,7 +2407,8 @@ impl PackageIndex {
             };
             let mut defs = std::mem::take(&mut h.defs);
             let built = setup.is_built(&f.rel_path);
-            if built != Some(true) {
+            let some = defs.conditional || crate::observed_match::is_for_one_platform(&f.rel_path);
+            if built.is_none() {
                 defs.on_some();
             }
             let own = std::mem::take(&mut h.shapes);
@@ -2487,8 +2490,15 @@ impl PackageIndex {
                 // Go's are its package's.
                 if f.language != Language::Go {
                     parked.add(f.language, &f.rel_path, std::mem::take(&mut *h.parked));
-                } else if crate::observed_match::is_for_one_platform(&f.rel_path) {
-                    h.parked.undecided();
+                } else {
+                    match built {
+                        Some(false) => h.parked = Default::default(),
+                        Some(true) => h.parked.here(),
+                        None if some => {
+                            h.parked.undecided();
+                        }
+                        None => {}
+                    }
                 }
                 go_checked.extend(
                     h.go_makes
@@ -2532,13 +2542,10 @@ impl PackageIndex {
                 }
             }
         }
-        for (scope, h) in left_out {
-            let name = format!("{scope}{LEFT_OUT}");
-            if !scopes.contains_key(&name) {
-                let all = scopes.get(&scope).cloned().unwrap_or_default();
-                scopes.insert(name.clone(), all);
-            }
-            scopes.entry(name).or_default().extend(&h);
+        for (scope, mut h) in left_out {
+            let all = scopes.entry(scope).or_default();
+            h.leave_out(|n| all.free.contains(n) || all.methods.contains(n));
+            all.extend(&h);
         }
         let started = std::time::Instant::now();
         let scopes: BTreeMap<String, Shared> = scopes
@@ -2546,8 +2553,7 @@ impl PackageIndex {
             .map(|(scope, h)| (scope, Shared::new(h)))
             .collect();
         if !reused && !crate::deadline::expired() {
-            symbols.verdicts =
-                judge_calls(&mut calls, mixed, &scopes, &symbols, &symbols.test_code);
+            symbols.verdicts = judge_calls(&calls, mixed, &scopes, &symbols, &symbols.test_code);
         }
         if let Some((cache, key, probes)) = unstored
             && !crate::deadline::expired()
@@ -2647,13 +2653,8 @@ impl PackageIndex {
         // Read once, if at all.
         let tokens = std::cell::OnceCell::new();
         let idents = || tokens.get_or_init(|| identifier_tokens(&file.source));
-        let shared = package_scope(file.language, &file.rel_path).and_then(|(scope, _)| match self
-            .setup
-            .is_built(&file.rel_path)
-        {
-            Some(false) => self.scopes.get(&format!("{scope}{LEFT_OUT}")),
-            _ => self.scopes.get(&scope),
-        });
+        let shared = package_scope(file.language, &file.rel_path)
+            .and_then(|(scope, _)| self.scopes.get(&scope));
         let mut out = shared.map(|s| s.seen_with(idents())).unwrap_or_default();
         let typed = typed_key(file.language);
         let void = typed.and_then(|k| self.typed_void.get(k));
@@ -2835,9 +2836,6 @@ impl PackageIndex {
     }
 }
 
-/// Ends the name of a scope with what the run of Go leaves out in it.
-const LEFT_OUT: &str = "!";
-
 /// What [`judge_calls`] needs of a file.
 struct Calls<'a> {
     path: &'a str,
@@ -2898,7 +2896,7 @@ fn as_nearest<'a>(
         group: c.scope.clone(),
         support: support.contains(c.path),
         modules: &index.rust,
-        built: c.built == Some(true),
+        built: c.built,
     };
     calls.iter().map(file).collect()
 }
@@ -2945,31 +2943,8 @@ fn read_definitions<'a>(
     read.into_iter().flatten().collect()
 }
 
-/// What each call of each file does, by the function it names. No file sees a
-/// definition that the run leaves out, but those that it leaves out too: these
-/// are judged on their own, with all of their language.
+/// What each call of each file does, by the function it names.
 fn judge_calls(
-    calls: &mut [Calls<'_>],
-    mixed: bool,
-    scopes: &std::collections::BTreeMap<String, crate::dataflow::shared::Shared>,
-    index: &crate::index::SymbolIndex,
-    support: &std::collections::BTreeSet<String>,
-) -> std::collections::BTreeMap<String, crate::dataflow::nearest::Verdicts> {
-    let is_go = |c: &Calls<'_>| c.defs.family == Some(crate::dataflow::assertion::Family::Go);
-    calls.sort_by_key(|c| (is_go(c), c.built == Some(false)));
-    let go = calls.partition_point(|c| !is_go(c));
-    let run = calls.partition_point(|c| c.built != Some(false));
-    let mut out = judge(&calls[..run], mixed, scopes, index, support);
-    if run < calls.len() {
-        let all = judge(&calls[go..], mixed, scopes, index, support);
-        let left_out = calls[run..].iter().map(|c| c.path);
-        let left_out: std::collections::HashSet<&str> = left_out.collect();
-        out.extend(all.into_iter().filter(|(p, _)| left_out.contains(&**p)));
-    }
-    out
-}
-
-fn judge(
     calls: &[Calls<'_>],
     mixed: bool,
     scopes: &std::collections::BTreeMap<String, crate::dataflow::shared::Shared>,
@@ -2977,15 +2952,10 @@ fn judge(
     support: &std::collections::BTreeSet<String>,
 ) -> std::collections::BTreeMap<String, crate::dataflow::nearest::Verdicts> {
     let files = as_nearest(calls, index, support);
-    let named = calls.iter().map(|c| match c.built {
-        Some(false) => format!("{}{LEFT_OUT}", c.scope),
-        _ => c.scope.clone(),
-    });
-    let named: Vec<String> = named.collect();
     let by_name = |i: usize, callee: &str| {
         let c = &calls[i];
         c.own.credits(
-            scopes.get(&named[i]).map(|s| s.all()),
+            scopes.get(&c.scope).map(|s| s.all()),
             index.bindings(c.path),
             callee,
         )

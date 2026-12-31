@@ -145,6 +145,8 @@ struct Reading<'s> {
     lists: Vec<List<'s>>,
     over: HashMap<usize, usize>,
     constants: HashMap<&'s str, std::rc::Rc<HashSet<&'s str>>>,
+    /// Ruby: it makes some of its methods public.
+    opens: bool,
 }
 
 fn part<'s>(n: Node<'_>, field: &str, source: &'s str) -> &'s str {
@@ -186,8 +188,9 @@ impl<'s> Reading<'s> {
             let text = short(c, self.source)?;
             // Not so for a runner, which imports the file.
             let bare = text.replace(['"', '\'', ' '], "");
-            let main = ["TYPE_CHECKING", "__name__==__main__", "__main__==__name__"];
-            if main.contains(&bare.as_str()) {
+            let main = ["__name__==__main__", "__main__==__name__"];
+            let types = crate::dataflow::py_names::only_for_types(n, self.source);
+            if types.is_some() || main.contains(&bare.as_str()) {
                 return Some(false);
             }
             truth(family, text).map(|t| t != n.kind().starts_with("unless"))
@@ -594,7 +597,8 @@ impl<'s> Reading<'s> {
                 }
                 let all = match method {
                     "alias_method" | "define_method" => 1,
-                    // One that is private is not run.
+                    // One that is private is not run, unless it is opened again.
+                    "private" | "protected" if self.opens => 0,
                     "remove_method" | "undef_method" | "attr_reader" | "attr_accessor"
                     | "private" | "protected" => given.len(),
                     _ => 0,
@@ -644,14 +648,6 @@ impl<'s> Reading<'s> {
                     self.writes(n, at);
                 }
             }
-            // `for n in [:test_x]`
-            "for" => {
-                let words = field("value").and_then(|of| self.listed(of.named_child(0)?));
-                if let Some((name, words)) = field("pattern").zip(words) {
-                    self.constants.insert(node_text(name, source), words);
-                }
-                self.branch(n, at.block);
-            }
             "if" | "unless" | "elsif" | "while" | "until" | "case" | "begin" | "body_statement"
             | "if_modifier" | "unless_modifier"
                 if n.is_named() =>
@@ -695,7 +691,7 @@ impl<'s> Reading<'s> {
             return;
         };
         let method = part(call, "method", source);
-        if !method.starts_with("each") && !matches!(method, "map" | "select" | "tap" | "then") {
+        if !method.starts_with("each") {
             return;
         }
         let words = self.listed(of);
@@ -722,7 +718,6 @@ impl<'s> Reading<'s> {
                 Some(())
             });
         }
-        names.extend(["it", "_1"]);
         self.over.insert(block.id(), self.lists.len());
         self.lists.push(List {
             given: names,
@@ -942,6 +937,7 @@ pub(super) fn rebound(root: Node<'_>, source: &str, ruby: bool) -> Rebound {
     let mut r = Reading {
         source,
         ruby,
+        opens: ruby && ["public ", "public("].iter().any(|w| source.contains(w)),
         blocks: vec![Block::default()],
         ..Reading::default()
     };

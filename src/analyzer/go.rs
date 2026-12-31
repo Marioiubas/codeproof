@@ -160,6 +160,8 @@ fn walk<'t>(
                         // `s.T().Skip()`.
                         receivers.push(format!("{r}.T()"));
                     }
+                    // Only here, not on every system.
+                    let mut here = false;
                     let parking = &Parking {
                         functions: go_names.parking(h),
                         suite: go_names.parked(h).zip(suite_type),
@@ -167,15 +169,23 @@ fn walk<'t>(
                     let mut why = has_go_skip_call(body, source, &receivers, parking).map(|by| {
                         match by {
                             Skip::Itself => format!("Go test `{fn_name}` invokes t.Skip"),
-                            Skip::Helper(helper) => format!(
-                                "Go test `{fn_name}` never runs: `{helper}`, which it calls, always skips"
-                            ),
+                            Skip::Helper(name) => {
+                                here = go_names.skips_here(h, &name);
+                                let helper = name.trim_start_matches('.');
+                                format!(
+                                    "Go test `{fn_name}` never runs: `{helper}`, which it calls, always skips"
+                                )
+                            }
                         }
                     });
                     // `func (s *PaySuite) SetupTest() { s.T().Skip() }`.
                     if why.is_none()
                         && let Some(hook) = &run.parks
                     {
+                        here = go_names.skips_here(
+                            h,
+                            &format!(".{}", hook.name.rsplit('.').next().unwrap_or_default()),
+                        );
                         let at = hook
                             .line
                             .map(|l| format!(" (line {l})"))
@@ -186,7 +196,7 @@ fn walk<'t>(
                         ));
                     }
                     skipped = why.is_some();
-                    if let Some(why) = why {
+                    if let Some(why) = why.filter(|_| !here) {
                         out.findings.push(make_finding(
                             FindingKind::SkippedTest,
                             Severity::High,
@@ -1025,7 +1035,7 @@ fn has_go_skip_call(
         found = super::parked::go_way(body, source, receivers)
             .into_iter()
             .find(|name| parking.has(name))
-            .map(|name| Skip::Helper(name.trim_start_matches('.').to_string()));
+            .map(|name| Skip::Helper(name.to_string()));
     }
     found
 }

@@ -300,11 +300,68 @@ pub fn rust_cfg_is_test(attr: &str) -> bool {
     cfg_of(attr).is_some_and(|c| c.requires_test())
 }
 
-/// Whether a test build has the item under `#[cfg(…)]`, where that is certain:
-/// never for `any()`, always for `not(any())`. What a feature, a target or a
-/// name of the project's own says is not looked up.
+/// Whether a build has something: always for what no condition is set for.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub(crate) enum Has {
+    #[default]
+    Yes,
+    Perhaps,
+    No,
+}
+
+/// Rust: the same for a crate as others use it, and for the build of its own
+/// tests, which alone has `test`.
+pub(crate) type Builds = [Has; 2];
+
+/// Which builds of a crate have what these attributes are written on. What
+/// the system is like is settled only where the tests are known to be built
+/// for the one this runs on ([`crate::analyzer::setup::FileSetup::host`]);
+/// features and names of the project's own are not looked up.
+pub(crate) fn rust_builds<S: AsRef<str>>(attrs: &[S]) -> Builds {
+    builds(attrs, crate::analyzer::setup::current().host)
+}
+
+fn builds<S: AsRef<str>>(attrs: &[S], host: &str) -> Builds {
+    let mut out = Builds::default();
+    for a in attrs {
+        // `#![cfg(test)]` at the top of a file.
+        let compact: String = (a.as_ref().chars())
+            .filter(|c| !c.is_whitespace() && *c != '!')
+            .collect();
+        if compact.starts_with("#[cfg(") {
+            let of = cfg_of(&compact);
+            for (test, has) in [false, true].into_iter().zip(&mut out) {
+                *has = (*has).max(match of.as_ref().and_then(|c| c.holds(test, host)) {
+                    Some(true) => Has::Yes,
+                    Some(false) => Has::No,
+                    None => Has::Perhaps,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Whether a build has the statement that `#[cfg(…)]` is written on, where all
+/// say the same. One for another system is there on that: a test that checks
+/// something only on Windows is no empty one.
 pub(crate) fn rust_cfg_holds(attr: &str) -> Option<bool> {
-    cfg_of(attr)?.holds()
+    match builds(&[attr], "") {
+        [Has::Yes, Has::Yes] => Some(true),
+        [Has::No, Has::No] => Some(false),
+        _ => None,
+    }
 }
 
 fn cfg_of(attr: &str) -> Option<CfgPred> {
@@ -317,7 +374,8 @@ fn cfg_of(attr: &str) -> Option<CfgPred> {
 
 enum CfgPred {
     Test,
-    Other,
+    /// `unix`, `feature="x"`
+    Other(String),
     All(Vec<CfgPred>),
     Any(Vec<CfgPred>),
     Not(Vec<CfgPred>),
@@ -327,28 +385,42 @@ impl CfgPred {
     fn requires_test(&self) -> bool {
         match self {
             CfgPred::Test => true,
-            CfgPred::Other | CfgPred::Not(_) => false,
+            CfgPred::Other(_) | CfgPred::Not(_) => false,
             CfgPred::All(v) => v.iter().any(CfgPred::requires_test),
             CfgPred::Any(v) => !v.is_empty() && v.iter().all(CfgPred::requires_test),
         }
     }
 
-    fn holds(&self) -> Option<bool> {
+    fn holds(&self, test: bool, host: &str) -> Option<bool> {
         // Decided by one that is `value`, or by all that are not.
         let one = |v: &[CfgPred], value: bool| {
-            let all: Vec<_> = v.iter().map(CfgPred::holds).collect();
+            let all: Vec<_> = v.iter().map(|c| c.holds(test, host)).collect();
             match all.contains(&Some(value)) {
                 true => Some(value),
                 false => all.iter().all(Option::is_some).then_some(!value),
             }
         };
         match self {
-            CfgPred::Test => Some(true),
-            CfgPred::Other => None,
+            CfgPred::Test => Some(test),
+            CfgPred::Other(is) => settled(is, host),
             CfgPred::All(v) => one(v, false),
             CfgPred::Any(v) => one(v, true),
-            CfgPred::Not(v) => v.first()?.holds().map(|h| !h),
+            CfgPred::Not(v) => v.first()?.holds(test, host).map(|h| !h),
         }
+    }
+}
+
+/// What one option of a build for `os` is, where that is known.
+fn settled(option: &str, os: &str) -> Option<bool> {
+    let family = if cfg!(windows) { "windows" } else { "unix" };
+    match option.split_once('=') {
+        None if matches!(option, "true" | "false") => Some(option == "true"),
+        // Miri takes a command of its own.
+        None if option == "miri" => Some(crate::analyzer::setup::current().miri),
+        None if !os.is_empty() && matches!(option, "unix" | "windows") => Some(option == family),
+        Some(("target_os", is)) if !os.is_empty() => Some(is.trim_matches('"') == os),
+        Some(("target_family", is)) if !os.is_empty() => Some(is.trim_matches('"') == family),
+        _ => None,
     }
 }
 
@@ -407,17 +479,18 @@ fn parse_cfg(t: &[String], pos: &mut usize, depth: usize) -> Option<CfgPred> {
                 "all" => CfgPred::All(args),
                 "any" => CfgPred::Any(args),
                 "not" => CfgPred::Not(args),
-                _ => CfgPred::Other,
+                _ => CfgPred::Other(name),
             })
         }
         Some("=") => {
+            let value = t.get(*pos + 1).map_or("", String::as_str);
             *pos += 2;
-            Some(CfgPred::Other)
+            Some(CfgPred::Other(format!("{name}={value}")))
         }
         _ => Some(if name == "test" {
             CfgPred::Test
         } else {
-            CfgPred::Other
+            CfgPred::Other(name)
         }),
     }
 }

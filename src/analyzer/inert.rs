@@ -44,6 +44,7 @@ use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
 use crate::walk::{Visit, preorder, preorder_with};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -1656,6 +1657,9 @@ struct Found<'t> {
     /// where one is left: by the start of its code, which in `guarded`.
     holding: HashSet<&'t str>,
     left_at: HashMap<usize, usize>,
+    /// Of these, by the whole statement and whether the thread is waited for,
+    /// the ones whose variable nothing judges.
+    unjudged: RefCell<HashSet<(Span, bool)>>,
     /// Rust: the threads and tasks that are started and left.
     loose: Vec<Span>,
     /// Uses of a name other than to log it, by the name.
@@ -1884,8 +1888,15 @@ impl Guarded<'_> {
     }
 
     fn may_report_by(&self, f: &Found<'_>, ended: bool, deep: usize) -> bool {
-        if self.to.is_some_and(|to| self.is_judged(f, to, ended, deep)) {
-            return true;
+        if let Some(to) = self.to {
+            // Each once: what is made of one comes after it.
+            let key = (self.by, ended);
+            if !f.unjudged.borrow().contains(&key) {
+                if self.is_judged(f, to, ended, deep) {
+                    return true;
+                }
+                f.unjudged.borrow_mut().insert(key);
+            }
         }
         // `errors.push(e)`, and nobody reads them.
         if self.keeps.is_some_and(|name| f.names_twice(name)) {

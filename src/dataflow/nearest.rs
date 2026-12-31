@@ -18,18 +18,20 @@
 //! open a module, two of opposite conditions, a `helpers.ts` beside a
 //! `helpers.js`) and one of them checks something while another does nothing,
 //! the call counts, and [`Verdict::split`] names both: a test that checks only
-//! through such calls earns no more than `traced`. A definition that no build
-//! has takes no part, and a call that C# leaves out unless something is defined
-//! (`[Conditional("CHECKS")]`) is in doubt by itself.
+//! through such calls earns no more than `traced`. A definition that the build
+//! of the caller does not have takes no part ([`Engine::in_build`]), and a call
+//! that C# leaves out unless something is defined (`[Conditional("CHECKS")]`)
+//! is in doubt by itself.
 
 use super::assertion::Family;
 use super::defs::{
-    ANY, ASSERTER, Call, DEEPEST, Def, Defs, EXPORTS, FIXTURE, Given, Kind, LAMBDA, OBJECT, PARAM,
-    Scope, UNREAD, Verdict, go_on_some,
+    ANY, ASSERTER, Call, DEEPEST, Def, Defs, EITHER, EXPORTS, FIXTURE, Given, Kind, LAMBDA, OBJECT,
+    PARAM, Scope, UNREAD, Verdict, for_tests, go_on_some,
 };
 use super::helpers::{BY_ITSELF, way_to_fail};
 use super::owners::{LONGEST, links};
 use crate::index::{Import, ImportKind};
+use crate::language::{Builds, Has};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -77,8 +79,8 @@ pub(crate) struct File<'a> {
     pub support: bool,
     /// Rust: the module tree of the project.
     pub modules: &'a crate::index::rust_mod::RustFiles,
-    /// Go: it is certain that the run has it, whatever its name says.
-    pub built: bool,
+    /// Go: whether the run has it, where that is known.
+    pub built: Option<bool>,
 }
 
 type DefRef = (u32, u32);
@@ -169,6 +171,8 @@ struct Engine<'a> {
     everywhere: bool,
     /// Rust: the files that have a `mod` for each file.
     around: HashMap<u32, Vec<u32>>,
+    /// Rust: see [`Engine::crates`].
+    crates: Known<u32, Option<Rc<BTreeSet<u32>>>>,
     /// Rust: the macros that a crate exports, by its first file; what was found
     /// of a name; the names of all functions; and whether functions of the code
     /// under test are read: a macro there uses them, or a path says a library.
@@ -382,6 +386,7 @@ impl<'a> Engine<'a> {
             grouped_as: RefCell::default(),
             groups: RefCell::default(),
             commands: HashMap::new(),
+            crates: RefCell::default(),
             playwright: RefCell::default(),
             by_scope: RefCell::default(),
             outsides: RefCell::default(),
@@ -429,7 +434,7 @@ impl<'a> Engine<'a> {
             }
             e.called.push(called);
             e.some
-                .push(f.defs.family == Some(Family::Go) && !f.built && go_on_some(f.path));
+                .push(f.defs.family == Some(Family::Go) && f.built.is_none() && go_on_some(f.path));
             e.everywhere |= f.defs.everywhere;
             if f.path.rsplit('/').next() == Some("conftest.py") {
                 e.conftest.insert(directory(f.path), i);
@@ -1028,8 +1033,88 @@ impl<'a> Engine<'a> {
     /// C#: whether a call of `d` in `file` is left out unless the build defines
     /// something that the file does not.
     fn leaves_out(&self, file: u32, d: DefRef) -> bool {
-        let on = (d.0 != GROUP).then(|| &self.def(d).only_with);
-        on.is_some_and(|on| !on.is_empty() && !self.files[file as usize].defs.defines.contains(on))
+        let on = (d.0 != GROUP).then(|| &*self.def(d).only_with);
+        let defined = &self.files[file as usize].defs.defines;
+        on.is_some_and(|on| !on.is_empty() && !on.split(EITHER).any(|o| defined.contains(o)))
+    }
+
+    /// Whether the run has nothing of what is written in a scope.
+    fn is_left_out(&self, at: Place) -> bool {
+        self.files[at.0 as usize].built == Some(false) || self.scope(at).builds == [Has::No; 2]
+    }
+
+    /// Whether the build that runs the code at `from` has a definition.
+    fn has_def(&self, from: Place, d: DefRef) -> Has {
+        let [linked, tests] = self.def(d).builds;
+        match self.files[d.0 as usize].built {
+            Some(false) => Has::No,
+            _ if linked == tests => tests,
+            _ => match self.is_with_test(from, d.0) {
+                Some(true) => tests,
+                Some(false) => linked,
+                None => Has::Perhaps,
+            },
+        }
+    }
+
+    /// Rust: whether the crate that `file` is part of is built with `test`
+    /// where the code at `from` calls it. A crate of tests is, and so is a
+    /// library in the run of its own; what links the library has it without.
+    /// `None` where it can be either, or is not known.
+    fn is_with_test(&self, from: Place, file: u32) -> Option<bool> {
+        let own = self.crates(from.0);
+        let tops = &self.files[file as usize].modules.roots;
+        let is_library = |t: &u32| tops.get(self.files[*t as usize].path) == Some(&true);
+        if from.0 != file {
+            let (own, of) = (own.as_ref()?, self.crates(file)?);
+            if own.is_disjoint(&of) {
+                return Some(false);
+            }
+            // Its own module, or that of the library.
+            if of.difference(own).any(is_library) {
+                return None;
+            }
+        }
+        let alone = own.is_some_and(|own| !own.iter().any(is_library));
+        (alone || for_tests(&self.scope(from).builds)).then_some(true)
+    }
+
+    /// Rust: the crates that a file is part of, by the file at the top of
+    /// each. `None` where that is not known.
+    fn crates(&self, file: u32) -> Option<Rc<BTreeSet<u32>>> {
+        if let Some(known) = self.crates.borrow().get(&file) {
+            return known.clone();
+        }
+        let tops: BTreeSet<u32> = self.roots(file).into_iter().map(|t| t.0).collect();
+        let known = &self.files[file as usize].modules.roots;
+        let is_top = |t: &u32| known.contains_key(self.files[*t as usize].path);
+        let found = (!tops.is_empty() && tops.iter().all(is_top)).then(|| Rc::new(tops));
+        self.crates.borrow_mut().insert(file, found.clone());
+        found
+    }
+
+    /// Leaves out what the build that `from` is in does not have. Code that is
+    /// in none itself may mean any of them.
+    fn in_build(&self, from: Place, found: &mut Named) {
+        let built = matches!(self.family(from.0), Family::Go | Family::Rust);
+        if !built || found.defs.len() > NAMESAKES {
+            return;
+        }
+        let has = |h: Has| found.defs.iter().all(|d| self.has_def(from, *d) == h);
+        if self.is_left_out(from) {
+            found.sure &= has(Has::No);
+            return;
+        }
+        if has(Has::Yes) {
+            return;
+        }
+        let there = found
+            .defs
+            .iter()
+            .filter(|d| self.has_def(from, **d) != Has::No);
+        let there: Vec<DefRef> = there.copied().collect();
+        found.sure &= there.iter().all(|d| self.has_def(from, *d) == Has::Yes);
+        found.defs = there.into();
     }
 
     /// The files that an import of functions names: in JavaScript also those
@@ -1939,6 +2024,12 @@ impl<'a> Engine<'a> {
 
     /// The functions `callee` names, called from `from`.
     fn resolve(&self, from: From, callee: &'a str, args: u8, steps: usize) -> Named {
+        let mut found = self.look_up(from, callee, args, steps);
+        self.in_build(from.at, &mut found);
+        found
+    }
+
+    fn look_up(&self, from: From, callee: &'a str, args: u8, steps: usize) -> Named {
         if steps == 0 {
             return Named::default();
         }
@@ -2320,9 +2411,10 @@ impl<'a> Engine<'a> {
                     }
                 }
             }
-            // One of several modules of that name.
+            // One of several modules of that name. What is in a file does not
+            // say under which condition the file is there.
             if let Some(a) = all.filter(|a| *a != found) {
-                sure = false;
+                sure = modules.iter().all(|m| m.1 != 0);
                 found = a.iter().chain(found.iter()).copied().collect();
             }
             all = Some(found);
@@ -2692,8 +2784,18 @@ impl<'a> Engine<'a> {
             let macros::Lead::In(all) = self.macros(from.at, callee) else {
                 return None;
             };
+            let mut named = Named {
+                defs: all.into(),
+                on: None,
+                sure: true,
+            };
+            let any = !named.defs.is_empty();
+            self.in_build(from.at, &mut named);
+            if any && named.defs.is_empty() {
+                return None;
+            }
             return Some(Ran {
-                nodes: all.into_iter().map(|d| (d, None)).collect(),
+                nodes: named.defs.iter().map(|d| (*d, None)).collect(),
                 certain: true,
             });
         }
@@ -2721,7 +2823,7 @@ impl<'a> Engine<'a> {
 
     /// Whether a function is one of the code under test.
     fn is_product(&self, d: DefRef) -> bool {
-        !self.files[d.0 as usize].support && !self.def(d).for_tests
+        !self.files[d.0 as usize].support && !for_tests(&self.def(d).builds)
     }
 
     /// One body that a call on `on` runs, if it was read, and whether it is
@@ -3235,7 +3337,7 @@ pub(crate) fn verdicts<'a>(
             if let Some(ran) = &mut ran {
                 // A helper that only calls a function of the code under test
                 // checks nothing by what that asserts of its own.
-                if def.for_tests && !e.files[d.0 as usize].support && !named {
+                if for_tests(&def.builds) && !e.files[d.0 as usize].support && !named {
                     ran.nodes.retain(|n| n.0.0 == GROUP || !e.is_product(n.0));
                 } else if rust && !by_macro && callee.ends_with('!') {
                     ran.nodes.retain(|n| !e.is_tested_macro(n.0));
@@ -3344,7 +3446,9 @@ pub(crate) fn verdicts<'a>(
         }
         let def = |n: usize| (nodes[n].0.0.0 != GROUP).then(|| e.def(nodes[n].0.0));
         let unsure = |n: usize| {
-            let some = |d: &Def| d.unsure || e.some[nodes[n].0.0.0 as usize];
+            let file = nodes[n].0.0.0 as usize;
+            let left_out = |d: &Def| d.builds != Builds::default();
+            let some = |d: &Def| d.unsure || left_out(d) || e.some[file];
             def(n).is_some_and(some)
         };
         let checks = || {
@@ -3586,7 +3690,7 @@ pub(crate) fn alone(defs: &Defs, by_name: &dyn Fn(&str) -> bool) -> Verdicts {
         group: String::new(),
         support: true,
         modules: &none,
-        built: false,
+        built: None,
     }];
     verdicts(&file, false, &|_, c| by_name(c))
         .pop()

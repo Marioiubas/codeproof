@@ -59,6 +59,14 @@ fn type_name(text: &str) -> &str {
     &name[..end]
 }
 
+/// Ruby: the module that Minitest's tests have their assertions of. One of the
+/// project's may be called `Assertions` too.
+const ASSERTIONS: &str = "Minitest::Assertions";
+
+fn is_minitest(module: &str) -> bool {
+    matches!(module.trim_start_matches(':'), "Minitest" | "MiniTest")
+}
+
 fn is_type(name: &str) -> bool {
     name.starts_with(char::is_uppercase)
 }
@@ -158,14 +166,20 @@ impl Owners {
                     let base = base.trim_start_matches(['<', ' ', ':']);
                     let of = base.split_once("::").map(|(of, _)| of);
                     let rails = |of: &str| of.starts_with("Action") || of.starts_with("Active");
-                    if of.is_some_and(|of| matches!(of, "Minitest" | "MiniTest") || rails(of)) {
-                        bases.insert("Assertions".to_string());
+                    if of.is_some_and(|of| is_minitest(of) || rails(of)) {
+                        bases.insert(ASSERTIONS.to_string());
                     }
                     types.push((name, *at));
                     return Some(Some(types.len() - 1));
                 }
                 "module" if n.id() != root.id() && name.is_some() => {
-                    let name = type_name(name.unwrap_or("")).to_string();
+                    let name = name.unwrap_or("");
+                    let around = at.map_or("", |i| types[i].0.as_str());
+                    let around = name.rsplit_once("::").map_or(around, |(of, _)| of);
+                    let name = match type_name(name) {
+                        "Assertions" if is_minitest(around) => ASSERTIONS.to_string(),
+                        name => name.to_string(),
+                    };
                     o.bases.entry(name.clone()).or_default();
                     types.push((name, *at));
                     return Some(Some(types.len() - 1));
@@ -209,7 +223,11 @@ impl Owners {
                             None => at.map_or(NO_TYPE.to_string(), |i| types[i].0.clone()),
                         };
                         let of = text(of).trim_start_matches('(');
-                        o.bases.entry(into).or_default().extend(supertypes(of));
+                        let bases = o.bases.entry(into).or_default();
+                        bases.extend(supertypes(of));
+                        if of.contains("nitest::Assertions") || of.contains("niTest::Assertions") {
+                            bases.insert(ASSERTIONS.to_string());
+                        }
                     }
                 }
                 _ => o.read_variable(n, source),

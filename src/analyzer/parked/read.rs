@@ -1477,15 +1477,6 @@ pub(super) fn fixture(name: &str) -> String {
     format!("{FIXTURE}{name}")
 }
 
-/// Whether a file is built for some platforms only (`//go:build !race`).
-fn is_constrained(source: &str) -> bool {
-    source
-        .lines()
-        .map(str::trim)
-        .take_while(|l| !l.starts_with("package "))
-        .any(|l| l.starts_with("//go:build") || l.starts_with("// +build"))
-}
-
 /// What the decorators of a Python definition say of its fixtures.
 #[derive(Default)]
 struct Asked {
@@ -3171,7 +3162,6 @@ impl Reader<'_> {
     /// which may be suites.
     fn go(&self, root: Node<'_>) -> Read {
         let mut out = Read::default();
-        let sure = !is_constrained(self.source);
         let file = {
             use std::hash::{Hash, Hasher};
             let mut h = std::hash::DefaultHasher::new();
@@ -3235,11 +3225,7 @@ impl Reader<'_> {
                     let Some(receiver) = receiver else {
                         if !handles.is_empty() {
                             let way = self.way(body, &handles, &name);
-                            let key = format!(":{name}");
-                            match sure {
-                                true => out.functions.add(key, way),
-                                false => out.functions.undecided(&key),
-                            }
+                            out.functions.add(format!(":{name}"), way);
                         }
                         continue;
                     };
@@ -3253,11 +3239,7 @@ impl Reader<'_> {
                     way.hook = matches!(name.as_str(), "SetupSuite" | "SetupTest" | "BeforeTest");
                     let ty = self.type_name(ty).trim_start_matches('*').to_string();
                     let p = class(&mut out, ty);
-                    let methods = &mut out.places[p].class.methods;
-                    match sure {
-                        true => methods.add(name, way),
-                        false => methods.undecided(&name),
-                    }
+                    out.places[p].class.methods.add(name, way);
                 }
                 _ => {}
             }
