@@ -319,9 +319,9 @@ impl<'a, 't> Rows<'a, 't> {
         let mut others: HashSet<usize> = HashSet::new();
         for i in 0..self.tokens.len() {
             match &self.tokens[i] {
-                Token::Sign('<') => self.read_fields(i, true, &mut others),
-                Token::Word("type") => others.extend([i + 1]),
-                Token::Word("class" | "enum") => self.read_fields(i, false, &mut others),
+                Token::Sign('<') => self.read_tag(i, &mut others),
+                Token::Word("type") if self.begins_statement(i) => others.extend([i + 1]),
+                Token::Word("class" | "enum") => self.read_fields(i, &mut others),
                 Token::Sign('=') if i > 0 && self.sign(i + 1) != Some('=') => {
                     let mut end = i - 1;
                     while end > 0 && self.sign(end).is_some_and(|c| "+-*/%&|^?".contains(c)) {
@@ -353,25 +353,64 @@ impl<'a, 't> Rows<'a, 't> {
         }
     }
 
-    /// Finds the names before a `=` that are no variables: the attributes of
-    /// the tag at `at` (`<Badge code={code} />`), or the fields of the class.
-    fn read_fields(&self, mut at: usize, is_tag: bool, out: &mut HashSet<usize>) {
-        let mut end = self.tokens.len();
-        if !is_tag {
-            let is_head = |&b: &usize| self.sign(b).is_none_or(|c| ".,<>".contains(c));
-            at += (at..end.min(at + 24)).take_while(is_head).count();
-            if self.sign(at) != Some('{') {
-                return;
+    // The three below find the names before a `=` that are no variables. In
+    // doubt it is one: without semicolons, `a < b` and `rows = […]` in the next
+    // line look like a tag.
+
+    /// Whether a statement surely begins at `at`: `type Code = number`.
+    fn begins_statement(&self, at: usize) -> bool {
+        at == 0
+            || self.sign(at - 1).is_some_and(|c| ";{}".contains(c))
+            || matches!(self.word(at - 1), Some("export" | "declare"))
+    }
+
+    /// The attributes of the tag at `at` (`<Badge code={code} />`), when it is
+    /// closed, and stands where nothing can be compared.
+    fn read_tag(&self, mut at: usize, out: &mut HashSet<usize>) {
+        let is_tag = match at.checked_sub(1).map(|b| &self.tokens[b]) {
+            None => true,
+            Some(Token::Sign(c)) => "=\u{21d2}&|?:(,[{};>".contains(*c),
+            Some(Token::Word("return" | "case" | "default")) => {
+                self.sign(at.wrapping_sub(2)) != Some('.')
             }
-            end = self.pairs[at];
+            Some(_) => false,
+        };
+        let mut found = Vec::new();
+        while is_tag && at + 1 < self.tokens.len() {
+            at += 1;
+            match (self.sign(at), self.tokens.get(at + 1)) {
+                (Some('>'), _) => return out.extend(found),
+                (Some('{'), _) => at = self.pairs[at],
+                (Some('='), Some(Token::Text(_) | Token::Sign('{'))) => found.push(at - 1),
+                (None | Some('.' | '-' | ':'), _) | (Some('/'), Some(Token::Sign('>'))) => {}
+                _ => return,
+            }
         }
+    }
+
+    /// The fields of the class or the enum at `at`: the first name of a member.
+    fn read_fields(&self, mut at: usize, out: &mut HashSet<usize>) {
+        if at > 0 && self.sign(at - 1) == Some('.') {
+            return;
+        }
+        let is_head = |&b: &usize| self.sign(b).is_none_or(|c| ".,<>".contains(c));
+        let to = self.tokens.len().min(at + 24);
+        at += (at..to).take_while(is_head).count();
+        if self.sign(at) != Some('{') {
+            return;
+        }
+        let (end, mut begins) = (self.pairs[at], true);
         while at + 1 < end {
             at += 1;
             match self.sign(at) {
-                Some(c) if is_tag && !"{=-.:".contains(c) => return,
-                Some('(' | '[' | '{') => at = self.pairs[at],
-                None if self.sign(at + 1) == Some('=') => out.extend([at]),
-                _ => {}
+                Some(c @ ('(' | '[' | '{')) => {
+                    begins = c == '{';
+                    at = self.pairs[at];
+                }
+                Some(c) => begins = ";,".contains(c) || c == '#' && begins,
+                // Also behind `static readonly`.
+                None if begins && self.sign(at + 1) == Some('=') => out.extend([at]),
+                None => {}
             }
         }
     }
