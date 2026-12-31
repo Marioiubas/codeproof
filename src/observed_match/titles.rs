@@ -4,7 +4,7 @@
 
 use super::flow::{Exports, Flow, Flows, is_outside, is_reading, is_source};
 use super::places::{beside, files, read};
-use super::rows::{Access, Fill, Rows, Step, access};
+use super::rows::{Access, Fill, Rows, Step, access, body_after};
 use super::{fits_pattern, squeeze};
 use crate::analyzer::decl::js_escape;
 use crate::language::Language;
@@ -1975,9 +1975,10 @@ pub(super) struct Values<'a, 't> {
     /// The first value of each; `None` when it is given several.
     set: HashMap<&'t str, Option<&'a [Token<'t>]>>,
     /// Names that a function or a loop has for something of its own, and
-    /// those of objects that change.
-    bound: HashSet<&'t str>,
+    /// those of objects that change, or that something gets.
+    pub bound: HashSet<&'t str>,
     changed: HashSet<&'t str>,
+    given: HashSet<&'t str>,
     /// What each comes to, once it was asked for.
     known: RefCell<HashMap<&'t str, Option<Text<'t>>>>,
     /// How much its titles may still take, in bytes.
@@ -1998,6 +1999,7 @@ impl<'a, 't> Values<'a, 't> {
             set: HashMap::new(),
             bound: HashSet::new(),
             changed: HashSet::new(),
+            given: HashSet::new(),
             known: RefCell::default(),
             // A title is short beside the call that has it.
             left: Cell::new(8 * text.len() + (64 << 10)),
@@ -2043,12 +2045,11 @@ impl<'a, 't> Values<'a, 't> {
                 Token::Sign('(' | '[' | '{') => open.push(i),
                 Token::Sign(')' | ']' | '}') => {
                     last = (open.pop().unwrap_or(i), i);
-                    let head = last.0.checked_sub(1).and_then(word);
-                    let named = last.0.checked_sub(2).and_then(word) == Some("function");
-                    let is_function = tokens.get(i + 1) == Some(&Token::Sign('\u{21d2}'))
-                        || head == Some("function")
-                        || named;
-                    if *t == Token::Sign(')') && is_function {
+                    // `declare function add(title: string): void;` has no body.
+                    let named =
+                        (1..3).any(|n| last.0.checked_sub(n).and_then(word) == Some("function"));
+                    if *t == Token::Sign(')') && (named || body_after(tokens, last.0, i).is_some())
+                    {
                         self.bound.extend((last.0..i).filter_map(word));
                     }
                 }
@@ -2067,6 +2068,21 @@ impl<'a, 't> Values<'a, 't> {
                     } else if declares(before) {
                         self.bound.extend(word(before));
                     }
+                }
+                // `a += …`.
+                Token::Sign('+') if tokens.get(i + 1) == Some(&Token::Sign('=')) => {
+                    let of = i.checked_sub(1).and_then(word).unwrap_or_default();
+                    self.set.entry(of).and_modify(|value| *value = None);
+                }
+                // Given to a function or a loop, which may write to it.
+                Token::Word(w)
+                    if matches!(tokens.get(i + 1), Some(Token::Sign(')' | ',')))
+                        && matches!(
+                            &tokens[i.max(1) - 1],
+                            Token::Sign('(' | ',') | Token::Word("of")
+                        ) =>
+                {
+                    self.given.insert(w);
                 }
                 // `T.a = …`, `T["a"] = …`, `Object.assign(T, …)`.
                 Token::Sign('=') if tokens.get(i + 1) != Some(&Token::Sign('=')) => {
@@ -2101,7 +2117,8 @@ impl<'a, 't> Values<'a, 't> {
     /// What is at the end of `of`, which begins with the name of a variable:
     /// `NAME`, `T.refunds`.
     pub fn held(&self, of: &Access<'t>, depth: usize) -> Option<Text<'t>> {
-        if self.bound.contains(of.root) {
+        // `Rows` knows more of these.
+        if self.bound.contains(of.root) || !of.path.is_empty() && self.given.contains(of.root) {
             return None;
         }
         self.held_outside(of, depth)
@@ -2144,8 +2161,12 @@ impl<'a, 't> Values<'a, 't> {
                 _ => return None,
             };
             let parts = split_at(inner, ',');
-            // What `...more` brings is not known.
-            if parts.iter().any(|p| p.first() == Some(&Token::Sign('.'))) {
+            // What `...more` brings is not known, nor what `[key]:` is.
+            let field = matches!(step, Step::Field(_));
+            if parts.iter().any(|p| match p.first() {
+                Some(Token::Sign(c)) => *c == '.' || field && *c == '[',
+                _ => false,
+            }) {
                 return None;
             }
             value = match step {
@@ -2774,7 +2795,7 @@ impl Calls {
         for (n, f) in found.into_iter().enumerate() {
             let can_skip = !f.test && can_skip(tokens, f.start, f.at);
             let title = match f.each {
-                Some(_) => with_placeholders(f.title, |n| rows.as_ref()?.of_place(f.at, n)),
+                Some(each) => with_placeholders(f.title, |n| rows.as_ref()?.of_place(each, n)),
                 None => f.title,
             };
             let parts: Title = title.parts.iter().map(|p| tidy(p)).collect();
@@ -3225,6 +3246,10 @@ fn read_texts<'t>(tokens: &[Token<'t>], values: &Values<'_, 't>, out: &mut Calls
         }
         match t {
             Token::Text(t) if !t.open.is_empty() => add(values.title_of(&tokens[i..=i], 0).parts),
+            // `title += " lowers the total"`.
+            Token::Text(t) if i > 1 && tokens[i - 2..i] == [Token::Sign('+'), Token::Sign('=')] => {
+                add(vec![String::new(), t.parts[0].clone()]);
+            }
             Token::Text(t) if t.parts[0].contains('%') => {
                 add(super::placeholders(&t.parts[0]).unwrap_or_default());
             }

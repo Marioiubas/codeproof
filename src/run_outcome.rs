@@ -209,6 +209,7 @@ pub(crate) struct Failures {
     pub ended: Option<String>,
     /// Whether a test was seen to run at all.
     pub seen: crate::zero_tests::Seen,
+    pub unasserted: crate::unasserted::Unasserted,
 }
 
 /// How many sums are kept. Of more, those without a failure are left out.

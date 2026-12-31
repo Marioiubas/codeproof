@@ -254,10 +254,16 @@ pub struct FileAnalysis {
     /// certain that the code gave it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsure_output: Vec<usize>,
+    /// The line of Go's `TestMain`, where it may let a failure pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsure_main: Option<usize>,
     /// The lines of Rust's tests whose every assertion is a macro or a
     /// function that may be the project's and was not found, or not followed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread_checks: Vec<usize>,
+    /// The lines of Rust's tests whose every assertion is a `debug_assert`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only_debug: Vec<usize>,
     /// The requirement tags that bind to no test of the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loose_tags: Vec<crate::analyzer::LooseTag>,

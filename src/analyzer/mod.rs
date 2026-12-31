@@ -47,8 +47,8 @@ pub(crate) mod unwritten;
 
 pub(crate) use tags::with_all_suites;
 pub use tags::{
-    LooseTag, Over, TitledCall, UnboundTag, calls_titled, is_req_id, unbound_tags,
-    unbound_tags_notes,
+    LooseTag, Over, TitledCall, UnboundTag, calls_titled, is_req_id, lost_tests_notes,
+    unbound_tags, unbound_tags_notes,
 };
 
 use crate::config::CodeProofConfig;
@@ -2020,7 +2020,9 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         given: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
+        unsure_main: None,
         unread_checks: Vec::new(),
+        only_debug: Vec::new(),
         loose_tags: Vec::new(),
         unanalyzed: Some(why),
     }
@@ -2099,7 +2101,9 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         given: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
+        unsure_main: None,
         unread_checks: Vec::new(),
+        only_debug: Vec::new(),
         loose_tags: Vec::new(),
         unanalyzed: None,
     };

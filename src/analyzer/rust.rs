@@ -220,6 +220,12 @@ fn walk<'t>(
                         out.unread_checks.push(node.start_position().row + 1);
                     }
                     assertions += all;
+                    let line = node.start_position().row + 1;
+                    match checks_only_in_debug(body, assertions, source) {
+                        Some(true) => out.only_debug.push(line),
+                        Some(false) => out.unread_checks.push(line),
+                        None => {}
+                    }
                 }
 
                 if !is_ignored && assertions == 0 {
@@ -1441,4 +1447,25 @@ fn in_trait_impl<'t>(func: Node<'t>, fam: &Links<'t>) -> bool {
         matches!(n.kind(), "impl_item" | "function_item" | "source_file")
     })
     .is_some_and(|n| n.kind() == "impl_item" && n.child_by_field_name("trait").is_some())
+}
+
+/// Whether `debug_assert!` and its like are all that a body with this many
+/// assertions has; `Some(false)` where an `expect("…")` may be one, too.
+fn checks_only_in_debug(body: Node<'_>, assertions: usize, source: &str) -> Option<bool> {
+    if !node_text(body, source).contains("debug_assert") {
+        return None;
+    }
+    let (mut debug, mut others, mut expects) = (0, false, false);
+    crate::walk::preorder(body, |n, _| {
+        if let Some(name) = n.child_by_field_name("macro") {
+            let name = node_text(name, source).rsplit("::").next();
+            let is_debug = name.is_some_and(|n| n.starts_with("debug_assert"));
+            debug += usize::from(is_debug);
+            others |= !is_debug && name.is_some_and(|n| n.contains("assert"));
+        }
+        expects |= n.kind() == "field_identifier"
+            && matches!(node_text(n, source), "expect" | "expect_err" | "unwrap_err");
+        crate::walk::Visit::Descend
+    });
+    (!others && (1..=debug).contains(&assertions)).then_some(!expects)
 }
