@@ -12,6 +12,7 @@ use codeproof::observed::{Observation, parse_observed_tests_in};
 use serde_json::json;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 const PY: &str =
     "from shop import refund\n\n\n# @req(A-1)\ndef test_refund():\n    assert refund(9, 5) == 4\n";
@@ -1266,12 +1267,32 @@ fn a_tracked_go_module_is_found_whatever_an_ignore_file_says() {
     }
 }
 
+/// The time that this thread has worked: other tests run at the same time, and
+/// what they take from the machine is not the time that the names take.
+#[cfg(unix)]
+fn worked() -> Duration {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the clock is one that every Unix has, and `t` is written to.
+    let said = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    assert_eq!(said, 0);
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
+
+#[cfg(not(unix))]
+fn worked() -> Duration {
+    static START: std::sync::LazyLock<std::time::Instant> =
+        std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed()
+}
+
 // What is new is read once for each result: four times the results take four
 // times as long, and sixteen times when each is compared with all others.
 // @req(CP-80)
 #[test]
 fn names_with_a_skip_are_found_in_linear_time() {
-    use std::time::{Duration, Instant};
     let in_tap = |n: usize| {
         let titles = (0..n).map(|i| format!("ok {i} - t{i} # SKIP\nok {i} - t{i}\n"));
         "TAP version 13\n".to_string() + &titles.collect::<String>()
@@ -1289,20 +1310,20 @@ fn names_with_a_skip_are_found_in_linear_time() {
     for (name, make) in shapes {
         let took = |n: usize| {
             let text = make(n);
-            let start = Instant::now();
+            let start = worked();
             let observed = parse_observed_tests_in(None, &text, "", true).unwrap();
             assert_eq!(observed.passed.len(), n, "{name}");
-            start.elapsed()
+            worked() - start
         };
-        let within = |a: Duration, b: Duration| b < a * 8 + Duration::from_millis(300);
-        let (mut small, mut large) = (Duration::MAX, Duration::MAX);
-        for _ in 0..4 {
-            small = small.min(took(5_000));
-            large = large.min(took(20_000));
-            if within(small, large) {
-                break;
-            }
-        }
-        assert!(within(small, large), "{name}: {small:?}, then {large:?}");
+        // Both are timed at once, again and again: what else the machine does
+        // makes one round slow, what is quadratic makes each.
+        let floor = Duration::from_millis(20);
+        let mut seen = Vec::new();
+        let in_proportion = (0..8).any(|_| {
+            let (small, large) = (took(5_000), took(20_000));
+            seen.push((small, large));
+            large < small.max(floor) * 8
+        });
+        assert!(in_proportion, "{name}, 5,000 and 20,000: {seen:?}");
     }
 }
