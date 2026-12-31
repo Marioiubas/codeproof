@@ -3119,7 +3119,8 @@ fn analyze_whole(
     }
     doubt_stored(stored::COUNTED.replace(around), &mut analysis);
     stored::doubt_callers(root, source, language, &mut analysis);
-    analysis.given = stored::TOLD.replace(given);
+    let told = stored::TOLD.replace(given);
+    analysis.given = told.into_iter().collect();
     // What was read is still reported; what was lost makes the file partial.
     analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests)
         .or_else(|| {

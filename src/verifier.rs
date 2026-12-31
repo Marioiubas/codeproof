@@ -1383,7 +1383,7 @@ struct Beside<'a> {
     /// The tests that may not be what runs under their name, and the line that
     /// may give it another meaning.
     rebound: BTreeMap<(String, usize), usize>,
-    /// The functions, not known, that a caught failure is given to, by file.
+    /// The functions that a caught failure is given to, by file.
     given: BTreeMap<String, Vec<(usize, String)>>,
     unread_checks: BTreeSet<(String, usize)>,
     /// The tags that bind to no test, by their files.
@@ -2224,7 +2224,7 @@ fn evaluate_single_requirement(
                 "a hook that runs after the test, or a fixture,".into(),
                 |(_, to)| {
                     format!(
-                        "`{}`, which is not known here,",
+                        "`{}`, which is not seen to fail by it,",
                         crate::analyzer::clip_chars(to, 60)
                     )
                 },

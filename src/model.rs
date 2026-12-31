@@ -237,7 +237,8 @@ pub struct FileAnalysis {
     /// only store that they fail.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rebound: Vec<(usize, usize)>,
-    /// The functions, not known, that a caught failure is given to, and where.
+    /// The functions that a caught failure is given to and that are not seen to
+    /// fail by it: one for each line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub given: Vec<(usize, String)>,
     /// The lines of Java's tests whose every assertion is the keyword

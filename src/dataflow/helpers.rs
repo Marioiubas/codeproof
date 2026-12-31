@@ -232,10 +232,9 @@ pub struct FileHelpers {
     /// test needs it.
     #[serde(skip)]
     pub names: std::sync::OnceLock<std::collections::HashSet<String>>,
-    /// The functions of this file that fail by what they are given, read in
-    /// the same way.
+    /// The functions of this file and by what they fail, read in the same way.
     #[serde(skip)]
-    pub failing: std::sync::OnceLock<std::collections::HashSet<String>>,
+    pub(crate) functions: std::sync::OnceLock<std::sync::Arc<crate::analyzer::inert::Functions>>,
     /// The constants of this file that hold `true` or `false`. Per file, like
     /// `foreign`.
     #[serde(default)]

@@ -45,10 +45,13 @@ use crate::dataflow::helpers::FileHelpers;
 use crate::walk::{Visit, preorder, preorder_with};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use tree_sitter::Node;
 
 mod kept;
+mod own;
 pub(crate) use kept::Reaches;
+pub(crate) use own::Functions;
 
 pub(super) type Span = (usize, usize);
 
@@ -77,8 +80,7 @@ pub(crate) struct Inert<'s> {
     pub(super) stores: bool,
     /// Whether one is in code whose failure is given back to who called it.
     pub(super) gives: bool,
-    /// What becomes of what the calls give, or of what the helper is given,
-    /// that were asked about.
+    /// What becomes of what the calls give that were asked about.
     pub(super) given: Reaches,
 }
 
@@ -2123,15 +2125,14 @@ impl<'s> Inert<'s> {
         Self::read_with(body, source, family, helpers, in_helper, &HashSet::new())
     }
 
-    /// `giving` are the functions whose calls are followed, or the parameters
-    /// of a helper: see [`Self::given`].
+    /// `giving` are the functions whose calls are followed: see [`Self::given`].
     pub(super) fn read_with(
         body: Node<'s>,
         source: &'s str,
         family: Family,
         helpers: &FileHelpers,
         in_helper: bool,
-        giving: &HashSet<&'s str>,
+        giving: &HashSet<&str>,
     ) -> Self {
         // `t.skip()` ends only the subtest, or nothing, under node:test,
         // tape, tap and AVA.
@@ -2377,10 +2378,17 @@ impl<'s> Inert<'s> {
                 || gone.get(after).is_some_and(|s| p < s.1)
         };
         let at = (family, body.start_byte(), in_helper);
-        let fails = |name: &str| super::stored::fails(helpers, body, source, family, name);
+        let functions = || {
+            let read = || {
+                let root = super::stored::root_of(body);
+                let read = root.map(|r| Functions::read(r, source, family));
+                Arc::new(read.unwrap_or_default())
+            };
+            helpers.functions.get_or_init(read).clone()
+        };
         for g in f.guarded.iter().rev() {
             let lost = |p: usize| is_lost(&gone, p);
-            let reaches = g.reaches(kept::Follow::new(source, &f, at, &lost, &fails));
+            let reaches = g.reaches(kept::Follow::new(source, &f, at, &lost, &functions));
             let imported = g.does == Some(Does::Unread) && reaches > Reaches::Nothing;
             if imported {
                 unread.push(g.code);
@@ -2409,15 +2417,10 @@ impl<'s> Inert<'s> {
             judged.push((g, asked, reaches == Reaches::Given));
         }
         let lost = |p: usize| is_lost(&gone, p);
-        let follow = || kept::Follow::new(source, &f, at, &lost, &fails);
-        let given = match in_helper {
-            true => follow().parameters(giving),
-            false => {
-                let calls = f.parts.calls(giving).into_iter().take(64);
-                let all = calls.map(|p| follow().given(p));
-                all.max().unwrap_or(Reaches::Nothing)
-            }
-        };
+        let follow = || kept::Follow::new(source, &f, at, &lost, &functions);
+        let calls = f.parts.calls(giving).into_iter().take(64);
+        let given = calls.map(|p| follow().given(p)).max();
+        let given = given.unwrap_or(Reaches::Nothing);
         judged.reverse();
         let dropped: Vec<Span> = judged
             .into_iter()
@@ -2504,15 +2507,8 @@ impl<'s> Inert<'s> {
                 let first = |w: &str| words(WHERE).take(5).any(|k| k == w);
                 read.next().is_some_and(first) && read.all(|w| words(WHERE).any(|k| k == w))
             };
-            // As all that the `else` of the `try` does it is what no error leads to.
-            let no_error = |cond: Span| {
-                let behind = |h: &OnFailure<'_>| source.get(h.span.1..cond.0);
-                let mut behind = found.iter().take(64).filter_map(behind);
-                behind.any(|t| t.len() < SHORT && words(t).eq(["else", "if"]))
-            };
             let first = found.iter().map(|h| h.span.1).min().unwrap_or(usize::MAX);
-            let ifs = f.ifs.iter().take(1024);
-            let ifs = ifs.filter(|(cond, _)| cond.0 >= first && !no_error(*cond));
+            let ifs = f.ifs.iter().take(1024).filter(|(cond, _)| cond.0 >= first);
             for (cond, end) in ifs.filter(asks_where) {
                 let own = |x: &&Failing<'_>| x.within.1 == *end && x.at >= cond.1;
                 let fails = f.fails.iter().take(4096).filter(own);

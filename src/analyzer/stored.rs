@@ -12,7 +12,7 @@ use crate::language::Language;
 use crate::model::{FileAnalysis, Finding, FindingKind};
 use crate::walk::preorder_with;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 use tree_sitter::Node;
 
@@ -28,8 +28,9 @@ thread_local! {
     /// and whether its failure is only stored; and those that do not since it
     /// is caught and goes no further.
     pub(super) static COUNTED: RefCell<Vec<(usize, Option<bool>)>> = const { RefCell::new(Vec::new()) };
-    /// The functions, not known, that a failure is given to, and where.
-    pub(super) static TOLD: RefCell<Vec<(usize, String)>> = const { RefCell::new(Vec::new()) };
+    /// The functions that a failure is given to and that are not seen to fail by
+    /// it: the first of each line.
+    pub(super) static TOLD: RefCell<BTreeMap<usize, String>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// Whether a call is given what runs after the test.
@@ -97,53 +98,9 @@ fn read(root: Node<'_>, source: &str, family: Family) -> HashSet<String> {
     words.chain(fixtures).collect()
 }
 
-fn root_of(body: Node<'_>) -> Option<Node<'_>> {
+pub(super) fn root_of(body: Node<'_>) -> Option<Node<'_>> {
     let mut around = std::iter::successors(Some(body), |n| n.parent()).take(512);
     around.find(|n| n.parent().is_none())
-}
-
-/// Whether the function `name` of the file of `body` fails by what it is given
-/// (`inert/kept.rs`): each that has the name does.
-pub(super) fn fails(
-    helpers: &FileHelpers,
-    body: Node<'_>,
-    source: &str,
-    family: Family,
-    name: &str,
-) -> bool {
-    let own = name.trim_start_matches("::");
-    let own = ["this.", "self.", "cls.", "this::"]
-        .iter()
-        .find_map(|p| own.strip_prefix(p))
-        .unwrap_or(own);
-    let all = helpers.failing.get_or_init(|| {
-        // Of a function that one of them calls in turn nothing is said.
-        let none = FileHelpers::default();
-        let _ = (
-            none.names.set(HashSet::new()),
-            none.failing.set(HashSet::new()),
-        );
-        let (mut all, mut other) = (HashSet::new(), HashSet::new());
-        let Some(root) = root_of(body) else {
-            return all;
-        };
-        // One in a test counts too, but not one that is in many others.
-        preorder_with(root, 0, |n, &around| {
-            let (Some(name), Some(body)) = (n.child_by_field_name("name"), body_in(n, source))
-            else {
-                return Some(around);
-            };
-            let head = source.get(name.end_byte()..body.start_byte()).unwrap_or("");
-            let given = words(head).collect();
-            let read = Inert::read_with(body, source, family, &none, true, &given);
-            let fails = read.given == Reaches::Test;
-            let of = if fails { &mut all } else { &mut other };
-            of.insert(node_text(name, source).to_string());
-            (around < 2).then_some(around + 1)
-        });
-        &all - &other
-    });
-    all.contains(own)
 }
 
 /// Whether a hook names what `body` stores in `name`, a field of `of`, or that
@@ -268,7 +225,7 @@ fn body_in<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
 }
 
 /// What a function runs. Kotlin's grammar does not name it.
-fn body_of(f: Node<'_>) -> Option<Node<'_>> {
+pub(super) fn body_of(f: Node<'_>) -> Option<Node<'_>> {
     let last = || named(f).into_iter().rfind(|c| c.kind() == "function_body");
     f.child_by_field_name("body").or_else(last)
 }
