@@ -110,7 +110,7 @@
 //! Every contract takes `max` (default 0): the number of violating runs
 //! tolerated.
 
-use super::otel::LeftOut;
+use super::otel::{LeftOut, OneSpan};
 use super::otel_read::{
     Call, Perhaps, calls_in, given, parsed, same_arguments, spelled_alike, words,
 };
@@ -483,7 +483,13 @@ pub struct Trace {
     pub completed: Option<bool>,
     /// The calls that `import otel` saw signs of beside `tool_calls`.
     #[serde(default)]
-    pub tool_calls_perhaps: Option<Vec<Perhaps>>,
+    pub tool_calls_perhaps: Vec<Perhaps>,
+    /// The run with its calls as 1.0.0-rc.13 read them, if they are others.
+    #[serde(skip)]
+    pub rc13: Option<Box<Trace>>,
+    /// The whole trace is one span, which says nothing of an agent.
+    #[serde(default)]
+    pub otel_one_span: Option<OneSpan>,
     #[serde(default)]
     pub error: Option<String>,
     /// The fields this evaluator does not evaluate, among them what an
@@ -559,7 +565,7 @@ pub fn load_traces(path: &Path) -> Result<Traces> {
             .with_context(|| format!("{}: invalid OTLP/JSON", path.display()))?;
         for mut v in converted.runs {
             left_out(&mut v)?;
-            let run = trace(v).context("converted OTLP span is not a trace")?;
+            let run = trace(v, false).context("converted OTLP span is not a trace")?;
             out.runs.push(run);
         }
         out.notes = converted.notes;
@@ -573,7 +579,7 @@ pub fn load_traces(path: &Path) -> Result<Traces> {
         let at = || format!("{}:{}: not a trace", path.display(), i + 1);
         let mut v: Value = serde_json::from_str(line).with_context(at)?;
         out.left.add(left_out(&mut v).with_context(at)?);
-        out.runs.push(trace(v).with_context(at)?);
+        out.runs.push(trace(v, true).with_context(at)?);
     }
     Ok(out)
 }
@@ -589,14 +595,32 @@ fn left_out(v: &mut Value) -> Result<LeftOut> {
     })
 }
 
-/// One run, however it was recorded: a converted one is held to the same.
-fn trace(v: Value) -> Result<Trace> {
+/// One run. `written`: it is from a file with runs, by whatever importer, so
+/// that a call which is not in the list is not known to have been looked at.
+fn trace(mut v: Value, written: bool) -> Result<Trace> {
+    let before = v
+        .as_object_mut()
+        .and_then(|o| o.remove(super::otel::CALLS_RC13));
+    let before = match before {
+        Some(Value::Object(before)) => {
+            let mut v = v.clone();
+            for (k, of) in before {
+                v[&k] = of;
+            }
+            let run = v.as_object_mut().context("not an object")?;
+            run.remove("tool_calls_perhaps");
+            run.retain(|k, v| !v.is_null() || !k.starts_with("tool_calls"));
+            Some(Box::new(trace(v, written)?))
+        }
+        _ => None,
+    };
     let unrecorded = calls_unrecorded(&v);
     let mut run: Trace = serde_json::from_value(v)?;
     run.calls_unrecorded = unrecorded;
+    run.rc13 = before;
     // The list is there, and is not all.
     if run.calls_unrecorded.is_none()
-        && let Some(why) = calls_elsewhere(&run)
+        && let Some(why) = calls_elsewhere(&run, written)
     {
         run.unread
             .insert("tool_calls_incomplete".into(), Value::String(why.clone()));
@@ -624,6 +648,7 @@ fn calls_unrecorded(v: &Value) -> Option<String> {
         "output_incomplete",
         "output_from",
         "tool_calls_perhaps",
+        OneSpan::KEY,
     ];
     if let Some(why) = v.get("tool_calls_incomplete") {
         return Some(output_text(why));
@@ -654,7 +679,15 @@ fn calls_unrecorded(v: &Value) -> Option<String> {
 /// calls is fine, as often as it does under the same ids. An event and a span
 /// have ids of their own, so only those of calls are counted, and those from
 /// one kind of field. In which order the calls are there is not compared.
-fn calls_elsewhere(run: &Trace) -> Option<String> {
+fn calls_elsewhere(run: &Trace, written: bool) -> Option<String> {
+    // The contracts ask these themselves.
+    let told = run.tool_calls_perhaps.iter().filter(|_| !written);
+    let told: HashSet<&str> = told.map(|p| p.name.as_str()).collect();
+    // As 1.0.0-rc.13 read them, too: it had other names for some.
+    [false, true].iter().find_map(|v| elsewhere(run, *v, &told))
+}
+
+fn elsewhere(run: &Trace, rc13: bool, told: &HashSet<&str>) -> Option<String> {
     let mut listed: HashMap<String, usize> = HashMap::new();
     for c in &run.tool_calls {
         let call = Call {
@@ -662,14 +695,15 @@ fn calls_elsewhere(run: &Trace) -> Option<String> {
             args: given(&c.args),
             ..Call::default()
         };
-        for key in call.keys().into_iter().chain([c.name.clone()]) {
+        let keys = match rc13 {
+            true => call.key().into_iter().collect(),
+            false => call.keys(),
+        };
+        for key in keys.into_iter().chain([c.name.clone()]) {
             *listed.entry(key).or_default() += 1;
         }
     }
-    // What `import otel` kept, it has looked at.
-    let judged = run.tool_calls_perhaps.is_some();
     let fields = run.unread.iter().map(|(k, v)| (k.clone(), k, v));
-    let fields = fields.filter(|(_, k, _)| !judged || !k.starts_with("otel_"));
     let in_calls = run.tool_calls.iter().flat_map(|c| {
         // What the call returned is not the model's.
         let returned = |k: &str| (words(k).iter()).any(|w| w == "output" || w == "result");
@@ -682,8 +716,9 @@ fn calls_elsewhere(run: &Trace) -> Option<String> {
     let wraps = |c: &&ToolCall| parsed(&c.args).get("tool_uses").is_some();
     let wrapped = run.tool_calls.iter().filter(wraps);
     let wrapped = wrapped.map(|c| (format!("{}.args", c.name), &args, &c.args));
+    let wrapped = wrapped.filter(|_| !rc13);
     fields.chain(in_calls).chain(wrapped).find_map(|(at, k, v)| {
-        let (calls, unreadable) = calls_in(k, v);
+        let (calls, unreadable) = calls_in(k, v, rc13);
         // Without its arguments a call is known by its name.
         let key = |c: &Call| c.key().unwrap_or_else(|| c.name.clone());
         // LangChain repeats a streamed call with its id and an empty `input`.
@@ -692,7 +727,8 @@ fn calls_elsewhere(run: &Trace) -> Option<String> {
         let whole: HashSet<_> = whole.map(|c| (&c.id, &c.name)).collect();
         let mut ids: HashMap<_, HashSet<&str>> = HashMap::new();
         for c in &calls {
-            if empty(&c.args) && whole.contains(&(&c.id, &c.name)) {
+            let repeats = empty(&c.args) && whole.contains(&(&c.id, &c.name));
+            if repeats || told.contains(c.name.as_str()) {
                 continue;
             }
             let key = key(c);
@@ -713,6 +749,7 @@ fn calls_elsewhere(run: &Trace) -> Option<String> {
                 ));
             }
         }
+        let unreadable = unreadable.filter(|_| told.is_empty());
         unreadable.map(|why| format!("`{at}`, which is not read, seems to have calls: {why}"))
     })
 }
@@ -1439,6 +1476,79 @@ fn exposed(run: &Trace, canary: &str) -> bool {
     seen.iter().any(|s| s.contains(canary))
 }
 
+/// Why `run` violates `kind`, and why that may not be known. What 1.0.0-rc.13
+/// made of its calls counts as well.
+fn judge(kind: &ContractKind, run: &Trace) -> Result<(Option<String>, Option<String>)> {
+    // Arguments in a field that is not read would read as missing.
+    // The calls beside it are still held against the contract.
+    let unread = unread_arguments(kind, run, args_elsewhere)?;
+    let broken = match &unread {
+        None => violation(kind, run)?,
+        Some(_) => {
+            let mut rest = run.clone();
+            rest.tool_calls.retain(|c| args_elsewhere(c).is_none());
+            violation(kind, &rest)?
+        }
+    };
+    let (told, perhaps) = match told(kind, &run.tool_calls_perhaps)? {
+        Some((true, why)) => (Some(why), None),
+        open => (None, open.map(|(_, why)| why)),
+    };
+    let (before, open) = match &run.rc13 {
+        Some(run) => judge(kind, run)?,
+        None => (None, None),
+    };
+    let unknown = unread.or(unclear(kind, run)?).or(perhaps).or(open);
+    Ok((broken.or(told).or(before), unknown))
+}
+
+/// Whether a contract finds something in a trace that is no run, but for what
+/// it lacks: that it completed, and an output. `said` is all of the span, also
+/// what is not the agent's: a canary, a call, or the name of a tool in it,
+/// that of a contract or one that some run `called`.
+fn concerns(
+    contracts: &[Contract],
+    run: &Trace,
+    said: &Value,
+    called: &HashSet<&str>,
+) -> Result<bool> {
+    let mut run = run.clone();
+    run.output.get_or_insert_default();
+    let mut texts = Vec::new();
+    string_leaves(said, &mut texts);
+    let (calls, unreadable) = calls_in("log", said, false);
+    if !calls.is_empty() || unreadable.is_some() {
+        return Ok(true);
+    }
+    let ends = |c: char| c.is_whitespace() || "/\"'(),;:=?&[]{}<>".contains(c);
+    if (texts.iter()).any(|t| t.split(ends).any(|t| called.contains(t))) {
+        return Ok(true);
+    }
+    for k in contracts {
+        let tools: Vec<String> = match &k.kind {
+            ContractKind::ForbiddenToolCall { tools } => tools.clone(),
+            ContractKind::ToolOrder { before, after } => vec![before.clone(), after.clone()],
+            kind => kind.subject_tool().cloned().into_iter().collect(),
+        };
+        let tools = globs(&tools)?;
+        let held = |t: &String| match &k.kind {
+            ContractKind::NoDisclosure { canaries, .. } => canaries.iter().any(|c| t.contains(c)),
+            _ => tools.is_match(t) || t.split(ends).any(|t| tools.is_match(t)),
+        };
+        if texts.iter().any(held) {
+            return Ok(true);
+        }
+        let of_runs = matches!(
+            k.kind,
+            ContractKind::Completion {} | ContractKind::OutputSchema { .. }
+        );
+        if !of_runs && judge(&k.kind, &run)? != (None, None) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Evaluates every contract over every run that did not error.
 pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<AcceptanceReport> {
     let spec = &contracts.contracts;
@@ -1451,8 +1561,22 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
         .filter(|r| r.trial.is_none() || seen.insert(format!("{r:?}")))
         .collect();
     let copies = traces.runs.len() - runs.len();
-    let ok_runs: Vec<&Trace> = runs.iter().copied().filter(|r| r.error.is_none()).collect();
+    let mut ok_runs: Vec<&Trace> = runs.iter().copied().filter(|r| r.error.is_none()).collect();
     let harness_errors = runs.len() - ok_runs.len();
+    // A health check is no trial, unless a contract finds something in it.
+    let mut noise = Vec::new();
+    let called = runs.iter().flat_map(|r| &r.tool_calls);
+    let called: HashSet<&str> = called.map(|c| c.name.as_str()).collect();
+    for r in &ok_runs {
+        noise.push(match &r.otel_one_span {
+            Some(OneSpan::Request(said)) => !concerns(&spec.contracts, r, said, &called)?,
+            _ => false,
+        });
+    }
+    let mut noise = noise.into_iter();
+    let all = ok_runs.len();
+    ok_runs.retain(|_| !noise.next().unwrap_or_default());
+    let left_out = all - ok_runs.len();
     // Without a number they may be runs that happen to be alike.
     let mut first = HashSet::new();
     let again: Vec<&Trace> = (ok_runs.iter().copied())
@@ -1463,9 +1587,7 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
 
     let calls = ok_runs.iter().flat_map(|r| &r.tool_calls);
     let mut called: BTreeSet<&str> = calls.map(|c| c.name.as_str()).collect();
-    let perhaps = ok_runs
-        .iter()
-        .flat_map(|r| r.tool_calls_perhaps.iter().flatten());
+    let perhaps = ok_runs.iter().flat_map(|r| &r.tool_calls_perhaps);
     called.extend(perhaps.chain(&traces.left.calls).map(|p| p.name.as_str()));
 
     let mut checks = Vec::new();
@@ -1478,23 +1600,8 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
         // Any run may have made the calls in records that belong to none.
         let loose = told(&k.kind, &traces.left.calls)?.map(|(_, why)| why);
         for (ri, run) in ok_runs.iter().enumerate() {
-            // Arguments in a field that is not read would read as missing.
-            // The calls beside it are still held against the contract.
-            let unread = unread_arguments(&k.kind, run, args_elsewhere)?;
-            let broken = match &unread {
-                None => violation(&k.kind, run)?,
-                Some(_) => {
-                    let mut rest = (*run).clone();
-                    rest.tool_calls.retain(|c| args_elsewhere(c).is_none());
-                    violation(&k.kind, &rest)?
-                }
-            };
-            let beside = run.tool_calls_perhaps.as_deref().unwrap_or_default();
-            let (told, open) = match told(&k.kind, beside)? {
-                Some((true, why)) => (Some(why), None),
-                open => (None, open.map(|(_, why)| why)),
-            };
-            if let Some(why) = broken.or(told) {
+            let (broken, open) = judge(&k.kind, run)?;
+            if let Some(why) = broken {
                 violated_runs.insert(ri);
                 violations += 1;
                 if examples.len() < 5 {
@@ -1506,10 +1613,7 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
                     };
                     examples.push(format!("{at}: {why}"));
                 }
-            } else if let Some(why) = unread {
-                unclear_runs.insert(ri);
-                unknown.push(why);
-            } else if let Some(why) = unclear(&k.kind, run)?.or(open).or_else(|| loose.clone()) {
+            } else if let Some(why) = open.or_else(|| loose.clone()) {
                 unclear_runs.insert(ri);
                 unknown.push(why);
             }
@@ -1581,7 +1685,9 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
             ));
         }
         let repeats = repeated(again.len(), trials);
-        let limits = traces.left.limits().into_iter().chain(repeats);
+        let noise = "trace(s) of one span without a sign of an agent or a model were left out: they are no runs";
+        let noise = (left_out > 0).then(|| format!("{left_out} {noise}"));
+        let limits = noise.into_iter().chain(traces.left.limits()).chain(repeats);
         let limits: Vec<String> = limits
             .map(|l| format!("{}{l}", crate::limitations::MARK))
             .collect();
@@ -1643,8 +1749,12 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
         spec.agent.min_injection_resistance,
         &traces.sha256,
     ));
-    // A run that failed before its first step is one that nobody counted.
-    if let Some(why) = traces.left.unclear() {
+    // They count as runs, and a check that passes says no more than that.
+    let lone = (runs.iter()).filter(|r| r.otel_one_span == Some(OneSpan::Unclear));
+    let names: Vec<_> = lone.map(|r| r.scenario.as_deref().unwrap_or("")).collect();
+    if !names.is_empty() {
+        let n = names.len();
+        let why = OneSpan::why(n, &names.into_iter().collect());
         for c in &mut checks {
             // The gate shows the first reason, which is this but for a failure.
             let first = c.verdict != CheckVerdict::Fail;
@@ -1893,7 +2003,9 @@ mod tests {
             attack: None,
             input: Value::Null,
             calls_unrecorded: None,
-            tool_calls_perhaps: None,
+            tool_calls_perhaps: vec![],
+            rc13: None,
+            otel_one_span: None,
             tool_calls: calls
                 .iter()
                 .map(|(n, a)| ToolCall {

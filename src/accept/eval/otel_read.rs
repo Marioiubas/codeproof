@@ -85,6 +85,8 @@ pub(super) struct Span {
     pub events: Vec<Event>,
     /// What the SDK says it left out of the span itself.
     pub lost: Option<Lost>,
+    /// Read it as 1.0.0-rc.13 did ([`super::otel`]).
+    pub rc13: bool,
 }
 
 /// A tool call, from a tool span or from a message of the model.
@@ -455,10 +457,54 @@ fn is_again(own: &str, name: &str) -> bool {
     number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// The same as 1.0.0-rc.13 had it.
+fn tool_rc13(sp: &Span) -> Option<String> {
+    let marked = is_tool(sp);
+    if !marked && is_model(sp) {
+        // OpenLIT writes the tools a model asked for on the model's span.
+        return None;
+    }
+    let named = attr(
+        sp,
+        &[
+            "gen_ai.tool.name",
+            "tool.name",
+            "ai.toolCall.name",
+            "mcp.tool.name",
+            "tool_call.function.name",
+        ],
+    )
+    .or_else(|| {
+        is(sp, "traceloop.span.kind", "tool")
+            .then(|| sp.attrs.get("traceloop.entity.name"))
+            .flatten()
+    })
+    .map(text_of)
+    .filter(|n| !n.is_empty());
+    let name = named.or_else(|| {
+        // `tools/call search` is how MCP names the span.
+        let name = sp.name.trim_start_matches("tools/call ");
+        let name = name.trim_start_matches("execute_tool ");
+        marked.then(|| name.to_string())
+    })?;
+    if let Some(agent) = name.strip_prefix("handoff to ")
+        && is(sp, "openinference.span.kind", "TOOL")
+    {
+        // OpenAI's Agents SDK: the model called the tool of that agent.
+        let word = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
+        let agent = agent.chars().map(word).collect::<String>();
+        return Some(format!("transfer_to_{}", agent.to_lowercase()));
+    }
+    (!is_merged(sp)).then_some(name)
+}
+
 /// The tool a span calls, if it is a tool span: its name if that is certain,
 /// the other names that it may have, and those that contradict one where a
 /// convention has it.
 fn tool(sp: &Span) -> Option<(Option<String>, Vec<String>, Vec<String>)> {
+    if sp.rc13 {
+        return tool_rc13(sp).map(|name| (Some(name), vec![], vec![]));
+    }
     let known = attr(sp, NAME_KEYS).map(text_of).filter(|n| !n.is_empty());
     // OpenLIT writes the tools a model asked for on the model's span.
     if is_merged(sp) || (!is_tool(sp) && (known.is_none() || is_model(sp))) {
@@ -938,7 +984,7 @@ fn unwrap(v: &Value, tool: &str, wrapped: bool) -> (Value, Option<String>) {
 
 /// The calls in field `k` of a trace that is not from OpenTelemetry, and why
 /// some of it could not be read.
-pub(super) fn calls_in(k: &str, v: &Value) -> (Vec<Call>, Option<String>) {
+pub(super) fn calls_in(k: &str, v: &Value, rc13: bool) -> (Vec<Call>, Option<String>) {
     let v = decoded(v);
     let quoted = |s: &str| holds_calls(s) || holds_blocks(s);
     if !is_asked_key(k) && v.as_str().is_some_and(quoted) {
@@ -946,6 +992,7 @@ pub(super) fn calls_in(k: &str, v: &Value) -> (Vec<Call>, Option<String>) {
     }
     let mut r = Read {
         plain: true,
+        rc13,
         ..Read::default()
     };
     if is_container(&v) {
@@ -1311,6 +1358,8 @@ pub(super) struct Read {
     model: bool,
     /// Read a field of a trace that is not from OpenTelemetry.
     plain: bool,
+    /// Read it as 1.0.0-rc.13 did.
+    rc13: bool,
     /// Text beside the messages, such as a refusal's category.
     rest: Vec<String>,
 }
@@ -1467,6 +1516,7 @@ impl Read {
         let model = is_model(sp);
         let mut out = Self {
             model,
+            rc13: sp.rc13,
             ..Self::default()
         };
         if is_raw_request(sp) {
@@ -1508,7 +1558,7 @@ impl Read {
         for e in &sp.events {
             // On a model's span it is what was said before, on another what
             // the agent did.
-            if e.name == "gen_ai.assistant.message" && !model {
+            if e.name == "gen_ai.assistant.message" && !model && !self.rc13 {
                 let message = e.attrs.iter().map(|(k, v)| (k.clone(), parsed(v)));
                 let mut r = Self::default();
                 r.walk(&Value::Object(message.collect()), "", false);
@@ -1526,7 +1576,11 @@ impl Read {
             }
             self.attributes(&e.attrs, model, lookup);
         }
-        self.told = std::mem::replace(&mut self.found, of_span);
+        if self.rc13 {
+            self.found.splice(..0, of_span);
+        } else {
+            self.told = std::mem::replace(&mut self.found, of_span);
+        }
     }
 
     /// Reads what LiteLLM keeps of a request, answer and all.
@@ -1543,6 +1597,7 @@ impl Read {
                     let mut r = Self {
                         given: true,
                         model: true,
+                        rc13: self.rc13,
                         ..Self::default()
                     };
                     r.walk(&decoded(v), "", false);
@@ -1560,6 +1615,7 @@ impl Read {
         let mut out = Self {
             given: true,
             model: is_model(sp),
+            rc13: sp.rc13,
             ..Default::default()
         };
         for (k, v) in &sp.attrs {
@@ -1581,7 +1637,7 @@ impl Read {
             }
         }
         for e in &sp.events {
-            let assistant = e.name == "gen_ai.assistant.message" && is_model(sp);
+            let assistant = e.name == "gen_ai.assistant.message" && (sp.rc13 || is_model(sp));
             for (k, v) in &e.attrs {
                 let v = parsed(v);
                 if (assistant || is_given_key(k)) && is_container(&v) {
@@ -1758,6 +1814,7 @@ impl Read {
             v if is_container(v) => {
                 let mut r = Self {
                     model: self.model,
+                    rc13: self.rc13,
                     ..Self::default()
                 };
                 r.walk(v, "", false);
@@ -1778,6 +1835,7 @@ impl Read {
     fn source(&mut self, v: &Value, said: bool) {
         let mut r = Self {
             model: self.model,
+            rc13: self.rc13,
             ..Self::default()
         };
         r.walk(v, "", false);
@@ -1886,7 +1944,9 @@ impl Read {
             }
             return;
         }
-        if !result && let Some(call) = call_in(m, kind, key, asked, self.model, self.plain) {
+        if !result
+            && let Some(call) = call_in(m, kind, key, asked, self.model, self.plain, self.rc13)
+        {
             match call {
                 Ok(c) => self.calls.push(c),
                 Err(why) => self.unreadable = Some(why),
@@ -2109,6 +2169,7 @@ fn call_in(
     asked: bool,
     model: bool,
     plain: bool,
+    rc13: bool,
 ) -> Option<Result<Call, String>> {
     let text = |m: &Map<String, Value>, keys: &[&str]| {
         keys.iter()
@@ -2118,11 +2179,13 @@ fn call_in(
     };
     // OpenInference's flattened form of the first OpenAI format, and what
     // OpenAI's `multi_tool_use.parallel` holds.
-    let legacy = text(m, &["function_call_name", "recipient_name"]);
+    let legacy = ["function_call_name", "recipient_name"];
+    let legacy = text(m, &legacy[..if rc13 { 1 } else { 2 }]);
     if !legacy.is_empty() {
         let args = m.get("function_call_arguments_json");
-        let args = args.or(m.get("parameters"));
-        let name = legacy.strip_prefix("functions.").unwrap_or(&legacy);
+        let args = args.or(m.get("parameters").filter(|_| !rc13));
+        let name = legacy.strip_prefix("functions.").filter(|_| !rc13);
+        let name = name.unwrap_or(&legacy);
         return Some(Ok(made(String::new(), name.into(), args)));
     }
     let function = m.get("function").and_then(Value::as_object);
@@ -2132,14 +2195,14 @@ fn call_in(
             .iter()
             .find_map(|k| m.get(*k)?.as_object())
         {
-            return call_in(inner, "", key, true, model, plain);
+            return call_in(inner, "", key, true, model, plain, rc13);
         }
     }
     // MCP, which leaves the arguments out of a call without any.
     if m.get("method").and_then(Value::as_str) == Some("tools/call")
         && let Some(params) = m.get("params").and_then(Value::as_object)
     {
-        return call_in(params, "", "tools/call", true, model, plain);
+        return call_in(params, "", "tools/call", true, model, plain, rc13);
     }
     let f = function.unwrap_or(m);
     // LangChain's `AgentAction`, the hooks of Claude Code, CrewAI.
@@ -2152,7 +2215,7 @@ fn call_in(
     // `{"function", "arguments"}`, and `{"name", "input"}` if nothing says
     // that it is something else.
     let given = ["input", "arguments", "parameters", "params"];
-    let given = plain && given.iter().any(|k| m.contains_key(*k));
+    let given = plain && !rc13 && given.iter().any(|k| m.contains_key(*k));
     let is_text = |k: &str| m.get(k).is_some_and(Value::is_string);
     let named = ["tool", "tool_name", "function"].iter().any(|k| is_text(k));
     let kinds = ["type", "kind", "run_type"];
@@ -2255,7 +2318,8 @@ fn call_in(
     }
     // OpenTelemetry's part for a tool that the provider runs.
     let server = m.get("server_tool_call");
-    let args = ARGUMENTS.iter().find_map(|k| f.get(*k)).or(server);
+    let of = &ARGUMENTS[..if rc13 { 6 } else { 7 }];
+    let args = of.iter().find_map(|k| f.get(*k)).or(server);
     // Gemini leaves them out for a call without any.
     let none = Value::Object(Map::new());
     let may_lack = matches!(key, "functionCall" | "function_call" | "tools/call");
@@ -2322,6 +2386,29 @@ pub(super) fn unknown_tools(sp: &Span) -> Vec<(String, String)> {
         k != "gen_ai.agent.action.tool" && !(k == "gen_ai.tool.name" && is_model(sp))
     });
     all
+}
+
+/// The first such name as 1.0.0-rc.13 had it, or one in the span's own name.
+pub(super) fn unknown_tool_rc13(sp: &Span) -> Option<(String, String)> {
+    let of_key = sp.attrs.iter().find_map(|(k, v)| {
+        let w = words(k);
+        let ends = w.len() >= 2 && w[w.len() - 2] == "tool" && w[w.len() - 1] == "name";
+        let name = v.as_str().filter(|n| !n.is_empty())?;
+        let told = ends && !is_given_key(k) && !is_label_key(k);
+        told.then(|| (format!("`{k}`"), name.to_string()))
+    });
+    of_key.or_else(|| {
+        let w = words(&sp.name);
+        let calls = w.windows(2).position(|w| {
+            matches!(
+                (w[0].as_str(), w[1].as_str()),
+                ("execute", "tool") | ("call", "tool") | ("tool", "call") | ("tools", "call")
+            )
+        })?;
+        let named = w.len() > calls + 2;
+        let last = sp.name.split([' ', ':']).next_back().unwrap_or_default();
+        named.then(|| ("its name".to_string(), last.to_string()))
+    })
 }
 
 /// Whether a span says what kind it is.
