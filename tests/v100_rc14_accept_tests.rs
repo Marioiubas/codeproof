@@ -1,5 +1,5 @@
 //! 1.0.0-rc.14: evidence counts for what is gated, and nothing outside of it
-//! is read (CP-80, the acceptance part of the 1.0.0-rc.13 audit): dirty trees,
+//! is read (CP-81, the acceptance part of the 1.0.0-rc.13 audit): dirty trees,
 //! another data set, functions that run SQL, the lock of the packs, broken
 //! seals, and views that left something out without a word. Every refusal is
 //! checked beside a control.
@@ -140,7 +140,7 @@ fn verify(root: &Path) -> codeproof::model::VerificationReport {
 // The commit was broken and the tree repaired, by hand or by a step before
 // `verify`: a strict gate accepted the commit without a word, as long as the
 // tree was still the same.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_dirty_tree_does_not_speak_for_its_commit() {
     let dir = tempfile::tempdir().unwrap();
@@ -315,7 +315,7 @@ fn judged(dir: &Path, repo: &Path, p: &LoadedPolicy) -> (Vec<String>, Outcome, S
 // The edits were looked for when the tests had ended. A script that restores
 // the tree at its end hid the repair that they had passed with. A tracked
 // file that only the run writes is an edit as well, also one of results.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn what_was_edited_before_a_run_counts_although_the_run_undid_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -372,7 +372,7 @@ fn what_was_edited_before_a_run_counts_although_the_run_undid_it() {
 // A file that a pattern of `results` names is an edit like any other when git
 // tracks it: a source, data, or what only looks like results, which the script
 // repairs and the commit has broken. Results that git does not track are none.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_pattern_of_results_hides_no_edit() {
     let dir = tempfile::tempdir().unwrap();
@@ -432,7 +432,7 @@ fn a_pattern_of_results_hides_no_edit() {
 
 // The report names the commit that is checked out when the run has ended. A
 // script that ends with `git checkout` of another one had it speak for that.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_run_that_leaves_another_commit_speaks_for_none() {
     let dir = tempfile::tempdir().unwrap();
@@ -507,7 +507,7 @@ fn a_run_that_leaves_another_commit_speaks_for_none() {
 
 // `chmod +x` in a step before `verify` was refused, and `git diff` shows no
 // line of it: nothing said what was edited, or how to commit that.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn an_edit_of_the_executable_bit_alone_is_named_as_one() {
     use std::os::unix::fs::PermissionsExt;
@@ -534,7 +534,7 @@ fn an_edit_of_the_executable_bit_alone_is_named_as_one() {
 
 // A fix that was judged before it was committed gave a remediation that
 // counted for the commit without it, the broken one.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_fix_that_no_commit_holds_is_no_remediation() {
     use codeproof::accept::intelos::{ExportOptions, from_acceptance_report};
@@ -609,7 +609,7 @@ fn a_fix_that_no_commit_holds_is_no_remediation() {
 
 // The tests imported a file that a step had written and git ignored. The
 // report did not have a word about it, and a clean checkout failed.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_source_that_git_ignores_is_named() {
     let dir = tempfile::tempdir().unwrap();
@@ -651,7 +651,7 @@ fn a_source_that_git_ignores_is_named() {
 
 // `sha3_query` was refused by its name, and `sha1_query`, which does the same
 // and came with sqlite3 3.47, read files outside of the repository.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_function_that_runs_sql_from_a_text_is_refused_by_its_name() {
     use codeproof::contracts::{ContractRunConfig, run_requirement_contracts};
@@ -773,7 +773,7 @@ fn a_function_that_runs_sql_from_a_text_is_refused_by_its_name() {
 // `pack verify` opened whatever the lock named, which is a file of the
 // repository that nothing signs: it told whether a file of the host exists
 // and what digest it has, and never ended on a pipe.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn pack_verify_reads_only_what_lies_in_the_pack() {
     let dir = tempfile::tempdir().unwrap();
@@ -914,7 +914,7 @@ fn pack_verify_reads_only_what_lies_in_the_pack() {
 
 // A model was scored on a file that is in the training data, and a clean
 // report about another file satisfied the rule about contamination.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_report_about_another_data_set_is_not_one_of_the_data_measured_on() {
     let dir = tempfile::tempdir().unwrap();
@@ -1002,7 +1002,7 @@ fn a_report_about_another_data_set_is_not_one_of_the_data_measured_on() {
 
 // A report whose verdict was changed after it was sealed got a signature as
 // an evaluation run.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_report_with_a_broken_seal_is_not_attested() {
     let dir = tempfile::tempdir().unwrap();
@@ -1031,7 +1031,7 @@ fn a_report_with_a_broken_seal_is_not_attested() {
 
 // Drift was not looked for in an object that the cluster names, and the
 // report did not say so.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn an_object_that_the_cluster_names_is_counted_as_not_compared() {
     let job = |meta| json!({"apiVersion": "batch/v1", "kind": "Job", "metadata": meta});
@@ -1058,7 +1058,7 @@ fn an_object_that_the_cluster_names_is_counted_as_not_compared() {
 
 // The name of a contract, or the id of a requirement, could write a line of
 // its own into the output of `doctor`.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn doctor_writes_names_on_one_line() {
     let dir = tempfile::tempdir().unwrap();
@@ -1078,7 +1078,7 @@ fn doctor_writes_names_on_one_line() {
 
 // A failing report in `b.JSON` or in a subdirectory was not there for the
 // fleet view, which promises to name what it does not read.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn the_fleet_view_names_what_it_does_not_read() {
     let now = jiff::Timestamp::now();

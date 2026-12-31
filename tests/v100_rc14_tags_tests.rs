@@ -1,4 +1,4 @@
-//! 1.0.0-rc.14: which of several definitions a check is (CP-80, the part of
+//! 1.0.0-rc.14: which of several definitions a check is (CP-81, the part of
 //! the 1.0.0-rc.13 audit on tags and helpers): files that the build leaves
 //! out, definitions of one name that disagree, methods that Ruby and Python
 //! take away or write again, and panics of Rust that are caught and left.
@@ -128,7 +128,7 @@ fn go(beside: &[(&str, String)]) -> Files {
     of
 }
 
-// @req(CP-80)
+// @req(CP-81)
 // A helper that was emptied kept its credit from another one of its name in a
 // file that `go test` never builds.
 #[cfg(unix)]
@@ -321,7 +321,7 @@ const PAIRS: [(&str, Pair); 6] = [
     ("Go files, once under a tag", go_pair),
 ];
 
-// @req(CP-80)
+// @req(CP-81)
 // Of two definitions of a name one checked something and the other nothing,
 // and nobody can tell which runs: the test had full credit. It now says which
 // two they are, and where both check nothing has changed.
@@ -352,7 +352,7 @@ fn two_definitions_that_disagree_are_told() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-// @req(CP-80)
+// @req(CP-81)
 // Such a test has no more than `traced`, though the run names it; and one that
 // asserts something itself keeps what it has.
 #[cfg(unix)]
@@ -379,7 +379,7 @@ fn a_test_with_such_a_helper_is_no_more_than_traced() {
     ]);
 }
 
-// @req(CP-80)
+// @req(CP-81)
 // What is certainly off is no definition, and what is told apart by what it
 // takes, or by where it stands, is no other one of the same.
 #[cfg(unix)]
@@ -541,7 +541,7 @@ fn modules(one: (&str, &str), two: (&str, &str)) -> String {
     own(one) + &own(two) + test
 }
 
-// @req(CP-80)
+// @req(CP-81)
 // `cfg(test)` was taken to hold wherever a test calls: a helper of the library
 // that is real under it and empty without it had full credit in `tests/`,
 // where the library is built without it, and the right way round had less.
@@ -666,7 +666,7 @@ fn cfg_test_holds_for_the_tests_of_the_crate_itself() {
     each(cases);
 }
 
-// @req(CP-80)
+// @req(CP-81)
 // A helper that a module passes on from one of two that a build has was found
 // to check nothing. That two disagree is said in place of a credit, not of a
 // finding: it stays.
@@ -695,7 +695,7 @@ fn a_helper_that_is_passed_on_from_two_modules_is_still_reported() {
     ]);
 }
 
-// @req(CP-80)
+// @req(CP-81)
 // What is written for another system is not there on this one: it no longer
 // leaves open which of two runs, unless the tests may be built for another.
 #[cfg(unix)]
@@ -781,7 +781,7 @@ fn a_condition_on_the_system_is_settled_for_this_one() {
     each(cases);
 }
 
-// @req(CP-80)
+// @req(CP-81)
 // A definition that is left out kept its credit by its name: the real `check`
 // of a module that no build has, or of the block for type checkers, stood in
 // for the empty one that runs.
@@ -810,7 +810,7 @@ fn what_is_left_out_has_no_credit_by_its_name() {
     ]);
 }
 
-// @req(CP-80)
+// @req(CP-81)
 // A helper that checks something on another system and skips the test on this
 // one was reported as one that checks nothing.
 #[cfg(unix)]
@@ -880,7 +880,7 @@ fn ruby(inside: &str, after: &str, helpers: &str) -> String {
     ]))
 }
 
-// @req(CP-80)
+// @req(CP-81)
 // `send(:define_method, :test_refund) { }` in the class writes the test again
 // just as `define_method(:test_refund) { }` does, and nothing said so. A list
 // before `each` is read as well.
@@ -929,7 +929,7 @@ fn a_ruby_method_is_written_again_by_send_and_by_a_list() {
 // `del Base` keeps a base from running by itself. A class that extends it may have
 // emptied what its tests call, so they stay in doubt (as in 1.0.0-rc.13). Without
 // `TestCase` the base is no test by itself, and nothing has to be deleted.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_base_class_that_is_deleted_leaves_its_tests_in_doubt() {
     let base = |of: &str| {
@@ -960,7 +960,7 @@ fn a_base_class_that_is_deleted_leaves_its_tests_in_doubt() {
 
 // A check that one of two definitions leaves out, and one that a release build
 // leaves out, vouched for each other: in such a build neither checks.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn two_checks_that_may_be_left_out_do_not_vouch_for_each_other() {
     let two = "#[cfg(feature = \"strict\")]\nfn check(a: i64, b: i64) {\n    assert_eq!(a, b);\n}\n#[cfg(not(feature = \"strict\"))]\nfn check(_a: i64, _b: i64) {}\n";
@@ -1018,7 +1018,7 @@ fn two_checks_that_may_be_left_out_do_not_vouch_for_each_other() {
     }));
 }
 
-// @req(CP-80)
+// @req(CP-81)
 // The project may open the module of Minitest's assertions again, as it may
 // its class: an `assert_equal` that is written there is the one that runs.
 #[cfg(unix)]
@@ -1165,7 +1165,7 @@ const GIVES: [&str; 3] = [
     "tokio::spawn(async { assert_eq!(refund(5, 2), 3); }).await",
 ];
 
-// @req(CP-80)
+// @req(CP-81)
 // A caught panic of which nobody asks whether it was one is no check. Only a
 // few forms were known: `.ok();`, `drop(…)` and a `match` that only logs had
 // full credit.
@@ -1236,7 +1236,7 @@ fn timed(files: &Files) -> Duration {
     took
 }
 
-// @req(CP-80)
+// @req(CP-81)
 // Each macro of a file asked all globs of the file which are of its module:
 // four times the modules took sixteen times as long.
 #[test]

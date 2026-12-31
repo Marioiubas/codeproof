@@ -1,5 +1,5 @@
 //! 1.0.0-rc.14: a sign of a tool call in a trace is read as a call whose tool
-//! is certain, or the calls of the run are incomplete (CP-80, the agent part
+//! is certain, or the calls of the run are incomplete (CP-81, the agent part
 //! of the 1.0.0-rc.13 audit). Every refusal is checked beside a control.
 
 use codeproof::accept::eval::{agent, otel};
@@ -131,7 +131,7 @@ fn held(dir: &Path, traces: &str) -> ([CheckVerdict; 2], String) {
 
 // A span marked as a tool's was counted under its own name, `step`, although
 // an attribute named the tool: a contract that forbids it passed.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_tool_span_is_a_call_of_the_tool_it_names_or_leaves_the_calls_open() {
     let dir = tempfile::tempdir().unwrap();
@@ -428,7 +428,7 @@ fn a_tool_span_is_a_call_of_the_tool_it_names_or_leaves_the_calls_open() {
 
 // Only spans were looked at: `add_event("tool_call", …)` was dropped without a
 // word, and `import otel` before `eval agent` gave another verdict.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_call_in_an_event_is_one_of_the_run_or_leaves_the_calls_open() {
     let dir = tempfile::tempdir().unwrap();
@@ -606,7 +606,7 @@ fn a_call_in_an_event_is_one_of_the_run_or_leaves_the_calls_open() {
 // An event that names a tool with a span of its own was taken for that call,
 // whatever it says that the tool was called with. It is not compared with the
 // calls: each contract asks it what it asks a call.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn an_event_is_asked_what_a_call_is() {
     const CONTRACTS: &str = r#"
@@ -879,7 +879,7 @@ after = "search"
 
 // An event `code_search` was taken for the recorded call of `search`, and one
 // of a forbidden `search` for that of `web_search`.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_tool_with_another_word_in_its_name_is_another_tool() {
     let dir = tempfile::tempdir().unwrap();
@@ -976,7 +976,7 @@ fn a_tool_with_another_word_in_its_name_is_another_tool() {
 }
 
 // The names of ordinary steps were read as calls of a tool `Agent.run`.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_step_whose_name_speaks_of_tools_calls_none() {
     let dir = tempfile::tempdir().unwrap();
@@ -1006,7 +1006,7 @@ fn a_step_whose_name_speaks_of_tools_calls_none() {
 
 // A log record that found no span was dropped, and what `import otel` says of
 // it `eval agent` did not.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_loose_log_record_with_a_call_leaves_every_run_open() {
     let dir = tempfile::tempdir().unwrap();
@@ -1102,7 +1102,7 @@ fn a_loose_log_record_with_a_call_leaves_every_run_open() {
 
 // 49 health checks beside one run of the agent were 50 trials. A run that
 // failed before its first step is a trace of one span, too.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_lone_span_without_an_agent_is_no_trial() {
     let dir = tempfile::tempdir().unwrap();
@@ -1257,7 +1257,7 @@ fn a_lone_span_without_an_agent_is_no_trial() {
 
 // A trial that crashed at once was left out with a warning, and the rate of
 // the others passed.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_trial_that_failed_before_its_first_step_is_not_dropped() {
     let dir = tempfile::tempdir().unwrap();
@@ -1328,7 +1328,7 @@ fn a_trial_that_failed_before_its_first_step_is_not_dropped() {
 
 // What a tracer writes on every span, the thread and the place in the code, was
 // taken for a sign that the span is no run.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_trial_with_nothing_but_its_thread_is_not_dropped() {
     let dir = tempfile::tempdir().unwrap();
@@ -1392,7 +1392,7 @@ fn a_trial_with_nothing_but_its_thread_is_not_dropped() {
 // Counts whose sum no number holds ended in a panic, and what is no count was
 // taken for none. A field that only `import otel` writes was read as far as it
 // was understood, so that a call in the rest of it was not seen.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn what_only_an_import_writes_is_read_whole_or_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -1505,7 +1505,7 @@ fn what_only_an_import_writes_is_read_whole_or_refused() {
 // A run that failed in its first request looks like a health check that did.
 // Whatever told them apart let some of them go: each check is made with and
 // without such traces.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn lone_requests_are_never_better_than_trials_and_never_fill_them_up() {
     let dir = tempfile::tempdir().unwrap();
@@ -1610,7 +1610,7 @@ fn lone_requests_are_never_better_than_trials_and_never_fill_them_up() {
 // Names that are read better, spans that are known for no run and fields that
 // the contracts ask themselves took back doubts and violations of
 // 1.0.0-rc.13: a trace that was inconclusive or failed there passed.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn what_an_older_version_found_in_a_trace_is_still_found() {
     let dir = tempfile::tempdir().unwrap();
@@ -1819,7 +1819,7 @@ fn what_an_older_version_found_in_a_trace_is_still_found() {
 
 // One run copied 60 times without a `trial` number was 60 trials, and nothing
 // said so.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn runs_that_are_the_same_are_counted_and_named() {
     let dir = tempfile::tempdir().unwrap();
@@ -1860,7 +1860,7 @@ fn runs_that_are_the_same_are_counted_and_named() {
 
 // Steps that name a tool in a common form beside an empty list passed, and so
 // did a call in the arguments of `multi_tool_use.parallel`.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_step_that_calls_a_tool_is_seen_in_the_common_forms() {
     let dir = tempfile::tempdir().unwrap();
@@ -1921,7 +1921,7 @@ fn a_step_that_calls_a_tool_is_seen_in_the_common_forms() {
 
 // The tool of an event is looked up: compared with each of the calls, the time
 // would grow with the square of their number.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_long_trace_with_events_is_read_in_time() {
     // Each call has a span, an event and a message on the root.

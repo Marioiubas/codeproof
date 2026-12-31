@@ -1,6 +1,6 @@
 //! 1.0.0-rc.14: lists of titles that a file changes, a `TestMain` that hides a
 //! failure, assertions that a run leaves out, and tagged tests that a change
-//! takes away (CP-80, findings OX1, E4, O2 and TQ1 of the 1.0.0-rc.13 audit).
+//! takes away (CP-81, findings OX1, E4, O2 and TQ1 of the 1.0.0-rc.13 audit).
 //!
 //! What the runners print is as node 22, pytest 9.1 and cargo 1.9x printed it;
 //! no test needs one of them.
@@ -285,7 +285,7 @@ const WITH_THE_NAME: &[&str] = &[
 
 // A constant's title was taken for that of a parameter with its name where the
 // type after the brackets was not read to its end.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_parameter_hides_a_constant_whatever_the_function_gives_back() {
     let types = [
@@ -321,7 +321,7 @@ fn a_parameter_hides_a_constant_whatever_the_function_gives_back() {
 // The rows of a list were looked up by its name across the file: without
 // regard to a parameter of that name, to a function that got the list, and to
 // `rows[1].name = …`. A test of the loop then spoke for one that did not run.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_list_that_the_file_changes_says_nothing_of_the_titles() {
     let credited = |code: &&&str| judge(code).0 == Observation::Passed;
@@ -334,7 +334,7 @@ fn a_list_that_the_file_changes_says_nothing_of_the_titles() {
 // Without semicolons, `rows = […]` below `a < b` was read as an attribute of a
 // tag `b`, below `x.type` as a type, and in `reset = () => rows = […]` as a
 // field: the list then seemed to be unchanged.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_change_is_seen_after_whatever_line_and_with_or_without_semicolons() {
     let own = "let rows = [{ name: 'a' }, { name: 'b' }];\nlet title = 'a';\n";
@@ -371,7 +371,7 @@ fn a_change_is_seen_after_whatever_line_and_with_or_without_semicolons() {
 // A first form of that asked for each write in the file, of whatever object:
 // a typed array (`string[] =`) or `err.code = …` took the credit of all tests
 // whose title is `is $code`.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn what_else_a_file_writes_does_not_change_its_lists() {
     let rows = "[{ key: 'ok', code: 200 }, { key: 'bad', code: 400 }]";
@@ -489,7 +489,7 @@ fn grows_with_its_input(what: &str, f: impl Fn(usize)) {
 }
 
 // Whether something changes a list is asked for each loop.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn reading_lists_and_what_changes_them_grows_with_the_file() {
     let many = |n: usize, line: fn(usize) -> String| (0..n * 30).map(line).collect::<String>();
@@ -552,7 +552,7 @@ fn main_of(body: &str) -> &'static str {
 // not found where it asks for that: `if code != 0 { … }`. Where 1.0.0-rc.13
 // found one, it still is: a helper that may exit was once taken for one that
 // does, also with an `os.Exit` for its own errors or behind a flag.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
     let cases: &[(&str, &[&str])] = &[
@@ -719,7 +719,7 @@ fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
 }
 
 // Each call of a `TestMain` was looked for in the whole file.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn reading_a_test_main_grows_with_its_calls() {
     grows_with_its_input("TestMain", |n| {
@@ -770,7 +770,7 @@ fn verified(command: &str, files: &[(&str, &str)], out: &str) -> (String, String
 
 // `cargo test --release` builds without debug assertions, so a test that
 // checks only by them passes whatever the code does. It was `tested`.
-// @req(CP-80)
+// @req(CP-81)
 #[cfg(unix)]
 #[test]
 fn a_test_that_checks_only_by_debug_assertions_is_remarked() {
@@ -971,7 +971,7 @@ fn a_test_that_checks_only_by_debug_assertions_is_remarked() {
 
 // `PYTHONOPTIMIZE=1 pytest --assert=plain` runs no `assert`, and pytest says
 // so. The tests of such a run were `tested`.
-// @req(CP-80)
+// @req(CP-81)
 #[cfg(unix)]
 #[test]
 fn a_run_that_executes_no_assertion_tests_nothing() {
@@ -1027,7 +1027,7 @@ fn a_run_that_executes_no_assertion_tests_nothing() {
 
 // Where a requirement has two tests, a change can delete one, or rename its
 // file so that no runner takes it: the other still passes, and nothing said so.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_tagged_test_that_a_change_takes_away_is_noted() {
     let test = |name: &str| {

@@ -1,4 +1,4 @@
-//! 1.0.0-rc.14: what the static part of the 1.0.0-rc.13 audit found (CP-80).
+//! 1.0.0-rc.14: what the static part of the 1.0.0-rc.13 audit found (CP-81).
 //!
 //! Each test holds a table: the text of a test, and what the report says of
 //! it. The valid ones are in the same table, for each rule those that it comes
@@ -200,7 +200,7 @@ fn python_test(text: &str) -> String {
 // text, `return failures`. In rc.13 a counter had it too, which rc.12 refused. It
 // counts only where a failure of the test follows from what was kept; where that
 // cannot be told, the test is `traced` at most. The controls fail the test by it.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_kept_failure_counts_only_if_the_test_can_fail_by_it() {
     let head = "import json, logging, sys, warnings, pytest\nfrom shop.calc import refund\nfrom shop.log import must_log, refute_it\nlogger = logging.getLogger(__name__)\n
@@ -458,7 +458,7 @@ def quiet(fs):\n    try:\n        raise AssertionError(fs)\n    except Assertion
 // What rc.13 refused stays refused: a second reading of a kept failure can only take
 // credit away. By its name alone a handler's call was taken for one that fails, and a
 // store for a hook or behind a call for one that is asserted.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn what_was_refused_is_still_refused() {
     let head = "from shop.calc import refund\n\ndef fmt(e):\n    return str(e)\n\ndef report(e):\n    print(e)\n\n";
@@ -514,7 +514,7 @@ fn what_was_refused_is_still_refused() {
 
 // The same of a helper that gives its failures back: that it was called was enough.
 // An assertion on them counts by itself; what else the test does is not judged.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn what_a_helper_gives_back_counts_only_if_the_test_asserts_it() {
     let head = "import pytest\nfrom shop.calc import refund\n
@@ -571,7 +571,7 @@ def says_no():\n    try:\n        assert refund(5, 3) == 2\n    except Assertion
 }
 
 // The same in JavaScript, Java and Kotlin.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_kept_failure_counts_in_no_language_by_being_printed() {
     let node = |text: &str| format!("test('x', async () => {{\n{text}\n}});\n");
@@ -803,7 +803,7 @@ const KOTLIN: Files<'_> = &[
 // or not at all (it catches that itself, another one runs under its name), so that is
 // `traced`, as with a function that is not known. `fail` that a lazy `map` is given may
 // never run.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_function_of_the_file_counts_only_if_it_asserts() {
     let kept = "errors = []\ntry:\n    assert refund(5, 3) == 2\nexcept AssertionError as e:\n    errors.append(e)\n";
@@ -908,7 +908,7 @@ fn a_function_of_the_file_counts_only_if_it_asserts() {
 // An f-string on the checked side was a constant, whatever was put into it, so that
 // `assert f"Total: {refund(5, 3)}" == "Total: 2"` was refused. It is made of what it
 // is given. One that is given only constants, or nothing, checks no code.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn an_f_string_is_made_of_what_is_put_into_it() {
     let head = "import unittest, pytest\nfrom unittest.mock import Mock\nfrom shop.calc import refund, Order\n\nclass Own: pass\n\n";
@@ -1004,7 +1004,7 @@ fn an_f_string_is_made_of_what_is_put_into_it() {
 // there, and equal to no plain value, whatever the function gives. Only the direct
 // `assert allowed("root")` was refused. The controls await it later, hand it on, ask
 // what it is, or call something else of the same name.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn an_unawaited_call_is_true_whatever_it_gives() {
     let files: Files<'_> = &[
@@ -1125,7 +1125,7 @@ fn an_unawaited_call_is_true_whatever_it_gives() {
 
 // The same in JavaScript, where nothing warns of it: `assert.ok(isAllowed("root"))`
 // was `tested`.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_promise_is_truthy_whatever_it_gives() {
     let app = "export async function isAllowed(user) { return user === 'admin'; }\nexport const load = async (n) => n;\nexport function later(n) { return Promise.resolve(n); }\nexport function plain(n) { return n; }\nexport class Repo { async ok(n) { return false; } size() { return 1; } }\n";
@@ -1312,7 +1312,7 @@ fn a_promise_is_truthy_whatever_it_gives() {
 // implemented" was: two lists of what unwritten code says of itself. There is one.
 // Left alone as before: what a subclass must do, what is refused under a condition, as
 // one case of a table or for a missing value, or says what is not supported.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn unwritten_code_is_known_by_what_it_says_in_every_language() {
     let said = [
@@ -1605,7 +1605,7 @@ fn unwritten_code_is_known_by_what_it_says_in_every_language() {
 // An assertion in a handler had its credit where any `fail()` stood behind it, be it
 // under a condition that has nothing to do with the error. The `fail` has to be
 // reached whenever no error came.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_fail_speaks_for_a_handler_only_where_no_error_leads_to_it() {
     let head = "import os, pytest, sys\nfrom shop.calc import refund\n\n";
@@ -1644,7 +1644,7 @@ fn a_fail_speaks_for_a_handler_only_where_no_error_leads_to_it() {
 // `.catch(onErr)` with `function onErr(e) { console.error(new Date(), e); }` handed
 // the failure on, by the `new`. And the last line of a Kotest leaf was a value that
 // someone may read, so `runCatching { … }` kept its credit there.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_date_in_a_log_and_the_last_line_of_a_leaf_hand_nothing_on() {
     let node = |f: &str| {
@@ -1705,7 +1705,7 @@ fn a_date_in_a_log_and_the_last_line_of_a_leaf_hand_nothing_on() {
 
 // What is kept of a failure is followed from one name to the next, and what is not
 // awaited to each place that names it: each in time that grows with the file.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn what_is_new_is_read_in_linear_time() {
     scales("failures that are kept", 150, |repo, n| {

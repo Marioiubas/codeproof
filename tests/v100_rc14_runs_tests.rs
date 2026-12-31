@@ -1,4 +1,4 @@
-//! 1.0.0-rc.14: what no run shows (CP-80, the part on runs of the 1.0.0-rc.13
+//! 1.0.0-rc.14: what no run shows (CP-81, the part on runs of the 1.0.0-rc.13
 //! audit). A results file made a run of planned tests one of tests that passed,
 //! and a project in which nothing ran passed. Each refusal is checked beside a
 //! control. The outputs are as pytest 9.1 and Surefire 3.2 and 3.5 print and
@@ -98,7 +98,7 @@ const ONE_RAN: &str = "tests/test_pay.py .                                      
 
 // The names in a results file made `tested` of a run that only planned its
 // tests, although its command, or what a file adds to it, said so.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_results_file_does_not_make_a_run_of_a_plan() {
     let mocha = |script: &str| format!("{{\"scripts\": {{\"test\": \"{script}\"}}}}");
@@ -226,7 +226,7 @@ fn check_some_plans(cases: &[Case<'_>]) {
 // `.rspec` with the line ends of Windows, or `--dry`, and `dryRun` of Mocha
 // were read as a run; an option in a comment, under another key or in a file
 // that is not read was taken for one.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn the_options_of_a_runner_are_read_as_it_reads_them() {
     let rspec = |text: &'static str| [(".rspec", text)];
@@ -346,7 +346,7 @@ fn the_options_of_a_runner_are_read_as_it_reads_them() {
 
 // A command that only prepares the run hid that nothing ran: `bundle install`
 // before RSpec with `--dry-run` in `.rspec` gave `tested`.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn what_prepares_a_run_does_not_hide_that_it_only_plans() {
     let dry: &[(&str, &str)] = &[(".rspec", "--dry-run\n")];
@@ -372,7 +372,7 @@ fn what_prepares_a_run_does_not_hide_that_it_only_plans() {
 
 // A test that writes a results file of its own and ends the process with 0 leaves
 // no sum. Beside a command that only sets up, the file was believed all the same.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn what_prepares_a_run_does_not_hide_that_it_never_ended() {
     let report = |command: &str, out: &str| {
@@ -421,7 +421,7 @@ fn what_prepares_a_run_does_not_hide_that_it_never_ended() {
 // Where the option stands in a file that is not read (a shell script, a
 // Makefile, `conftest.py`), the report of pytest says itself that it called
 // less than it lists. Surefire miscounts healthy runs in that way.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_report_of_pytest_that_lists_more_than_it_counts_shows_no_pass() {
     let fail = "<testcase classname=\"tests.test_pay\" name=\"test_bad\" time=\"0.0\"><failure message=\"x\">x</failure></testcase><testcase classname=\"tests.test_pay\" name=\"test_bad\" time=\"0.0\"><error message=\"x\">x</error></testcase>";
@@ -518,7 +518,7 @@ const BROKEN: &str = "def refund(t, p):\n    return t + p\n";
 
 // Without requirements nothing asked for a run: a project without a
 // configuration, or with a command that runs nothing, passed.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_project_in_which_nothing_ran_does_not_pass() {
     // (case, `codeproof.toml`, what `bin/run` prints, verdict, reason)
@@ -777,7 +777,7 @@ fn a_project_in_which_nothing_ran_does_not_pass() {
 // taken for a program that is not known: healthy projects did not pass. What
 // is asked for something else still does not, and since a second look neither
 // does one that says itself that it ran none.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_quiet_runner_that_is_asked_for_tests_is_believed() {
     let pom = |goal: &str| {
@@ -935,7 +935,7 @@ fn a_quiet_runner_that_is_asked_for_tests_is_believed() {
 
 // The line on the test suite said `PASS` above the reason that no test was
 // seen to run.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_report_does_not_call_a_run_without_tests_a_pass() {
     for (out, says, not) in [
@@ -969,7 +969,7 @@ fn a_report_does_not_call_a_run_without_tests_a_pass() {
 
 // That nobody saw a test hid that the command failed: a gate said that the check
 // is inconclusive, and no more that it failed.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_command_that_fails_and_starts_no_test_still_blocks() {
     let rules = "[[rules]]\nid = \"s\"\nchecks = \"tests.suite\"\n";
@@ -993,7 +993,7 @@ fn a_command_that_fails_and_starts_no_test_still_blocks() {
 // The policies that the documentation prints protected `conftest.py` at the
 // top only: `tests/conftest.py` can have no test called, and was accepted. So
 // was a new `tox.ini` that loads a plugin which does the same.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn the_printed_policies_protect_nested_files_too() {
     let page = include_str!("../docs/EVIDENCE_INTEGRITY.md");
@@ -1077,7 +1077,7 @@ fn gate(report: &AcceptanceReport, rules: &str, strict: bool, changed: &str) -> 
 
 // A gate took such a report for observed evidence, and said nothing. Reports
 // of earlier releases are still about, raw and converted.
-// @req(CP-80)
+// @req(CP-81)
 #[test]
 fn a_gate_tells_a_verdict_without_a_run() {
     let config = "[project]\nname = \"x\"\ntest_command = \"bin/run\"\n";
