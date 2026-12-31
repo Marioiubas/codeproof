@@ -44,6 +44,10 @@ type Case<'a> = (&'a str, Want, &'a str);
 
 const PYTHON: Files<'_> = &[
     ("shop/__init__.py", ""),
+    (
+        "shop/log.py",
+        "def must_log(*a):\n    print(a)\n\ndef refute_it(*a):\n    print(a)\n",
+    ),
     ("shop/calc.py", "def refund(a, b):\n    return a - b\n"),
 ];
 const NODE: Files<'_> = &[("src/price.js", "exports.price = async (n) => n * 2;\n")];
@@ -199,7 +203,7 @@ fn python_test(text: &str) -> String {
 // @req(CP-80)
 #[test]
 fn a_kept_failure_counts_only_if_the_test_can_fail_by_it() {
-    let head = "import json, logging, sys, warnings, pytest\nfrom shop.calc import refund\nlogger = logging.getLogger(__name__)\n
+    let head = "import json, logging, sys, warnings, pytest\nfrom shop.calc import refund\nfrom shop.log import must_log, refute_it\nlogger = logging.getLogger(__name__)\n
 def report(fs):\n    if fs:\n        raise AssertionError(fs)\n
 def show(fs):\n    if fs:\n        print(fs)\n
 def leave(fs):\n    if fs:\n        sys.exit(1)\n
@@ -431,14 +435,16 @@ def quiet(fs):\n    try:\n        raise AssertionError(fs)\n    except Assertion
     all.extend(after(&part, parts, &python_test));
     let several = format!("bad = []\n{caught}bad.extend([e])\n");
     let parts: &[(&str, Want, &str)] = &[
-        ("several_print", EMPTY, "print(bad)"),
+        ("several_print", Stored, "print(bad)"),
         ("several_asserted", Quiet, "assert not bad"),
     ];
     all.extend(after(&several, parts, &python_test));
     let waits = [
         ("handler_waits", "done_event.wait(3)"),
         ("handler_polls", "queue.poll()"),
-        ("handler_adds", "failures.addError()"),
+        // By the name alone it is not known that this one only prints.
+        ("handler_must", "must_log('x')"),
+        ("handler_refutes", "refute_it('x')"),
     ];
     all.extend(waits.map(|(name, does)| {
         let text =
@@ -447,6 +453,63 @@ def quiet(fs):\n    try:\n        raise AssertionError(fs)\n    except Assertion
     }));
     all.push(("retry", Quiet, python_test("last = None\nfor _ in range(3):\n    try:\n        assert refund(5, 3) == 2\n        break\n    except AssertionError as e:\n        last = e\nelse:\n    raise last")));
     judge(PYTHON, "tests/test_{}.py", head, &borrowed(&all));
+}
+
+// What rc.13 refused stays refused: a second reading of a kept failure can only take
+// credit away. By its name alone a handler's call was taken for one that fails, and a
+// store for a hook or behind a call for one that is asserted.
+// @req(CP-80)
+#[test]
+fn what_was_refused_is_still_refused() {
+    let head = "from shop.calc import refund\n\ndef fmt(e):\n    return str(e)\n\ndef report(e):\n    print(e)\n\n";
+    let caught =
+        "errors = []\ntry:\n    assert refund(5, 3) == 2\nexcept AssertionError as e:\n    ";
+    let table: &[(&str, Want, &str)] = &[
+        ("stores_text", EMPTY, "errors.append(fmt(e))\nprint(errors)"),
+        ("stores_result", EMPTY, "r = report(e)"),
+        (
+            "asserted",
+            Quiet,
+            "errors.append(str(e))\nassert not errors",
+        ),
+    ];
+    let all = after(caught, table, &python_test);
+    judge(PYTHON, "tests/test_{}.py", head, &borrowed(&all));
+
+    let node = |text: &str| {
+        format!(
+            "test('x', async (t) => {{\n  try {{ assert.equal(await price(2), 4); }} catch (e) {{ {text} }}\n}});\n"
+        )
+    };
+    let table: &[(&str, Want, &str)] = &[
+        ("ok", ALWAYS, "t.ok(true);"),
+        ("console_assert", EMPTY, "console.assert(false);"),
+        ("asserts", Quiet, "assert.fail(e.message);"),
+    ];
+    let mut all = after("", table, &node);
+    let hook = "const bad = [];\nconst check = async () => { try { assert.equal(await price(2), 4); } catch (e) { bad.push(e); } };\ntest.after(() => { assert.equal(bad.length, 0); });\ntest('x', async () => { await check(); });\n";
+    all.push(("helper_for_a_hook", EMPTY, hook.to_string()));
+    judge(NODE, "test/{}.test.js", NODE_HEAD, &borrowed(&all));
+
+    let head = "package shop\nimport org.junit.jupiter.api.Assertions.*\nimport org.junit.jupiter.api.Test\nimport kotlin.system.exitProcess\nclass CASETest {\n  private fun TODO() {}\n  @Test fun x() {\n    ";
+    let kotlin = |text: &str| {
+        format!(
+            "try {{ assertEquals(2, price(1)) }} catch (e: AssertionError) {{ {text} }}\n  }}\n}}\n"
+        )
+    };
+    let table: &[(&str, Want, &str)] = &[
+        ("Reports", EMPTY, "reporter.error(\"x\")"),
+        ("OwnTodo", EMPTY, "TODO()"),
+        ("ExitsWell", EMPTY, "exitProcess(status = 0)"),
+        ("Throws", Quiet, "throw e"),
+    ];
+    let all = after("", table, &kotlin);
+    judge(
+        KOTLIN,
+        "src/test/kotlin/shop/{}Test.kt",
+        head,
+        &borrowed(&all),
+    );
 }
 
 // The same of a helper that gives its failures back: that it was called was enough.
@@ -639,7 +702,7 @@ fn a_kept_failure_counts_in_no_language_by_being_printed() {
         ),
         (
             "Suppressed",
-            Quiet,
+            Stored,
             "Error all = new Error(); errors.forEach(e -> all.addSuppressed(new Error(e))); if (all.getSuppressed().length > 0) throw all;",
         ),
         ("Asserted", Quiet, "assertTrue(errors.isEmpty());"),
@@ -848,7 +911,7 @@ fn a_function_of_the_file_counts_only_if_it_asserts() {
 // @req(CP-80)
 #[test]
 fn an_f_string_is_made_of_what_is_put_into_it() {
-    let head = "import unittest\nfrom shop.calc import refund, Order\n\n";
+    let head = "import unittest, pytest\nfrom unittest.mock import Mock\nfrom shop.calc import refund, Order\n\nclass Own: pass\n\n";
     let files: Files<'_> = &[
         ("shop/__init__.py", ""),
         (
@@ -907,6 +970,16 @@ fn an_f_string_is_made_of_what_is_put_into_it() {
             "refund(5, 3)\nn = 2\nline = f'Total: {n}'\nassert line == 'Total: 2'",
         ),
         (
+            "of_a_mock",
+            UNCONNECTED,
+            "refund(5, 3)\nm = Mock()\nm.x = 5\nassert f'{m.x}' == '5'",
+        ),
+        (
+            "of_an_attribute",
+            UNCONNECTED,
+            "refund(5, 3)\nk = Own()\nk.a = 'a'\nassert f'{k.a}' == 'a'",
+        ),
+        (
             "no_hole",
             UNCONNECTED,
             "refund(5, 3)\nline = f'Total'\nassert line == 'Total'",
@@ -918,7 +991,12 @@ fn an_f_string_is_made_of_what_is_put_into_it() {
     let mut all = after("", table, &python_test);
     let equal = "self.assertEqual(f'Total: {refund(5, 3)}', 'Total: 2')";
     let has = "self.assertIn('2', f'Total: {refund(5, 3)}')";
-    all.extend([("unit", Quiet, unit(equal)), ("unit_in", Quiet, unit(has))]);
+    let fixture = "@pytest.fixture\ndef name():\n    return 'a'\n\ndef test_x(name):\n    refund(5, 3)\n    assert f'{name}' == 'a'\n";
+    all.extend([
+        ("unit", Quiet, unit(equal)),
+        ("unit_in", Quiet, unit(has)),
+        ("fixture", UNCONNECTED, fixture.to_string()),
+    ]);
     judge(files, "tests/test_{}.py", head, &borrowed(&all));
 }
 
@@ -996,16 +1074,22 @@ fn an_unawaited_call_is_true_whatever_it_gives() {
             HIDDEN,
             "with patch('shop.auth.allowed', return_value=True):\n    assert auth.allowed('x')",
         ),
-        ("shadowed", Quiet, "allowed = plain\nassert allowed(1)"),
+        // As in rc.13: the direct call is known by its name alone.
+        ("shadowed", EMPTY, "allowed = plain\nassert allowed(1)"),
+        (
+            "shadowed_name",
+            Quiet,
+            "allowed = plain\nok = allowed(1)\nassert ok",
+        ),
         (
             "of_a_loop",
             Quiet,
-            "for allowed in [plain, abs]:\n    assert allowed(1)",
+            "for allowed in [plain, abs]:\n    ok = allowed(1)\n    assert ok",
         ),
     ];
     let mut all = after("", table, &python_test);
     all.extend(nested.map(|(name, want, text)| (name, want, python_test(&text))));
-    let given = "def test_x(allowed):\n    assert allowed(1)\n";
+    let given = "def test_x(allowed):\n    ok = allowed(1)\n    assert ok\n";
     all.push(("fixture", Quiet, given.to_string()));
     judge(files, "tests/test_{}.py", head, &borrowed(&all));
     let unit = |text: &str| {
@@ -1409,6 +1493,46 @@ fn unwritten_code_is_known_by_what_it_says_in_every_language() {
         (
             "in_condition.ts",
             "export function f(k: number) {\n  if (k === 1) throw new Error('not implemented in v1');\n  return 1;\n}\n",
+            true,
+        ),
+        (
+            "team.py",
+            "def f(a):\n    raise ValueError(\"to be implemented by the payments team\")\n",
+            true,
+        ),
+        (
+            "task.ts",
+            "export function f() {\n  throw new Error('to be implemented in sub-task 12');\n}\n",
+            true,
+        ),
+        (
+            "of_a_subclass.ts",
+            "export class B {\n  f() {\n    throw new Error('to be implemented by a subclass');\n  }\n}\n",
+            false,
+        ),
+        (
+            "known_guarded.rb",
+            "def f(k)\n  return 1 if k == 1\n  raise \"not yet implemented\"\nend\n",
+            true,
+        ),
+        (
+            "known_guarded.kt",
+            "fun f(k: Int): Int {\n    if (k == 1) return 1\n    throw IllegalStateException(\"to be implemented\")\n}\n",
+            true,
+        ),
+        (
+            "known_run.kt",
+            "fun f(k: Int): Int = run {\n    throw IllegalStateException(\"not yet implemented\")\n}\n",
+            true,
+        ),
+        (
+            "KnownLock.cs",
+            "class KnownLock {\n  int F(int k) {\n    lock (this) { throw new InvalidOperationException(\"not yet implemented\"); }\n  }\n}\n",
+            true,
+        ),
+        (
+            "KnownGuarded.cs",
+            "class KnownGuarded {\n  int F(int k) {\n    if (k == 1) return 1;\n    throw new InvalidOperationException(\"to be implemented\");\n  }\n}\n",
             true,
         ),
         (

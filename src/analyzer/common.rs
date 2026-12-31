@@ -488,7 +488,7 @@ pub(crate) fn is_placeholder_message(n: Node<'_>, source: &str, generic: bool) -
                 return true;
             }
         }
-        generic && super::is_unwritten(&lower, &|| super::does_only(n, true).is_some())
+        generic && super::is_unwritten(&lower, 4, || super::does_only(n).is_some())
     })
 }
 

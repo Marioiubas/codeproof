@@ -6,7 +6,7 @@
 //! stands in, a whole `if` or loop where it is in the head:
 //!
 //! - an assertion, a `throw` or a call that fails by what it is given, around
-//!   that place, or something in the statement that always fails (`fail()`, an
+//!   that place, or something in the statement that fails (`fail()`, an
 //!   exit that is not zero): the assertion earns full credit;
 //! - another function that is given it, called there or named for something else
 //!   to call (`errors.forEach(this::report)`), be it one of the same file: that
@@ -17,6 +17,9 @@
 //!   assertion about it, which counts by itself;
 //! - nothing of this, so that it is only printed, logged, counted or left: the
 //!   failure is lost, and the assertion earns nothing.
+//!
+//! This only takes credit away: what a handler does itself was read before
+//! ([`Guarded::may_report`]), and what that refuses is not asked about here.
 
 use super::*;
 use crate::dataflow::helpers::js_callee_asserts;
@@ -37,8 +40,6 @@ struct Part {
     up: Option<usize>,
     /// What fails, in a statement.
     asks: bool,
-    /// It fails whatever it is given.
-    always: bool,
     /// A statement that runs one thing or another.
     branches: bool,
     /// The function it is in, by its start.
@@ -81,20 +82,16 @@ pub(super) struct Parts<'t> {
 
 /// Calls that only make a value of what they are given or are called on, or run
 /// a function for each part of it.
-const PLAIN: &str = "len str repr list tuple set dict frozenset sorted reversed sum min max any all bool int float format join map filter zip enumerate range iter isinstance type getattr dumps stringify keys values entries items string boolean number array from isarray isempty isnotempty isblank isnotblank empty size count length tostring tolist totypedarray toarray jointostring stream collect joining foreach each filternotnull flatmap mapnotnull trim strip lower upper replace split first last get at slice concat includes contains indexof some every reduce sort reverse find of aslist valueof getmessage getclass getname getsimplename append extend copy then catch finally allsettled resolve now time strftime isoformat runcatching getornull exceptionornull pop popleft appendleft let also apply run with oneach catch_unwind spawn unwrap_or unwrap_or_else unwrap_or_default map_err is_err is_ok err isnull nonnull";
+const PLAIN: &str = "len str repr list tuple set dict frozenset sorted reversed sum min max any all bool int float format join map filter zip enumerate range iter isinstance type getattr dumps stringify keys values entries items string boolean number array from isarray isempty isnotempty isblank isnotblank empty size count length tostring tolist totypedarray toarray jointostring stream collect joining foreach each filternotnull flatmap mapnotnull trim strip lower upper replace split first last get at slice concat includes contains indexof some every reduce sort reverse find of aslist valueof getmessage getclass getname getsimplename append copy then catch finally allsettled resolve now time strftime isoformat runcatching getornull exceptionornull pop popleft let also apply run with oneach catch_unwind spawn unwrap_or unwrap_or_else unwrap_or_default map_err is_err is_ok err isnull nonnull";
 /// Those of them that run a function they are given by its name.
 const RUNS: &str =
     "foreach each some every reduce then catch finally let also apply run with ifpresent";
 /// Those that may do so only when something asks for what they give.
 const LAZY: &str = "map filter flatmap mapnotnull oneach";
-/// Those that fail, whatever they are given.
-const ASKS: &str = "done next cb callback exit _exit exitprocess abort panic flunk iferror unreachable resume_unwind raise throw rethrow reject skip skiptest should verify expect";
-/// Those that do only by what they are given, and those of Kotlin.
-const BY_GIVEN: &str =
-    "checkstate checkargument checkthat adderror addfailure completeexceptionally unwrap";
-const KOTLIN_BY_GIVEN: &str = "check require checknotnull requirenotnull getorthrow";
-/// How the name of an assertion starts.
-const STARTS: [&str; 4] = ["assert", "expect_", "refute", "must_"];
+/// Those that fail, some of them only by what they are given.
+const ASKS: &str = "done next cb callback exit _exit exitprocess abort panic flunk iferror unreachable resume_unwind raise throw rethrow reject skip skiptest should verify expect checkstate checkargument checkthat adderror addfailure completeexceptionally unwrap";
+/// Those of Kotlin.
+const KOTLIN: &str = "error check require checknotnull requirenotnull getorthrow";
 
 /// The name of what is called, in full: Java and Ruby name the method alone.
 pub(super) fn called<'s>(n: Node<'_>, source: &'s str) -> Option<&'s str> {
@@ -128,11 +125,13 @@ pub(super) fn asks(n: Node<'_>, name: &str, r: &Reader<'_, '_>, voice: &Voice) -
     let (lower, last, family) = (name.to_ascii_lowercase(), last_of(name), r.family);
     let is = |all: &str| words(all).any(|w| w == last);
     // `AssertionError(e)` is one only where it is raised.
-    STARTS.iter().any(|w| last.starts_with(w)) && !last.starts_with("assertion")
+    (last.starts_with("assert") || last.starts_with("expect_")) && !last.starts_with("assertion")
         || matches!(root, "assert" | "expect" | "chai")
         || [".should", ".assert"].iter().any(|w| lower.contains(w))
         || is(ASKS)
-        || (family == Family::Kotlin && last == "error")
+        || (family == Family::Kotlin
+            && words(KOTLIN).any(|w| w == last)
+            && (last != "error" || lower == last))
         || (family == Family::JavaScript && js_callee_asserts(name))
         || lower == "t.error"
         || voice.names_failure(name)
@@ -231,7 +230,6 @@ impl<'t> Parts<'t> {
             "member_expression" => at.bare && tail(n, source).contains(".should."),
             _ => false,
         };
-        let mut always = asked;
         if let Some(name) = called(n, source) {
             let last = last_of(name);
             let exits = exits(n, name, source);
@@ -244,13 +242,7 @@ impl<'t> Parts<'t> {
             let plain = is(PLAIN, &last) || stored(n, source).is_some();
             let (mut given, now) = handed(n, source);
             given.retain(|name| !only_writes(name) && !is(PLAIN, &last_of(name)));
-            always = asked;
-            let by_given = |name: &str| {
-                let last = last_of(name);
-                is(BY_GIVEN, &last) || r.family == Family::Kotlin && is(KOTLIN_BY_GIVEN, &last)
-            };
-            let fails = |name: &&str| by_given(name) || asks(n, name, r, voice);
-            asked |= by_given(name) || now && given.iter().any(fails);
+            asked |= now && given.iter().any(|name| asks(n, name, r, voice));
             if !asked {
                 let known = plain || zero;
                 let all = given.into_iter().map(|name| (name, false));
@@ -284,7 +276,6 @@ impl<'t> Parts<'t> {
                     span: span(n),
                     up: self.open.last().copied(),
                     asks,
-                    always,
                     branches,
                     own: at.own,
                 });
@@ -366,10 +357,9 @@ impl<'f, 't> Follow<'f, 't> {
     pub(super) fn reaches(mut self, g: &Guarded<'t>) -> Reaches {
         let (f, handler) = (self.found, g.handler);
         let parts = &f.parts;
-        let mut asked = of(&parts.all, handler, NONE, |x| x.span.0).filter(|x| x.always);
-        // Ruby's `raise` is a name alone.
-        let mut fails = of(&f.fails, handler, NONE, |x| x.at);
-        if !g.any && (asked.any(|x| !(self.lost)(x.span.0)) || fails.any(|x| !(self.lost)(x.at))) {
+        // Known by its name: there is no more to read.
+        let by_name = g.does.is_some() && handler.0 == handler.1;
+        if by_name || !g.any && of(&f.reports, handler, NONE, |x| *x).any(|x| !(self.lost)(*x)) {
             return Reaches::Test;
         }
         let around = parts.around(g.by.0).map(|i| &parts.all[i]);

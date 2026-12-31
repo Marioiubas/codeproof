@@ -31,6 +31,8 @@ thread_local! {
     /// The functions that a failure is given to and that are not seen to fail by
     /// it: the first of each line.
     pub(super) static TOLD: RefCell<BTreeMap<usize, String>> = const { RefCell::new(BTreeMap::new()) };
+    /// The helpers of the file whose assertions only store that they fail.
+    pub(super) static STORING: RefCell<HashSet<String>> = RefCell::default();
 }
 
 /// Whether a call is given what runs after the test.
@@ -136,10 +138,9 @@ pub(super) fn is_bare(f: &Finding) -> bool {
     f.kind == FindingKind::AssertionlessTest && f.message.contains("no non-tautological")
 }
 
-/// Makes a doubt of the finding that a test has no assertion, where it calls a
-/// function of the file (`self.verify(2, total)`) whose assertion only stores
-/// that it fails, in what a hook names, or gives that back. What the test does
-/// with it is not judged, but for an assertion on it, which counts by itself.
+/// Makes a doubt of the finding that a test of Python or Java has no assertion,
+/// where it calls a function of the file (`self.verify(2, total)`) whose
+/// assertion only stores that it fails, in what a hook names.
 pub(super) fn doubt_callers(
     root: Node<'_>,
     source: &str,
@@ -149,36 +150,29 @@ pub(super) fn doubt_callers(
     let family = match language {
         Language::Python => Family::Python,
         Language::Java => Family::Java,
-        Language::Kotlin => Family::Kotlin,
-        Language::JavaScript | Language::TypeScript | Language::Tsx => Family::JavaScript,
         _ => return,
     };
     let lines = analysis.findings.iter().filter(|f| is_bare(f));
     let lines: HashSet<usize> = lines.map(|f| f.line).collect();
-    if lines.is_empty() {
-        return;
-    }
     let helpers = FileHelpers::default();
-    let reading = |body, helper| Inert::read(body, source, family, &helpers, helper);
+    let reading = |body| Inert::read(body, source, family, &helpers, false);
     let (mut storing, mut found) = (HashSet::new(), Vec::new());
     preorder_with(root, (), |n, ()| {
-        let line = n.start_position().row + 1;
-        let is_test = lines.contains(&line);
-        // `it("adds", () => { … })`
-        let call = (is_test && n.kind() == "call_expression").then_some(n);
-        let Some(body) = call.or_else(|| body_of(n, source)) else {
-            return Some(());
+        let body = n.child_by_field_name("body");
+        let Some(body) = body.filter(|_| is_function(n.kind())) else {
+            return (!lines.is_empty()).then_some(());
         };
-        if is_test {
+        let line = n.start_position().row + 1;
+        if lines.contains(&line) {
             found.push((line, body));
-        } else if reading(body, true).stores {
+        } else if reading(body).stores {
             let name = n.child_by_field_name("name");
             storing.extend(name.map(|name| node_text(name, source)));
         }
         None
     });
     found.retain(|(_, body)| {
-        let (inert, mut calls) = (reading(*body, false), false);
+        let (inert, mut calls) = (reading(*body), false);
         preorder_with(*body, (), |n, ()| {
             let name = callee(n).and_then(|c| words(tail(c, source)).last());
             calls |= name.is_some_and(|name| storing.contains(name)) && !inert.covers(n);
@@ -196,12 +190,27 @@ pub(super) fn doubt_callers(
     }
 }
 
-/// What a function, or a variable that is one, runs. Kotlin's grammar does not
-/// name it.
-fn body_of<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
-    let made = n.child_by_field_name("value");
-    let made = made.filter(|v| is_closure(*v, source));
-    let f = Some(n).filter(|n| is_function(n.kind())).or(made)?;
-    let last = || named(f).into_iter().rfind(|c| c.kind() == "function_body");
-    f.child_by_field_name("body").or_else(last)
+/// Notes that all that the helper with `body` asserts only stores that it fails.
+pub(super) fn note_storing(body: Node<'_>, source: &str) {
+    let mut around = std::iter::successors(Some(body), |n| n.parent()).take(3);
+    let name = around.find_map(|n| n.child_by_field_name("name"));
+    let name = name.map(|name| node_text(name, source).to_string());
+    STORING.with_borrow_mut(|all| all.extend(name));
+}
+
+/// Whether `n` is no more than a call of such a helper.
+pub(super) fn calls_storing(mut n: Node<'_>, source: &str) -> bool {
+    STORING.with_borrow(|all| {
+        let bare =
+            |n: Node<'_>| n.kind().starts_with("await") || n.kind() == "expression_statement";
+        while !all.is_empty()
+            && bare(n)
+            && let Some(of) = n.named_child(0)
+        {
+            n = of;
+        }
+        let name = callee(n).filter(|_| !all.is_empty());
+        let name = name.and_then(|c| words(tail(c, source)).last());
+        name.is_some_and(|name| all.contains(name))
+    })
 }

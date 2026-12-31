@@ -399,12 +399,20 @@ impl<'t> Idle<'t> {
             };
             callee(of).and_then(|class| short(class, source))
         });
+        // `load()` and `self.load()`, called or asserted themselves, are dropped
+        // whatever else the test does with the name, as before 1.0.0-rc.14.
+        let own = text.trim_start_matches("self.").trim_start_matches("cls.");
+        let head = source.get(n.start_byte()..made.start_byte()).unwrap_or("");
+        let itself = (!own.contains('.') && by.is_none())
+            && (made.kind() == "call_expression"
+                || n.named_child(0) == Some(made)
+                || ["", "self.assertTrue(", "self.assertIsNotNone("].contains(&head.trim_end()));
         let name = text.rsplit('.').next().unwrap_or(text);
         let known = match class {
             Some(class) => coroutines.contains(&format!("{class}.{name}")),
-            // Rust's methods are not kept apart from its functions.
             // `load = plain`, `def each(load)`: it has the name alone.
-            None if self.given.contains_key(text) => false,
+            None if !itself && self.given.contains_key(text) => false,
+            // Rust's methods are not kept apart from its functions.
             None if made.kind() == "call_expression" => {
                 coroutines.contains(text.trim_start_matches("self."))
             }
@@ -413,12 +421,9 @@ impl<'t> Idle<'t> {
         // `@patch("app.ready", return_value=True)` puts something else there,
         // as `monkeypatch.setattr(app, "ready", …)` and `app.ready = …` do.
         let patched = || {
-            let all = [
-                format!("{name}\""),
-                format!("{name}'"),
-                format!(".{name} = "),
-            ];
-            all.iter().any(|q| source.contains(q))
+            let ways = [".#\"", ".#'", "#\"", "#'", ".# = "];
+            let mut ways = ways.iter().take(if itself { 2 } else { 5 });
+            ways.any(|way| source.contains(&way.replace('#', name)))
         };
         if known && !patched() {
             match by {

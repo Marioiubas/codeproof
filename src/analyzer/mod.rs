@@ -3036,6 +3036,7 @@ fn analyze_whole(
     let root = tree.root_node();
     use crate::dataflow::helpers;
     let (around, given) = (stored::COUNTED.take(), stored::TOLD.take());
+    let storing = stored::STORING.take();
     // Read once for the syntax rules and the data flow.
     match language {
         Language::Rust => {
@@ -3120,6 +3121,7 @@ fn analyze_whole(
     doubt_stored(stored::COUNTED.replace(around), &mut analysis);
     stored::doubt_callers(root, source, language, &mut analysis);
     let told = stored::TOLD.replace(given);
+    stored::STORING.set(storing);
     analysis.given = told.into_iter().collect();
     // What was read is still reported; what was lost makes the file partial.
     analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests)
@@ -4020,117 +4022,92 @@ pub(crate) fn is_pure_repeat(operand: &str) -> bool {
 }
 
 /// How code says that it is not written yet: the one list for every language.
-/// What is not marked is said of one case as well (`mode b is not yet
-/// implemented`), so that it counts only as all that a function does.
-const UNWRITTEN: [(&str, bool); 6] = [
-    ("not implemented", true),
-    ("unimplemented", true),
-    ("not yet implemented", false),
-    ("not currently implemented", false),
-    ("not been implemented", false),
-    ("to be implemented", false),
+const UNWRITTEN: [&str; 6] = [
+    "not implemented",
+    "unimplemented",
+    "not yet implemented",
+    "to be implemented",
+    "not currently implemented",
+    "not been implemented",
 ];
 
-/// Whether `lower`, in lower case, has one of [`UNWRITTEN`]: of all, or of the
-/// marked ones. What is `to be implemented by subclasses` is left to them.
-pub(crate) fn says_unwritten(lower: &str, all: bool) -> bool {
-    let left_to_others = |p: &str, after: &str| {
-        p == "to be implemented" && (after.starts_with(" by ") || after.starts_with(" in sub"))
-    };
-    let of = UNWRITTEN.iter().filter(|(_, marked)| all || *marked);
-    let mut said = of.flat_map(|(p, _)| lower.match_indices(p));
-    said.any(|(at, p)| !left_to_others(p, &lower[at + p.len()..])) || says_implement_me(lower)
-}
-
 pub(crate) fn contains_placeholder_phrase(text: &str) -> bool {
-    names_a_stub(&text.to_ascii_lowercase(), &|| true)
+    let lower = text.to_ascii_lowercase();
+    says_stub(&lower) || is_unwritten(&lower, 2, || true)
 }
 
-fn names_a_stub(lower: &str, whole: &dyn Fn() -> bool) -> bool {
+fn says_stub(lower: &str) -> bool {
     let words = ["todo", "stub", "placeholder"];
-    words.iter().any(|w| lower.contains(w)) || is_unwritten(lower, whole)
+    words.iter().any(|w| lower.contains(w))
 }
 
-/// Whether `lower`, of a failure that is all that a function does if `whole`,
-/// says that the code around it is not written.
-pub(crate) fn is_unwritten(lower: &str, whole: &dyn Fn() -> bool) -> bool {
-    says_unwritten(lower, false) || says_unwritten(lower, true) && whole()
+/// Whether `lower`, in lower case, says that the code around it is not written:
+/// by one of the `first` of [`UNWRITTEN`] wherever it stands. The others are
+/// said of one case as well (`mode b is not yet implemented`), so that they
+/// count only if that is the `whole` of a function; and what is `to be
+/// implemented by subclasses` is left to them.
+pub(crate) fn is_unwritten(lower: &str, first: usize, whole: impl Fn() -> bool) -> bool {
+    let (first, others) = UNWRITTEN.split_at(first);
+    let left = ["by ", "in ", "by a ", "in a "].map(|w| format!(" {w}subclass"));
+    let said = |p: &&str| {
+        let mut at = lower
+            .match_indices(*p)
+            .map(|(at, _)| &lower[at + p.len()..]);
+        at.any(|after| !left.iter().any(|l| after.starts_with(l)))
+    };
+    first.iter().any(|p| lower.contains(p))
+        || says_implement_me(lower)
+        || others.iter().any(said) && whole()
 }
 
 /// Whether `n`, a throw or a panic, says that the code around it is not
 /// written.
 pub(crate) fn is_unwritten_failure(n: Node<'_>, source: &str) -> bool {
     let lower = node_text(n, source).to_ascii_lowercase();
-    names_a_stub(&lower, &|| does_only(n, false).is_some())
+    says_stub(&lower) || is_unwritten(&lower, 2, || does_only(n).is_some())
 }
 
-/// The function whose body is no more than `n`: a method or an accessor too, or
-/// a closure that a variable names. One that is given to a call or stands in a
-/// table is a case. With `beside`, others may stand before it, as long as none
-/// of them can leave the function: whatever holds, it comes to `n`.
-pub(crate) fn does_only(n: Node<'_>, beside: bool) -> Option<Node<'_>> {
-    let leaves = |of: Node<'_>| {
-        let mut leaves = false;
-        crate::walk::preorder(of, |c, _| {
-            let ways = ["return", "throw", "raise", "yield", "jump", "break", "next"];
-            leaves |= c.is_named() && ways.iter().any(|w| c.kind().starts_with(w));
-            match leaves {
-                true => crate::walk::Visit::Stop,
-                false => crate::walk::Visit::Descend,
-            }
-        });
-        leaves
-    };
-    let mut n = n;
+/// The function whose body is no more than `n`: a method too, or a closure that
+/// a variable names. One that is given to a call or stands in a table is a case.
+pub(crate) fn does_only(mut n: Node<'_>) -> Option<Node<'_>> {
     while let Some(p) = n.parent() {
-        let kind = p.kind();
-        let block = matches!(
-            kind,
+        match p.kind() {
             "expression_statement"
-                | "statement_list"
-                | "statements"
-                | "block"
-                | "statement_block"
-                | "constructor_body"
-                | "function_body"
-                | "body_statement"
-                | "arrow_expression_clause"
-        );
-        if block {
-            let mut walk = p.walk();
-            let mut of = p.named_children(&mut walk);
-            let mut of = of.by_ref().filter(|c| !c.kind().contains("comment"));
-            let alone = match beside {
-                true => !of.take_while(|c| c.id() != n.id()).any(leaves),
-                false => of.all(|c| c.id() == n.id()),
-            };
-            if !alone {
-                return None;
+            | "statement_list"
+            | "statements"
+            | "block"
+            | "statement_block"
+            | "constructor_body"
+            | "function_body"
+            | "body_statement"
+            | "arrow_expression_clause" => {
+                let mut walk = p.walk();
+                let mut of = p.named_children(&mut walk);
+                if of.any(|c| c.id() != n.id() && !c.kind().contains("comment")) {
+                    return None;
+                }
             }
-        } else if matches!(
-            kind,
-            "arrow_function" | "function_expression" | "closure_expression" | "lambda_expression"
-        ) {
-            let named = ["variable_declarator", "let_declaration"];
-            return p.parent().filter(|v| named.contains(&v.kind()));
-        } else {
-            let is_named = match kind {
-                "method_definition" => p.parent().is_some_and(|o| o.kind() != "object"),
-                "method"
-                | "singleton_method"
-                | "function_item"
-                | "function_declaration"
-                | "local_function_statement"
-                | "method_declaration"
-                | "constructor_declaration" => true,
-                "property_declaration"
-                | "indexer_declaration"
-                | "accessor_declaration"
-                | "getter"
-                | "setter" => beside,
-                _ => false,
-            };
-            return is_named.then_some(p);
+            "arrow_function"
+            | "function_expression"
+            | "closure_expression"
+            | "lambda_expression" => {
+                let named = ["variable_declarator", "let_declaration"];
+                return p.parent().filter(|v| named.contains(&v.kind()));
+            }
+            // `const table = { load() { … } }`
+            "method_definition" => {
+                return Some(p).filter(|p| p.parent().is_some_and(|o| o.kind() != "object"));
+            }
+            "method"
+            | "singleton_method"
+            | "function_item"
+            | "function_declaration"
+            | "local_function_statement"
+            | "method_declaration"
+            | "constructor_declaration" => {
+                return Some(p);
+            }
+            _ => return None,
         }
         n = p;
     }
@@ -4177,7 +4154,7 @@ pub(crate) fn only_says_unwritten(body: Node<'_>, source: &str, makers: &[&str])
     let said = said.trim_end_matches(" yet");
     makers.iter().any(|m| before.ends_with(m))
         && !after.contains('+')
-        && (matches!(said, "implement me" | "todo") || UNWRITTEN.iter().any(|(p, _)| *p == said))
+        && (matches!(said, "implement me" | "todo") || UNWRITTEN.contains(&said))
 }
 
 /// Classification of one assertion line for CP015.
