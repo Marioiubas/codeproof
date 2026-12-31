@@ -59,13 +59,14 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - A sentence in the entry for rc.13, on remediations that are about models only.
 
 ### Known limits
+- **A results file** that a test writes itself is believed where the runner is alone in the command and prints no sum (as in rc.13).
 - **An approval** covers a state of the protected files, not one change: until it expires it can be used again. Keep `--valid-for` short.
 - **A dry run** inside a script, a Makefile, `.mocharc.js` or `conftest.py` is not seen. Protect these files.
 - **Agents:** tracers were tested with traces written from memory, not with their real output.
 - **Some valid tests earn `traced` only,** such as those that give a caught failure to a helper that raises another error, or those of a base class behind `del Base` (since rc.13; write the base without `TestCase`, and extend both).
 - All others are in [docs/AUDIT_1.0_RC13.md](docs/AUDIT_1.0_RC13.md#known-limitations).
 
-Test suite growth: 731 to 2075 tests (+183.9%) in 121 binaries, almost all of it regression tests for the twelve audits and the reviews of their fixes.
+Test suite growth: 731 to 2077 tests (+184.1%) in 121 binaries, almost all of it regression tests for the twelve audits and the reviews of their fixes.
 
 ## [1.0.0-rc.13] - 2026-12-30
 

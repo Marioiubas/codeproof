@@ -131,12 +131,12 @@ The two of the joined branch: tests behind `del Base` that a subclass had emptie
 counted (S5, below), and a command that only sets up (`uv sync`) before the run made
 a results file count of a run that had ended early.
 
-**One check of the last round was not made.** The permission rules refused the
-reviewer's scripts that attack the fix for set-up commands (a run that ends early and
-leaves a results file that says "passed"). They were not run in another way. That fix
-rests on its regression tests, on a review by reading, which found one more form of
-the defect, and on a comparison of 16 healthy commands with rc.13. The last small
-changes, after the second round of the joined branch, were not reviewed again.
+The fix for the second one was then attacked with 107 forms of a command beside the
+run, in 6 positions and 6 modes (3,852 comparisons with rc.13): none was judged more
+kindly, and no healthy one was refused. The permission rules had refused these scripts
+at first; they ran after the owner of the project allowed them. In them the run itself
+was always a plain call of pytest. The last small changes, to Rust's `debug_assert!`
+and to traces of one span, were made after the last reviews and not reviewed again.
 
 All of these are closed. **Nearly every one was in code that judged something more
 kindly than rc.13 did.** So from the middle of the work on, one rule held for all
@@ -180,6 +180,10 @@ finding above closes them.
   ([list](EVIDENCE_INTEGRITY.md#what-to-protect)).
 - `robot --dryrun --name --nodryrun` and `pytest --dry-run=false` are not taken for
   dry runs.
+- **A test that writes the results file itself** and then ends the process with 0 is
+  believed where the runner is alone in the command and prints no sum: the file is all
+  there is. rc.13 did the same. Review changes of tests that write such a file, or
+  leave out `[project] results` with pytest: then it has to print its sum.
 - A project without requirements in which a program prints `3 passed` without a
   test counts as one in which tests ran.
 

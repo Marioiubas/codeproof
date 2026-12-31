@@ -37,6 +37,8 @@ The runner's own sum decides. A single line that says `ok` counts only where the
 
 A runner that prints nothing at all, or writes its results only to a file that is not in `[project] results`, cannot be judged by this.
 
+A results file is believed for what it says. Code under test, or a test, that writes that file itself and then ends the process with 0 is not noticed where the runner is the only program of the command and nothing else tells how the run ended. Review changes of tests that write a results file, protect them, or leave out `results` with pytest: then it has to print its sum.
+
 **Limits.** What a run without tests says only in a language, or in files that overrule each other, is not interpreted. If nothing in the output tells, such a run is believed:
 
 - A `Makefile` is not read: a recipe that does nothing (`@true`, `@echo ok`, one that is commented out), `MAKEFLAGS += -n`, a `SHELL` that runs nothing, `PYTEST_ADDOPTS` that it exports. Nor is `MAKEFLAGS` in the environment. `make -s` does not say that it had nothing to do, and a recipe `$(MAKE) -C docs test` without `@` is printed, which counts as other output beside the answer of that `make`.
