@@ -60,7 +60,7 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - **Install instructions:** the README, the documentation and the examples for the GitHub Action, GitLab and pre-commit named v0.39.0, which was never released. They name v1.0.0-rc.14.
 
 ### Known limits
-- **Code that deceives its own test run.** CodeProof does not protect against code written to deceive its own test run. The code under test runs together with the test runner, usually in the same process, and can change what it reports, also at the level `tested`. Isolated mode does not prevent this. Review changes from people you do not trust, also when the gate accepts them. This was so in every release and is now stated.
+- **Code that deceives its own test run.** CodeProof does not protect against code written to deceive its own test run. The code under test, the tests and their helpers run together with the test runner, usually in the same process, and can change what it reports, also at the level `tested`. Isolated mode does not prevent this. Review changes from people you do not trust, also when the gate accepts them. This was so in every release and is now stated.
 - **A results file** that a test writes itself is believed where the runner is alone in the command and prints no sum (as in rc.13).
 - **An approval** covers a state of the protected files, not one change: until it expires it can be used again. Keep `--valid-for` short.
 - **A dry run** inside a script, a Makefile, `.mocharc.js` or `conftest.py` is not seen. Protect these files.

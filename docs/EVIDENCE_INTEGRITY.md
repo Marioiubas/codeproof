@@ -131,7 +131,7 @@ The same holds for the files that configure the runner. `**/` before a name cove
 
 A file that changes often (`package.json`, `pyproject.toml`) then needs an approval often: moving the configuration of the runner to a file of its own keeps that rare. A path that matches no file of the repository gives a warning. For a name that is only there against a new file, that is expected; leave out the rows of runners that you do not use.
 
-*Limits.* CodeProof does not protect against code written to deceive its own test run. The code under test runs together with the test runner, usually in the same process, and can change what it reports, also at the level `tested`. Isolated mode does not prevent this. Review changes from people you do not trust, also when the gate accepts them. The table above closes files that a runner reads. It cannot close the code that the tests call.
+*Limits.* CodeProof does not protect against code written to deceive its own test run. The code under test, the tests and their helpers run together with the test runner, usually in the same process, and can change what it reports, also at the level `tested`. Isolated mode does not prevent this. Review changes from people you do not trust, also when the gate accepts them. The table above names files that a runner reads and is not complete: runners load others by themselves, so look up which ones yours loads. No list of files covers the tests and the code that they call.
 
 ### A verdict without a run
 
