@@ -131,6 +131,8 @@ The same holds for the files that configure the runner. `**/` before a name cove
 
 A file that changes often (`package.json`, `pyproject.toml`) then needs an approval often: moving the configuration of the runner to a file of its own keeps that rare. A path that matches no file of the repository gives a warning. For a name that is only there against a new file, that is expected; leave out the rows of runners that you do not use.
 
+*Limits.* CodeProof does not protect against code written to deceive its own test run. The code under test runs together with the test runner, usually in the same process, and can change what it reports, also at the level `tested`. Isolated mode does not prevent this. Review changes from people you do not trust, also when the gate accepts them. The table above closes files that a runner reads. It cannot close the code that the tests call.
+
 ### A verdict without a run
 
 `software.verification` is the verdict of `verify`. If no test ran for it (`--skip-tests`, or a project without a test command before 1.0.0-rc.14), it is about the source alone, and converted evidence has it as `static`, not `observed` (1.0.0-rc.14). The gate warns of such a verdict that passed, also in a report of an earlier release. Under strict acceptance it is unresolved where a rule, or `require_all_checks_pass`, relies on it. A policy that wants no more than the source says so:

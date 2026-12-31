@@ -37,6 +37,7 @@ Current as of 1.0.0-rc.14. Every claim below cites the tests that check it (`Tes
 
 ## 5. Remaining Trust Boundaries
 
+- **Code that deceives its own test run.** CodeProof does not protect against code written to deceive its own test run. The code under test runs together with the test runner, usually in the same process, and can change what it reports, also at the level `tested`. Isolated mode does not prevent this. Review changes from people you do not trust, also when the gate accepts them. Untested: this states what CodeProof does not do.
 - `trusted_local` executes build/test code under the OS user's permissions. Never run `verify` (without `--skip-tests`) or `mutate` on untrusted PRs in `trusted_local` mode or privileged `pull_request_target` workflows. Untested: a statement of the mode's scope, not a mechanism.
 - `isolated` mode relies on host container daemon isolation (rootless Podman or Docker Engine); Ed25519 signing prevents post-hoc artifact tampering rather than defending against an already-compromised CI host during report generation. Untested: what the design relies on, not a mechanism of CodeProof.
 

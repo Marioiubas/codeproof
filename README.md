@@ -297,6 +297,8 @@ These levels describe empirical evidence from observed runs. None of them, inclu
 
 ---
 
+**Limit:** CodeProof does not protect against code written to deceive its own test run. The code under test runs together with the test runner, usually in the same process, and can change what it reports, also at the level `tested`. Isolated mode does not prevent this. Review changes from people you do not trust, also when the gate accepts them.
+
 ## Quickstart & Common Recipes
 
 ```bash
