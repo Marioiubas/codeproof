@@ -1077,7 +1077,7 @@ fn is_bare_stub(throw: Node<'_>, source: &str) -> bool {
     matches!(
         class,
         Some("NotImplementedError" | "NotImplementedException")
-    ) && super::does_only(throw).is_some_and(|f| f.kind() != "method_definition")
+    ) && super::does_only(throw, false).is_some_and(|f| f.kind() != "method_definition")
 }
 
 /// What is said of an assertion that holds for a promise whatever it gives.

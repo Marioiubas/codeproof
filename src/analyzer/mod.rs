@@ -4059,16 +4059,26 @@ pub(crate) fn is_unwritten(lower: &str, whole: &dyn Fn() -> bool) -> bool {
 /// written.
 pub(crate) fn is_unwritten_failure(n: Node<'_>, source: &str) -> bool {
     let lower = node_text(n, source).to_ascii_lowercase();
-    names_a_stub(&lower, &|| is_whole_body(n))
+    names_a_stub(&lower, &|| does_only(n, false).is_some())
 }
 
-fn is_whole_body(n: Node<'_>) -> bool {
-    does_only(n).is_some()
-}
-
-/// The function whose body is no more than `n`: a method too, or a closure that
-/// a variable names. One that is given to a call or stands in a table is a case.
-pub(crate) fn does_only(n: Node<'_>) -> Option<Node<'_>> {
+/// The function whose body is no more than `n`: a method or an accessor too, or
+/// a closure that a variable names. One that is given to a call or stands in a
+/// table is a case. With `beside`, others may stand before it, as long as none
+/// of them can leave the function: whatever holds, it comes to `n`.
+pub(crate) fn does_only(n: Node<'_>, beside: bool) -> Option<Node<'_>> {
+    let leaves = |of: Node<'_>| {
+        let mut leaves = false;
+        crate::walk::preorder(of, |c, _| {
+            let ways = ["return", "throw", "raise", "yield", "jump", "break", "next"];
+            leaves |= c.is_named() && ways.iter().any(|w| c.kind().starts_with(w));
+            match leaves {
+                true => crate::walk::Visit::Stop,
+                false => crate::walk::Visit::Descend,
+            }
+        });
+        leaves
+    };
     let mut n = n;
     while let Some(p) = n.parent() {
         let kind = p.kind();
@@ -4085,8 +4095,14 @@ pub(crate) fn does_only(n: Node<'_>) -> Option<Node<'_>> {
                 | "arrow_expression_clause"
         );
         if block {
-            let mut of = (0..p.named_child_count()).filter_map(|i| p.named_child(i));
-            if of.any(|c| c.id() != n.id() && !c.kind().contains("comment")) {
+            let mut walk = p.walk();
+            let mut of = p.named_children(&mut walk);
+            let mut of = of.by_ref().filter(|c| !c.kind().contains("comment"));
+            let alone = match beside {
+                true => !of.take_while(|c| c.id() != n.id()).any(leaves),
+                false => of.all(|c| c.id() == n.id()),
+            };
+            if !alone {
                 return None;
             }
         } else if matches!(
@@ -4105,6 +4121,11 @@ pub(crate) fn does_only(n: Node<'_>) -> Option<Node<'_>> {
                 | "local_function_statement"
                 | "method_declaration"
                 | "constructor_declaration" => true,
+                "property_declaration"
+                | "indexer_declaration"
+                | "accessor_declaration"
+                | "getter"
+                | "setter" => beside,
                 _ => false,
             };
             return is_named.then_some(p);
