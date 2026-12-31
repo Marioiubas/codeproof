@@ -78,18 +78,22 @@ pub(crate) fn of_module<'s>(assignment: Node<'_>, source: &'s str) -> Option<(&'
     Some((name, module_of(right, source)?))
 }
 
-/// The block of an `if TYPE_CHECKING:`, which holds in no run: it tells the
-/// type checker of what is written elsewhere.
+/// The block of an `if TYPE_CHECKING:`, or the `else` of its opposite, which
+/// holds in no run: it tells the type checker of what is written elsewhere.
 pub(crate) fn only_for_types<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
     if n.kind() != "if_statement" {
         return None;
     }
-    let c = n.child_by_field_name("condition")?;
+    let mut c = n.child_by_field_name("condition")?;
+    let mut never = "consequence";
+    if c.kind() == "not_operator" {
+        (c, never) = (c.child_by_field_name("argument")?, "alternative");
+    }
     // `t.TYPE_CHECKING`, of `import typing as t`.
     let of_module = c.child_by_field_name("object").map(|o| o.kind()) == Some("identifier");
     let text = node_text(c, source).trim();
     let is = text == "TYPE_CHECKING" || of_module && text.ends_with(".TYPE_CHECKING");
-    n.child_by_field_name("consequence").filter(|_| is)
+    n.child_by_field_name(never).filter(|_| is)
 }
 
 /// The names a file imports from the libraries, wherever it does so.

@@ -7,7 +7,7 @@ use crate::analyzer::ScannedFile;
 use crate::language::Language;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::LazyLock;
 
 fn regex(pattern: &str) -> Regex {
@@ -99,12 +99,9 @@ impl GoRun {
             LazyLock::new(|| regex(r#"(?:^|\s)--?tags[= ]\s*(?:"([^"]*)"|'([^']*)'|(\S+))"#));
         static COUNT: LazyLock<Regex> =
             LazyLock::new(|| regex(r#"(?:^|\s)--?(?:test\.)?count[= ]\s*["']?(\d+)"#));
-        let kept = kept_settings();
-        let is_kept = |v: &str| kept.lines().any(|l| l.starts_with(v));
         let elsewhere = ["GOOS", "GOARCH"].iter().any(|v| {
             std::env::var_os(v).is_some_and(|v| !v.is_empty())
                 || command.is_some_and(|c| c.contains(v))
-                || is_kept(v)
         });
         let unknown = Self {
             elsewhere,
@@ -131,8 +128,7 @@ impl GoRun {
         let run = PACKAGES.replace_all(run, " ");
         let set = std::env::var("GOFLAGS").unwrap_or_default();
         let other = elsewhere || command.contains("GOFLAGS");
-        let tagged = set.contains("tags") || is_kept("GOFLAGS") && kept.contains("tags");
-        if runs(&run) != 1 || other || run.contains(['$', '`']) || tagged {
+        if runs(&run) != 1 || other || run.contains(['$', '`']) || set.contains("tags") {
             return unknown;
         }
         let tags = TAGS
@@ -315,19 +311,6 @@ impl GoRun {
         let (any, all, _) = open.pop()?;
         or(any, all)
     }
-}
-
-/// The settings that `go env -w` keeps in a file, a line for each.
-fn kept_settings() -> String {
-    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
-    let home = || std::env::home_dir().unwrap_or_default();
-    let apart = || home().join("Library/Application Support");
-    let config = var("XDG_CONFIG_HOME").or_else(|| var("APPDATA"));
-    let config = config.unwrap_or_else(|| home().join(".config"));
-    let all = [config, apart()].map(|d| d.join("go/env"));
-    let mut all = var("GOENV").into_iter().chain(all);
-    let text = all.find_map(|p| crate::earlier::read_text(&p, 1 << 16));
-    text.unwrap_or_default()
 }
 
 /// Of the Go files of a project, those that are built under a condition of

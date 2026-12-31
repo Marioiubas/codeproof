@@ -217,10 +217,6 @@ pub struct Parked {
     pub classes: BTreeMap<String, Option<Class>>,
     /// Functions of no class. Pytest's fixtures are among them, as `@name`.
     pub functions: Named,
-    /// Go: those that skip and are in a file for this system alone; methods
-    /// after a dot.
-    #[serde(default)]
-    here: BTreeSet<String>,
     /// The hooks and fixtures that run for every test.
     pub always: BTreeSet<String>,
     /// The paths that the tests, hooks and classes of the file name.
@@ -853,38 +849,6 @@ impl Parked {
         }
     }
 
-    /// Go: notes that what a file defines is there on this system, and others
-    /// may have something else.
-    pub fn here(&mut self) {
-        let functions = self.functions.ways.iter().map(|(n, way)| (n.clone(), way));
-        let methods = self.classes.values().flatten();
-        let methods = methods.flat_map(|c| &c.methods.ways);
-        let methods = methods.map(|(n, way)| (format!(".{}", bare(n)), way));
-        let skip = functions
-            .chain(methods)
-            .filter(|(_, way)| way.skips.is_some());
-        self.here = skip.map(|(name, _)| name).collect();
-        if let Some(other) = &mut self.external {
-            other.here();
-        }
-    }
-
-    /// Go: the functions that always skip on every system.
-    pub fn parking_anywhere(&self) -> BTreeSet<String> {
-        let mut all = self.clone();
-        self.here.iter().for_each(|n| all.functions.undecided(n));
-        all.parking()
-    }
-
-    /// Go: whether `name`, which skips here, may do more on other systems, as
-    /// `if runtime.GOOS != "windows" { t.Skip() }` says of itself.
-    pub fn skips_here(&self, name: &str, anywhere: impl Fn() -> bool) -> bool {
-        match name.starts_with('.') {
-            true => self.here.contains(name),
-            false => !(self.here.is_empty() || anywhere()),
-        }
-    }
-
     fn is_within(&self, all: &Self) -> bool {
         let class = |(name, own): (&String, &Option<Class>)| match (own, all.classes.get(name)) {
             (_, Some(None)) => true,
@@ -897,7 +861,6 @@ impl Parked {
         };
         self.classes.iter().all(class)
             && self.functions.is_within(&all.functions)
-            && self.here.is_subset(&all.here)
             && self.always.is_subset(&all.always)
             && match (&self.external, &all.external) {
                 (Some(own), Some(all)) => own.is_within(all),
@@ -929,7 +892,6 @@ impl Parked {
             }
         }
         self.functions.extend(&other.functions);
-        self.here.extend(other.here.iter().cloned());
         self.always.extend(other.always.iter().cloned());
         if let Some(other) = &other.external {
             self.external.get_or_insert_default().extend(other);
@@ -1075,8 +1037,7 @@ impl Parked {
     fn prune(&mut self, language: Language) {
         let calls = |w: &Way| {
             w.calls.iter().any(|c| match c {
-                // Go: of the package.
-                To::Function(path) => language == Language::Go || !path.starts_with(':'),
+                To::Function(path) => !path.starts_with(':'),
                 _ => true,
             })
         };

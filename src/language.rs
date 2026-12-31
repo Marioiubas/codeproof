@@ -329,10 +329,7 @@ pub(crate) type Builds = [Has; 2];
 /// for the one this runs on ([`crate::analyzer::setup::FileSetup::host`]);
 /// features and names of the project's own are not looked up.
 pub(crate) fn rust_builds<S: AsRef<str>>(attrs: &[S]) -> Builds {
-    builds(attrs, crate::analyzer::setup::current().host)
-}
-
-fn builds<S: AsRef<str>>(attrs: &[S], host: &str) -> Builds {
+    let host = crate::analyzer::setup::current().host;
     let mut out = Builds::default();
     for a in attrs {
         // `#![cfg(test)]` at the top of a file.
@@ -351,17 +348,6 @@ fn builds<S: AsRef<str>>(attrs: &[S], host: &str) -> Builds {
         }
     }
     out
-}
-
-/// Whether a build has the statement that `#[cfg(…)]` is written on, where all
-/// say the same. One for another system is there on that: a test that checks
-/// something only on Windows is no empty one.
-pub(crate) fn rust_cfg_holds(attr: &str) -> Option<bool> {
-    match builds(&[attr], "") {
-        [Has::Yes, Has::Yes] => Some(true),
-        [Has::No, Has::No] => Some(false),
-        _ => None,
-    }
 }
 
 fn cfg_of(attr: &str) -> Option<CfgPred> {
@@ -415,11 +401,12 @@ fn settled(option: &str, os: &str) -> Option<bool> {
     let family = if cfg!(windows) { "windows" } else { "unix" };
     match option.split_once('=') {
         None if matches!(option, "true" | "false") => Some(option == "true"),
+        _ if os.is_empty() => None,
         // Miri takes a command of its own.
-        None if option == "miri" => Some(crate::analyzer::setup::current().miri),
-        None if !os.is_empty() && matches!(option, "unix" | "windows") => Some(option == family),
-        Some(("target_os", is)) if !os.is_empty() => Some(is.trim_matches('"') == os),
-        Some(("target_family", is)) if !os.is_empty() => Some(is.trim_matches('"') == family),
+        None if option == "miri" => Some(false),
+        None if matches!(option, "unix" | "windows") => Some(option == family),
+        Some(("target_os", is)) => Some(is.trim_matches('"') == os),
+        Some(("target_family", is)) => Some(is.trim_matches('"') == family),
         _ => None,
     }
 }

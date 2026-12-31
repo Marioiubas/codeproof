@@ -179,7 +179,7 @@ fn is_specification<'t>(function: Node<'t>, fam: &Links<'t>, source: &str) -> bo
 pub(super) fn is_for_types<'t>(function: Node<'t>, fam: &Links<'t>, source: &str) -> bool {
     fam.ancestors(function).any(|a| {
         crate::dataflow::py_names::only_for_types(a, source)
-            .is_some_and(|b| b.end_byte() >= function.end_byte())
+            .is_some_and(|b| b.byte_range().contains(&function.start_byte()))
     })
 }
 

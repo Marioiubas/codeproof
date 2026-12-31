@@ -56,10 +56,6 @@ pub struct FileSymbols {
     /// Names of the functions and methods the file defines.
     pub defined: BTreeSet<String>,
     pub imports: Vec<Import>,
-    /// C#: those of them that all files of the project have: `global using
-    /// Assert = Xunit.Assert;`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub globals: Vec<Import>,
     /// Java: the `package` declaration. Go: the `package` clause.
     pub package: Option<String>,
     /// Java: capitalized names the file mentions, the classes of its own
@@ -1005,9 +1001,6 @@ fn csharp_node(
                     line,
                 },
             };
-            if kids.iter().any(|c| c.kind() == "global") && (alias.is_some() || is_static) {
-                s.globals.push(imp.clone());
-            }
             s.imports.push(imp);
         }
         _ => {}

@@ -223,12 +223,8 @@ pub(crate) struct Def {
     pub span: (u32, u32),
     /// The line it starts on.
     pub line: u32,
-    /// Java, Kotlin, C#: the types of its parameters, by which overloads are
-    /// told apart.
-    pub types: String,
-    /// C#: a call of it is left out unless this is defined
-    /// (`[Conditional("CHECKS")]`), or one of several.
-    pub only_with: String,
+    /// It says that it does not check: it skips the test, raises or fails.
+    pub stops: bool,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -337,8 +333,6 @@ pub struct Defs {
     pub(crate) unnamed: Vec<u32>,
     /// Ruby: it includes a module in every example group.
     pub(crate) everywhere: bool,
-    /// C#: what it defines: `#define CHECKS`.
-    pub(crate) defines: BTreeSet<String>,
     /// Go: it says under which condition it is built. [`Defs::on_some`] is for
     /// who does not know that it is.
     pub(crate) conditional: bool,
@@ -670,8 +664,23 @@ fn leaves_as_is(family: Family, text: &str) -> bool {
     }
 }
 
-/// Between the names that each leave a call in: [`Def::only_with`].
-pub(crate) const EITHER: &str = "` or `";
+/// Whether one of the first statements of a function skips the test, raises or
+/// fails: `def check(*_): pytest.skip("not here")`.
+fn stops(mut body: Node<'_>, source: &str) -> bool {
+    if let Some(all) = body.named_child(0).filter(|c| c.kind() == "statement_list") {
+        body = all;
+    }
+    let ends = "skip Skip Skipf SkipNow skipTest fail Fatal Fatalf FailNow panic panic! compile_error! unimplemented! todo!";
+    let mut w = body.walk();
+    let runs = |s: &Node<'_>| s.kind() != "return_statement";
+    let mut first = body.named_children(&mut w).take(8).take_while(runs);
+    first.any(|s| {
+        let text = node_text(s, source);
+        let callee = text.split(['(', ' ', '\n']).next().unwrap_or("");
+        let last = callee.rsplit(['.', ':']).next().unwrap_or("");
+        matches!(callee, "raise" | "throw") || ends.split(' ').any(|e| e == last)
+    })
+}
 
 /// Rust: whether only a build for tests has something. Whatever its file is,
 /// it is no code under test.
@@ -822,12 +831,6 @@ impl Defs {
                 .any(|l| l.starts_with("//go:build") || l.starts_with("// +build"))
         };
         d.conditional = family == Family::Go && built();
-        if family == Family::CSharp {
-            let all = source
-                .lines()
-                .filter_map(|l| l.trim().strip_prefix("#define "));
-            d.defines = all.map(|name| name.trim().to_string()).collect();
-        }
         // Of what is handed over, functions: a variable is none of them.
         let functions: BTreeSet<String> = (d.scopes.iter())
             .flat_map(|s| s.names.keys().cloned())
@@ -860,38 +863,15 @@ impl Defs {
         self.scopes.iter_mut().for_each(|s| s.unclear = true);
     }
 
+    /// The names of functions that skip the test, or fail.
+    pub(crate) fn stopping(&self) -> impl Iterator<Item = &String> {
+        let stops = |ids: &[u32]| ids.iter().any(|d| self.defs[*d as usize].stops);
+        let all = self.scopes.iter().flat_map(|s| &s.names);
+        all.filter(move |(_, ids)| stops(ids)).map(|(name, _)| name)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.defs.is_empty() && self.scopes.iter().all(|s| s.types.is_empty())
-    }
-}
-
-/// The types of parameters, as written: `Order,int`.
-fn types_of(params: Option<Node<'_>>, source: &str) -> String {
-    let mut out = String::new();
-    let mut w = params.map(|p| p.walk());
-    let all = params.zip(w.as_mut()).map(|(p, w)| p.named_children(w));
-    for p in all.into_iter().flatten().take(64) {
-        let own = p.child_by_field_name("type").map(|t| node_text(t, source));
-        let own = own.or_else(|| Some(node_text(p, source).split_once(':')?.1));
-        out.extend(
-            own.into_iter()
-                .flat_map(str::chars)
-                .filter(|c| !c.is_whitespace()),
-        );
-        out.push(',');
-    }
-    out
-}
-
-/// C#: what has to be defined for a call of this method to be compiled,
-/// `DEBUG` and `TRACE` apart, which a build for tests has.
-fn only_with(family: Family, notes: &[&str]) -> String {
-    let own = notes.iter().filter(|_| family == Family::CSharp);
-    let asked = own.flat_map(|t| t.split("Conditional(\"").skip(1));
-    let asked: Vec<&str> = asked.filter_map(|t| t.split('"').next()).collect();
-    match asked.iter().any(|on| matches!(*on, "DEBUG" | "TRACE")) {
-        true => String::new(),
-        false => asked.join(EITHER),
     }
 }
 
@@ -1708,7 +1688,7 @@ impl<'s> Reader<'s> {
             builds: self.builds(at, &notes),
             span: body.map_or((0, 0), |_| (n.start_byte() as u32, n.end_byte() as u32)),
             line: n.start_position().row as u32 + 1,
-            only_with: only_with(self.family, &notes),
+            stops: body.is_some_and(|b| stops(b, self.source)),
             ..Def::default()
         };
         if let Some(name) = name.map(str::to_string) {
@@ -1902,7 +1882,7 @@ impl<'s> Reader<'s> {
                 let never = super::py_names::only_for_types(n, self.source);
                 self.never = never.map(|b| b.id()).or(self.never);
             }
-            "block" if self.never == Some(n.id()) => return None,
+            "block" | "else_clause" | "elif_clause" if self.never == Some(n.id()) => return None,
             "global_statement" | "nonlocal_statement" => {
                 let mut w = n.walk();
                 let names = n.named_children(&mut w).map(|c| self.text(c).to_string());
@@ -2638,11 +2618,9 @@ impl<'s> Reader<'s> {
                         (least, least)
                     }
                 });
-                let types = types_of(n.child_by_field_name("parameters"), self.source);
                 if let Some(d) = self.last(inner) {
                     d.returns = returns;
                     d.takes = takes;
-                    d.types = types;
                 }
                 down.scope = inner;
             }
@@ -2797,10 +2775,8 @@ impl<'s> Reader<'s> {
                         body.strip_prefix('=').map(short).unwrap_or_default()
                     })
                     .unwrap_or_default();
-                let types = types_of(params, self.source);
                 if let Some(d) = self.last(inner) {
                     d.takes = takes;
-                    d.types = types;
                     d.gives = gives;
                     d.returns = returns;
                     d.extends = extends;
@@ -2963,11 +2939,9 @@ impl<'s> Reader<'s> {
                         takes = (takes.0.saturating_sub(1), ANY);
                     }
                 }
-                let types = types_of(params, self.source);
                 if let Some(d) = self.last(inner) {
                     d.returns = returns;
                     d.takes = takes;
-                    d.types = types;
                     d.extends = extends;
                 }
                 down.scope = inner;

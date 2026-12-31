@@ -122,6 +122,9 @@ impl Owners {
     ) -> (Self, BTreeMap<usize, String>) {
         let mut o = Self::default();
         let mut within = BTreeMap::new();
+        // `alias old_equal assert_equal`: what is written in its place may still
+        // do what that does.
+        let renames = source.contains("alias") || source.contains("instance_method");
         // The types of the file, each with the one around it.
         let mut types: Vec<(String, Option<usize>)> = Vec::new();
         let mut tested: BTreeSet<usize> = BTreeSet::new();
@@ -177,7 +180,7 @@ impl Owners {
                     let around = at.map_or("", |i| types[i].0.as_str());
                     let around = name.rsplit_once("::").map_or(around, |(of, _)| of);
                     let name = match type_name(name) {
-                        "Assertions" if is_minitest(around) => ASSERTIONS.to_string(),
+                        "Assertions" if is_minitest(around) && !renames => ASSERTIONS.to_string(),
                         name => name.to_string(),
                     };
                     o.bases.entry(name.clone()).or_default();
@@ -449,6 +452,15 @@ impl Owners {
             out.of.insert(word.to_string(), of);
         }
         out
+    }
+
+    /// Ruby: leaves out what a file that no other one requires says of
+    /// Minitest's own assertions.
+    pub(crate) fn close_minitest(&mut self) {
+        for owners in self.of.values_mut() {
+            owners.remove(ASSERTIONS);
+        }
+        self.of.retain(|_, owners| !owners.is_empty());
     }
 
     pub(super) fn is_empty(&self) -> bool {

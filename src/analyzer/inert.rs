@@ -44,7 +44,6 @@ use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
 use crate::walk::{Visit, preorder, preorder_with};
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -1075,7 +1074,11 @@ pub(super) fn logs(n: Node<'_>, source: &str) -> bool {
     while !source.is_char_boundary(start) {
         start += 1;
     }
-    only_writes(source.get(start..f.end_byte()).unwrap_or(""))
+    let callee = source.get(start..f.end_byte()).unwrap_or("");
+    // `error!`, `tracing::event!`, `defmt::error!`
+    let last = callee.rsplit(':').next().unwrap_or(callee);
+    n.kind() == "macro_invocation" && words("error event dbg writeln").any(|w| w == last)
+        || only_writes(callee)
 }
 
 /// `log`, `LOGGER`, `_logger`, `appLog`, `Timber`; not `dialog` or `catalog`.
@@ -1108,11 +1111,6 @@ struct Reader<'s, 'h> {
 impl<'s> Reader<'s, '_> {
     /// What a condition in the body always says.
     fn holds(&self, condition: Node<'_>) -> Option<bool> {
-        // `cfg!(any())`
-        if self.family == Family::Rust && condition.kind() == "macro_invocation" {
-            let of = node_text(condition, self.source).strip_prefix("cfg!")?;
-            return crate::language::rust_cfg_holds(&format!("#[cfg{of}]"));
-        }
         literal_condition(condition, self.source, self.family, &self.helpers.constants)
     }
 
@@ -1653,15 +1651,12 @@ struct Found<'t> {
     /// Starts of the nodes that report a failure, in document order.
     reports: Vec<usize>,
     guarded: Vec<Guarded<'t>>,
-    /// Rust: variables that have the result of what may have panicked, and
-    /// where one is left: by the start of its code, which in `guarded`.
+    /// Rust: variables that have the result of what may have panicked; where
+    /// one is left, by the start of its code, which of `guarded` that is; and
+    /// where a text has one in it, not only to log it: `format!("{r:?}")`.
     holding: HashSet<&'t str>,
     left_at: HashMap<usize, usize>,
-    /// Of these, by the whole statement and whether the thread is waited for,
-    /// the ones whose variable nothing judges.
-    unjudged: RefCell<HashSet<(Span, bool)>>,
-    /// Rust: the threads and tasks that are started and left.
-    loose: Vec<Span>,
+    inside: HashMap<&'t str, Vec<usize>>,
     /// Uses of a name other than to log it, by the name.
     uses: HashMap<&'t str, Vec<usize>>,
     /// Where a handler names the error it caught, which is no use of it.
@@ -1837,8 +1832,8 @@ struct Guarded<'t> {
     handler: Span,
     /// The handler's name for the error.
     error: Option<&'t str>,
-    /// Rust: the same, of each branch; and the variable that gets the result,
-    /// or what is made of it; and whether the thread is waited for.
+    /// Rust: the same of each branch; the variable that gets the result; and
+    /// whether that has come to its end.
     errors: Vec<&'t str>,
     to: Option<&'t str>,
     ended: bool,
@@ -1863,40 +1858,8 @@ impl Guarded<'_> {
     /// True when the handler, or what comes after it, may let the failure
     /// count, whatever becomes of the error itself: undecided is yes.
     fn may_report(&self, f: &Found<'_>) -> bool {
-        self.may_report_by(f, self.ended, 8)
-    }
-
-    /// Rust: whether something judges what the variable `name` got here, in
-    /// `deep` more steps from one to the next.
-    fn is_judged(&self, f: &Found<'_>, name: &str, mut ended: bool, deep: usize) -> bool {
-        let of_handle = !ended;
-        let judged = f
-            .reads(name, self.by.1, usize::MAX)
-            .enumerate()
-            .any(|(i, at)| {
-                let left = f.left_at.get(&at).filter(|_| i < 32 && deep > 0);
-                left.is_none_or(|g| {
-                    let g = &f.guarded[*g];
-                    // `drop(handle)` does not wait.
-                    let waits = !of_handle || g.ended || g.to.is_some();
-                    ended |= waits;
-                    waits && g.may_report_by(f, !of_handle || g.ended, deep - 1)
-                })
-            });
-        // A thread that nobody waits for is another matter.
-        judged || !ended
-    }
-
-    fn may_report_by(&self, f: &Found<'_>, ended: bool, deep: usize) -> bool {
-        if let Some(to) = self.to {
-            // Each once: what is made of one comes after it.
-            let key = (self.by, ended);
-            if !f.unjudged.borrow().contains(&key) {
-                if self.is_judged(f, to, ended, deep) {
-                    return true;
-                }
-                f.unjudged.borrow_mut().insert(key);
-            }
+        if self.to.is_some_and(|to| self.is_judged(f, to)) {
+            return true;
         }
         // `errors.push(e)`, and nobody reads them.
         if self.keeps.is_some_and(|name| f.names_twice(name)) {
@@ -1942,6 +1905,22 @@ impl Guarded<'_> {
         let i = f.stores.partition_point(|s| s.at < start);
         let set = f.stores[i..].iter();
         set.take_while(move |s| s.at < end).take(64)
+    }
+
+    /// Rust: whether something judges the result that the variable `name` got
+    /// here. That of a thread which nobody waits for is another matter.
+    fn is_judged(&self, f: &Found<'_>, name: &str) -> bool {
+        let mut ended = self.ended;
+        let mut left = |at: usize| {
+            f.left_at.get(&at).is_some_and(|g| {
+                let g = &f.guarded[*g];
+                ended |= g.ended;
+                g.to.is_none() && !g.may_report(f)
+            })
+        };
+        let judged = !f.reads(name, self.by.1, usize::MAX).all(&mut left);
+        let last = f.inside.get(name).and_then(|at| at.last());
+        judged || !ended || last.is_some_and(|at| *at > self.by.1)
     }
 
     /// Whether the handler gives the error, or what is made of it, to anything
@@ -1995,17 +1974,7 @@ impl Guarded<'_> {
             f.leaves.get(name).is_some_and(|at| at.len() == 2)
                 && (of(&f.settles, true) || of(&f.parameters, own))
         });
-        let all = || {
-            let (mut from, end) = self.code;
-            let mut all: Vec<Span> = self.held.into_iter().collect();
-            let inside = f.loose[f.loose.partition_point(|s| s.0 <= from)..].iter();
-            for s in inside.take_while(|s| s.1 <= end) {
-                all.push((from, s.0.max(from)));
-                from = from.max(s.1);
-            }
-            all.push((from, end));
-            all
-        };
+        let all = || self.held.into_iter().chain([self.code]).collect();
         ends.map_or_else(all, |(_, rest)| rest.clone())
     }
 }
@@ -2335,13 +2304,11 @@ impl<'s> Inert<'s> {
                     f.leaves.entry(name).or_default().push(n.start_byte());
                     if !at.logged && !f.caught.contains(&n.start_byte()) {
                         f.uses.entry(name).or_default().push(n.start_byte());
-                        // `format!("{r:?}")`
                         if family == Family::Rust && n.kind() == "string_content" {
-                            for named in name.split('{').skip(1) {
-                                let of = words(named).next().unwrap_or("");
-                                let of = Some(of).filter(|of| named.starts_with(of));
-                                let at = of.map(|of| f.uses.entry(of).or_default());
-                                at.into_iter().for_each(|at| at.push(n.start_byte()));
+                            for name in name.split('{').skip(1) {
+                                let end = name.find(|c: char| !(c.is_alphanumeric() || c == '_'));
+                                let name = &name[..end.unwrap_or(name.len())];
+                                f.inside.entry(name).or_default().push(n.start_byte());
                             }
                         }
                     }
@@ -2428,7 +2395,10 @@ impl<'s> Inert<'s> {
                 ) || (at.in_class && kind == "block"),
                 decorated: kind == "decorated_definition" && !only_gives_inputs(n, source, helpers),
                 statement: is_block(kind) || (at.statement && kind == "expression_statement"),
-                logged: at.logged || logs(n, source) || super::stored::gives_hook(n, source),
+                // `dbg!(r).unwrap()`
+                logged: at.logged
+                    || logs(n, source) && (at.bare || !node_text(n, source).starts_with("dbg!"))
+                    || super::stored::gives_hook(n, source),
                 nested: at.nested || own_function,
                 func: if own_function && !at.inline.holds(n) {
                     n.start_byte()
@@ -2827,29 +2797,25 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             .filter(|k| k.id() != c.id() && Some(k.id()) != other);
         f.inert.extend(dead.map(span));
     }
-    if r.family == Family::Rust {
-        // `Err(e) if e.is::<String>()`
-        if kind == "match_pattern"
-            && let Some(asked) = n.child_by_field_name("condition")
-        {
-            f.ifs.push((span(asked), n.end_byte()));
-        }
-        let holds = |name: &str| f.holding.contains(name);
-        f.loose.extend(super::caught::loose(n, source).map(span));
-        if let Some(left) = super::caught::handled(n, source, at.bare, &holds) {
-            guard(span(left.code), n, r, f);
-            let errors = left.errors.iter();
-            f.caught.extend(errors.clone().map(|e| e.start_byte()));
-            f.left_at
-                .insert(left.code.start_byte(), f.guarded.len() - 1);
-            let to = left.to.map(|to| node_text(to, source));
-            f.holding.extend(to);
-            if let Some(g) = f.guarded.last_mut() {
-                g.handler.0 = left.code.end_byte();
-                g.errors = errors.map(|e| node_text(*e, source)).collect();
-                g.any = false;
-                (g.to, g.ended) = (to, left.ended);
-            }
+    // `Err(e) if e.is::<String>()`
+    if kind == "match_pattern"
+        && let Some(asked) = n.child_by_field_name("condition")
+    {
+        f.ifs.push((span(asked), n.end_byte()));
+    }
+    if r.family == Family::Rust
+        && let Some(left) = super::caught::handled(n, source, &|name| f.holding.contains(name))
+    {
+        guard(span(left.code), n, r, f);
+        f.caught.extend(left.errors.iter().map(|e| e.start_byte()));
+        f.left_at
+            .insert(left.code.start_byte(), f.guarded.len() - 1);
+        let to = left.to.map(|to| node_text(to, source));
+        f.holding.extend(to);
+        if let Some(g) = f.guarded.last_mut() {
+            g.errors = left.errors.iter().map(|e| node_text(*e, source)).collect();
+            (g.handler.0, g.error, g.any) = (left.code.end_byte(), None, false);
+            (g.to, g.ended) = (to, left.ended);
         }
     }
     match kind {
@@ -2881,17 +2847,6 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             {
                 f.inert.push(span(b));
             }
-        }
-        // `#[cfg(any())]` on a statement.
-        "attribute_item"
-            if r.family == Family::Rust
-                && crate::language::rust_cfg_holds(node_text(n, source)) == Some(false) =>
-        {
-            let mut next = n.next_named_sibling();
-            while let Some(s) = next.filter(|s| s.kind() == "attribute_item") {
-                next = s.next_named_sibling();
-            }
-            f.inert.extend(next.map(span));
         }
         // Go's `switch { case false: … }`.
         "expression_switch_statement" if n.child_by_field_name("value").is_none() => {

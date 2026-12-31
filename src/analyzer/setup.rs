@@ -48,8 +48,6 @@ pub struct FileSetup {
     /// Rust: the system the tests are built for, where that is the one this
     /// runs on; empty where it may be another.
     pub host: &'static str,
-    /// Miri runs them.
-    pub miri: bool,
 }
 
 /// What one directory's configuration files say.
@@ -103,8 +101,8 @@ pub struct Setup {
     /// The files that a requirement is about, of those whose directories could
     /// be there for tests by their names.
     products: BTreeSet<String>,
-    /// Rust: a configuration of Cargo's may name another system.
-    elsewhere: bool,
+    /// Rust: the tests are built for the system this runs on.
+    here: bool,
     /// The Go files whose build condition is decided: whether the run has each.
     go: BTreeMap<String, bool>,
 }
@@ -152,7 +150,7 @@ impl Setup {
             (out.named, out.plain) = jest::commanded(&out.command, root);
         }
         if let Some(root) = root.filter(|_| files.iter().any(|f| f.language == Language::Rust)) {
-            out.elsewhere = names_a_target(&out.command, root);
+            out.here = is_built_here(&out.command, root);
         }
         // Each directory is asked about once in each language.
         let mut asked: BTreeSet<(PathBuf, u8)> = BTreeSet::new();
@@ -303,44 +301,44 @@ impl Setup {
                 && !any(|d| d.asserts_unsure);
             out.maven = maven && !named && any(|d| d.maven) && !any(|d| d.maven_unread);
         } else if file.language == Language::Rust {
-            out.host = if self.elsewhere {
-                ""
-            } else {
-                std::env::consts::OS
-            };
-            out.miri = self.command.split_whitespace().any(|w| w == "miri");
+            out.host = if self.here { std::env::consts::OS } else { "" };
         }
         out
     }
 }
 
-/// Whether Cargo may build for another system than this one: the command or the
-/// environment says so, or a configuration from the project's directory up.
-fn names_a_target(command: &str, root: &Path) -> bool {
-    let words = [
-        "--target ",
-        "--target=",
-        "build.target",
-        "CARGO_BUILD_TARGET",
-    ];
-    let tools = ["cross", "wasm-pack", "ndk", "zigbuild", "xwin"];
+/// Whether Cargo is certain to build for the system this runs on: the command
+/// is a plain `cargo test`, and no configuration of Cargo's from the project's
+/// directory up says more of it. What a script or another tool does with it is
+/// not known.
+fn is_built_here(command: &str, root: &Path) -> bool {
+    static PLAIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let plain = r"^\s*(\w+=[\w./:-]*\s+)*cargo\s+(\+\w+\s+)?(test|t|nextest\s+run)(\s+[\w./:=,*-]+)*\s*$";
+        regex::Regex::new(plain).expect("a constant pattern")
+    });
     let home = std::env::var_os("CARGO_HOME").map(PathBuf::from);
     let home = home.or_else(|| Some(std::env::home_dir()?.join(".cargo")));
     let own = root.ancestors().map(|d| d.join(".cargo"));
-    let names = |dir: PathBuf| {
+    let says_more = |dir: PathBuf| {
         ["config.toml", "config"].iter().any(|name| {
             read(&dir.join(name)).is_some_and(|text| {
                 let config = text.parse::<toml::Table>();
+                let has = |c: &toml::Table, k: &str, of: &str| c.get(k)?.get(of).map(|_| ());
                 config.map_or(true, |c| {
-                    c.get("build").is_some_and(|b| b.get("target").is_some())
+                    let renamed = ["test", "t", "nextest"].map(|of| has(&c, "alias", of));
+                    c.contains_key("include")
+                        || has(&c, "build", "target").is_some()
+                        || renamed.iter().any(Option::is_some)
                 })
             })
         })
     };
-    std::env::var_os("CARGO_BUILD_TARGET").is_some()
-        || words.iter().any(|w| command.contains(w))
-        || (command.split_whitespace()).any(|w| tools.contains(&w))
-        || own.chain(home).any(names)
+    PLAIN.is_match(command)
+        && !["--target", "--config", "CARGO_", "-C"]
+            .iter()
+            .any(|w| command.contains(w))
+        && std::env::var_os("CARGO_BUILD_TARGET").is_none()
+        && !own.chain(home).any(says_more)
 }
 
 /// The modules of [`Setup::imported`].
@@ -995,7 +993,6 @@ thread_local! {
             maven: false,
             bun: false,
             host: "",
-            miri: false,
         })
     };
 }

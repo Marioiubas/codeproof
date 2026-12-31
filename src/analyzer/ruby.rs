@@ -587,50 +587,12 @@ fn is_unfinished_message(text: &str) -> bool {
     common::is_placeholder_message(text, !text.contains("#{"))
 }
 
-/// Other names for a library's assertions, unless the file has written its own
-/// before that: `alias old_equal assert_equal`.
-fn other_names(
-    nodes: &[Node<'_>],
-    methods: &[(Node<'_>, String)],
-    source: &str,
-) -> std::collections::BTreeSet<String> {
-    let mut written = std::collections::HashMap::new();
-    for (n, name) in methods.iter().rev() {
-        written.insert(name.as_str(), n.start_byte());
-    }
-    let name = |n: Node<'_>| node_text(n, source).trim_matches([':', '"', '\'']);
-    let mut all = std::collections::BTreeSet::new();
-    for n in nodes {
-        let (new, old) = match n.kind() {
-            "alias" => (
-                n.child_by_field_name("name"),
-                n.child_by_field_name("alias"),
-            ),
-            "call" if call_parts(*n, source).is_some_and(|c| c == ("alias_method", None)) => {
-                let args = n.child_by_field_name("arguments");
-                let nth = |i| args.and_then(|a| a.named_child(i));
-                (nth(0), nth(1))
-            }
-            _ => continue,
-        };
-        if let (Some(new), Some(old)) = (new.map(name), old.map(name))
-            && (old.starts_with("assert") || old.starts_with("refute"))
-            && written.get(old).is_none_or(|at| *at > n.start_byte())
-        {
-            all.insert(new.to_string());
-        }
-    }
-    all
-}
-
 /// Helpers this file defines: methods (other than `test_*`) whose body
 /// asserts, and what the others call.
 pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut h = FileHelpers::default();
-    let nodes = common::descendants(root);
-    let methods: Vec<(Node<'_>, String)> = nodes
-        .iter()
-        .copied()
+    let methods: Vec<(Node<'_>, String)> = common::descendants(root)
+        .into_iter()
         .filter(|n| n.kind() == "method")
         .map(|n| {
             let name = n
@@ -641,8 +603,6 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         })
         .filter(|(_, name)| !name.starts_with("test_"))
         .collect();
-    h.asserting = other_names(&nodes, &methods, source);
-    let renamed = h.asserting.clone();
     // Every method read in one walk: a method nested in another is read
     // once, and what it calls added to the outer one's.
     let targets: std::collections::HashSet<usize> = methods.iter().map(|(n, _)| n.id()).collect();
@@ -679,9 +639,8 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             if !reach.counts(c) {
                 return;
             }
-            let other = renamed.contains(&w);
-            if other || crate::dataflow::helpers::checks_something(c, source, Family::Ruby) {
-                let asserts = other || matches!(assertion_at(c, source), Assertion::Yes);
+            if crate::dataflow::helpers::checks_something(c, source, Family::Ruby) {
+                let asserts = matches!(assertion_at(c, source), Assertion::Yes);
                 s.asserts |= asserts;
                 s.may_fail(&w, asserts);
             }

@@ -2606,7 +2606,6 @@ pub struct GoFileNames {
     checks: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<String>>>,
     carriers: std::cell::OnceCell<std::collections::BTreeSet<String>>,
     parking: std::cell::OnceCell<std::collections::BTreeSet<String>>,
-    parking_anywhere: std::cell::OnceCell<std::collections::BTreeSet<String>>,
     own_failures: std::cell::OnceCell<OwnFailures>,
     own_mock_checks: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<&'static str>>>,
     runners: std::cell::RefCell<std::collections::BTreeMap<String, SuiteRun>>,
@@ -2699,7 +2698,6 @@ impl GoFileNames {
             checks: std::cell::OnceCell::new(),
             carriers: std::cell::OnceCell::new(),
             parking: std::cell::OnceCell::new(),
-            parking_anywhere: std::cell::OnceCell::new(),
             own_mock_checks: std::cell::OnceCell::new(),
             own_failures: std::cell::OnceCell::new(),
             runners: Default::default(),
@@ -2756,14 +2754,6 @@ impl GoFileNames {
     ) -> &std::collections::BTreeSet<String> {
         self.parking
             .get_or_init(|| self.parked(h).map(|p| p.parking()).unwrap_or_default())
-    }
-
-    /// Whether `name`, which skips here, may do more on other systems.
-    pub fn skips_here(&self, h: &crate::dataflow::helpers::FileHelpers, name: &str) -> bool {
-        self.parked(h).is_some_and(|p| {
-            let all = || self.parking_anywhere.get_or_init(|| p.parking_anywhere());
-            p.skips_here(name, || all().contains(name))
-        })
     }
 
     /// The hooks and helpers of the package that the file is of.

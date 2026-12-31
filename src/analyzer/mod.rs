@@ -2220,7 +2220,7 @@ impl PackageIndex {
         let placed = tests_by_place(files);
         // `#[cfg(test)] mod support;`: its file is test code whatever its name.
         let declared = only_in_tests(files, &declared_test_modules(files));
-        let mut extracted = par_map(files, jobs, |f| {
+        let extracted = par_map(files, jobs, |f| {
             // Past the deadline the index is thrown away: stop parsing.
             if crate::deadline::expired() {
                 return None;
@@ -2249,7 +2249,7 @@ impl PackageIndex {
                 let key = crate::analysis_cache::extract_key(f);
                 // Read otherwise, it says something else.
                 if f.language == Language::Rust {
-                    format!("{key}-{}-{}", own_setup.host, own_setup.miri)
+                    format!("{key}-{}", own_setup.host)
                 } else if own_setup.jsdom {
                     format!("{key}-jsdom-{}-{}", own_setup.rxjs, own_setup.rxjs_ends)
                 } else {
@@ -2306,24 +2306,6 @@ impl PackageIndex {
             let (scope, share) = harness.map_or((scope, share), |s| (s, Share::All));
             Some((scope, share, typed, h, classes, symbols, contribution))
         });
-        // C#: what a file has for all those beside and below it.
-        let mut globals: Vec<(&str, crate::index::Import)> = Vec::new();
-        for (f, item) in files.iter().zip(&extracted) {
-            let of = item.as_ref().and_then(|e| e.5.as_ref()).map(|s| &s.globals);
-            globals.extend(of.into_iter().flatten().map(|i| (&*f.rel_path, i.clone())));
-        }
-        globals.truncate(1024);
-        for (f, item) in files.iter().zip(&mut extracted) {
-            if let Some(s) = item.as_mut().and_then(|e| e.5.as_mut())
-                && f.language == Language::CSharp
-            {
-                let above = globals.iter().filter(|(from, _)| {
-                    let dir = from.rfind('/').map_or(0, |i| i + 1);
-                    *from != f.rel_path && f.rel_path.starts_with(&from[..dir])
-                });
-                s.imports.extend(above.map(|(_, i)| i.clone()));
-            }
-        }
         let read = files.iter().zip(&extracted);
         let unread = read.filter(|(_, e)| e.is_none());
         let unread = unread.map(|(f, _)| f.rel_path.clone()).collect();
@@ -2401,15 +2383,31 @@ impl PackageIndex {
         let mut shapes = Vec::new();
         // Go: what the run leaves out has a name only where nothing else does.
         let mut left_out: Vec<(String, FileHelpers)> = Vec::new();
+        let mut stopping: std::collections::BTreeSet<(String, String)> = Default::default();
+        let required = std::cell::LazyCell::new(|| {
+            let ruby = files.iter().filter(|f| f.language == Language::Ruby);
+            let lines = ruby.flat_map(|f| f.source.lines());
+            let all = lines.filter_map(|l| l.trim_start().strip_prefix("require"));
+            let last = all.filter_map(|l| l.rsplit(['/', '"', '\'']).nth(1));
+            last.map(|name| name.trim_end_matches(".rb"))
+                .collect::<std::collections::HashSet<_>>()
+        });
         for (f, item) in files.iter().zip(extracted) {
             let Some((scope, share, typed, mut h, classes, mut file_syms, _)) = item else {
                 continue;
             };
             let mut defs = std::mem::take(&mut h.defs);
             let built = setup.is_built(&f.rel_path);
-            let some = defs.conditional || crate::observed_match::is_for_one_platform(&f.rel_path);
             if built.is_none() {
                 defs.on_some();
+            }
+            if f.language == Language::Go && built != Some(false) {
+                stopping.extend(defs.stopping().map(|n| (scope.clone(), n.clone())));
+            }
+            // The tests of another file have it only if one requires it.
+            let stem = Path::new(&f.rel_path).file_stem().and_then(|s| s.to_str());
+            if f.language == Language::Ruby && !stem.is_some_and(|s| required.contains(s)) {
+                h.owners.close_minitest();
             }
             let own = std::mem::take(&mut h.shapes);
             if !own.is_empty() {
@@ -2490,15 +2488,8 @@ impl PackageIndex {
                 // Go's are its package's.
                 if f.language != Language::Go {
                     parked.add(f.language, &f.rel_path, std::mem::take(&mut *h.parked));
-                } else {
-                    match built {
-                        Some(false) => h.parked = Default::default(),
-                        Some(true) => h.parked.here(),
-                        None if some => {
-                            h.parked.undecided();
-                        }
-                        None => {}
-                    }
+                } else if crate::observed_match::is_for_one_platform(&f.rel_path) {
+                    h.parked.undecided();
                 }
                 go_checked.extend(
                     h.go_makes
@@ -2543,8 +2534,12 @@ impl PackageIndex {
             }
         }
         for (scope, mut h) in left_out {
-            let all = scopes.entry(scope).or_default();
-            h.leave_out(|n| all.free.contains(n) || all.methods.contains(n));
+            let all = scopes.entry(scope.clone()).or_default();
+            // One that skips the test here has no say in what it does there.
+            h.leave_out(|n| {
+                (all.free.contains(n) || all.methods.contains(n))
+                    && !stopping.contains(&(scope.clone(), n.clone()))
+            });
             all.extend(&h);
         }
         let started = std::time::Instant::now();
