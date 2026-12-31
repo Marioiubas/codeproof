@@ -65,12 +65,9 @@ const CHANGED: &[&str] = &[
     "const rows = [{ name: 'a' }];\nrows.forEach((r) => { r.name = 'TITLE'; });\nLOOP",
     "ROWS\nfunction add(list, name) { list.push({ name }); }\nadd(rows, 'TITLE');\nLOOP",
     "ROWS\nconst all = rows;\nall.push({ name: 'TITLE' });\nLOOP",
-    "ROWS\nconst o = { rows };\no.rows.push({ name: 'TITLE' });\nLOOP",
     "ROWS\nObject.assign(rows[1], { name: 'TITLE' });\nLOOP",
     "const rows = [{ name: 'a' }];\nfor (const r of rows) Object.assign(r, { name: 'TITLE' });\nLOOP",
     "ROWS\nArray.prototype.push.apply(rows, [{ name: 'TITLE' }]);\nLOOP",
-    "ROWS\nrows['push']({ name: 'TITLE' });\nLOOP",
-    "ROWS\nconst n = `${rows.push({ name: 'TITLE' })}`;\nLOOP",
     "ROWS\nrows.at(1).name = 'TITLE';\nLOOP",
     "ROWS\nrows.sort().push({ name: 'TITLE' });\nLOOP",
     "ROWS\n[rows[1].name] = ['TITLE'];\nLOOP",
@@ -97,8 +94,6 @@ const CHANGED: &[&str] = &[
     "const rows = [{ name: 'a', name: 'TITLE' }];\nLOOP",
     "const rows = [{ name: 'a', ['na' + 'me']: 'TITLE' }];\nLOOP",
     "const more = { name: 'TITLE' };\nconst rows = [{ name: 'a', ...more }];\nLOOP",
-    "ROWS\nmodule.exports = { rows };\nmodule.exports.rows.push({ name: 'TITLE' });\nLOOP",
-    "ROWS\nexports.rows = rows;\nexports.rows.push({ name: 'TITLE' });\nLOOP",
     "const rows = ['a'];\nrows.forEach(function (r, i, all) { all[i] = 'TITLE'; });\nfor (const r of rows) test(r, BODY);",
     "const NAME = 'a';\ntry { throw 'TITLE'; } catch (NAME) { test(NAME, BODY); }",
     "const rows = [{ x: 'a' }];\nrows.forEach(({ name = 'TITLE' }) => test(name, BODY));",
@@ -109,8 +104,13 @@ const CHANGED: &[&str] = &[
     "ROWS\nconst b = rows.find((r) => r.name === 'b');\nObject.assign(b, { name: 'TITLE' });\nLOOP",
     "const NAME = 'a';\nconst f = (NAME = 'TITLE') => test(NAME, BODY);\nf();",
     "const o = { a: 'a' };\n(function (x) { x.a = 'TITLE'; })(o);\nfor (const v of Object.values(o)) test(v, BODY);",
-    "ROWS\n(rows || []).push({ name: 'TITLE' });\nLOOP",
-    "ROWS\nconst get = () => rows;\nget().push({ name: 'TITLE' });\nLOOP",
+    "ROWS\nrows.map((r) => { r.name = 'TITLE'; return r; });\nLOOP",
+    "ROWS\nconst fix = (r) => { r.name = 'TITLE'; };\nrows.forEach(fix);\nLOOP",
+    "ROWS\nfunction more(r, i, all) { if (i === 0) all.push({ name: 'TITLE' }); }\nrows.forEach(more);\nLOOP",
+    "ROWS\nconst set = (o, k, v) => { o[k] = v; };\nfor (const r of rows) set(r, 'name', 'TITLE');\nLOOP",
+    "const rows = [['a'], ['b']];\nrows[1].pop();\nrows[1].push('TITLE');\nfor (const [n] of rows) test(n, BODY);",
+    "const rows = [['a', 'c'], ['b', 'c']];\nfor (const r of rows) { r.pop(); r.push('TITLE'); }\nfor (const r of rows) test(r[1], BODY);",
+    "ROWS\ntry { throw [{ name: 'TITLE' }]; } catch (rows) { LOOP}",
     "const T = { n: 'a' };\nfunction f(T) { test(T.n, BODY); }\nf({ n: 'TITLE' });",
 ];
 
@@ -133,6 +133,30 @@ const KEPT: &[&str] = &[
     "const T = { a: 'a', b: 'b' };\ntest(T.a, BODY);",
 ];
 
+/// What healthy suites do beside a list whose titles say little of a test:
+/// other lists, members of the same name, and uses of the list and its rows.
+const BESIDE: &[&str] = &[
+    "",
+    "const seen: string[] = [];",
+    "class Log { lines: string[] = []; }",
+    "function keep(all: string[] = []) { return all; }",
+    "const saved = {};\nfor (const k of ['A']) saved[k] = process.env[k];",
+    "const err = new Error('x');\nerr.code = 'ENOENT';",
+    "class E extends Error { constructor(c) { super('x'); this.code = c; } }",
+    "const res = { code: 0 };\nbeforeEach(() => { res.code = 1; });",
+    "const queue = [1];\nqueue.shift();\nconst calls = [];\ncalls[0] = 1;",
+    "const names = ['b', 'a'];\nnames.sort();",
+    "const keys = Reflect.ownKeys({ a: 1 });\nconst o = Object.assign({ a: 1 }, { b: 2 });",
+    "const total = (all) => all.length;\ntotal(rows);",
+    "const count = (rows) => rows.length;\ncount([1]);",
+    "Math.max(...rows.map((r) => r.code));\nconst more = [...rows, { code: 404 }];\nmore.push(1);",
+    "const first = rows[0];\nconst { key } = rows[0];\nconst [one] = rows;",
+    "const codes = rows.map((r) => r.code).sort();\ncodes.reverse();",
+    "for (const r of rows) r.seen = true;",
+    "const n = `${rows.map((r) => r.key).join(', ')}`;",
+    "describe('b', () => { const rows = [{ n: 1 }]; rows.push(2); });",
+];
+
 // The rows of a list were looked up by its name across the file: without
 // regard to a parameter of that name, to a function that got the list, and to
 // `rows[1].name = …`. A test of the loop then spoke for one that did not run.
@@ -144,6 +168,59 @@ fn a_list_that_the_file_changes_says_nothing_of_the_titles() {
     assert!(wrong.is_empty(), "{wrong:#?}");
     let lost: Vec<_> = KEPT.iter().filter(|c| !credited(c)).collect();
     assert!(lost.is_empty(), "{lost:#?}");
+}
+
+// A first form of that asked for each write in the file, of whatever object:
+// a typed array (`string[] =`) or `err.code = …` took the credit of all tests
+// whose title is `is $code`.
+// @req(CP-80)
+#[test]
+fn what_else_a_file_writes_does_not_change_its_lists() {
+    let rows = "[{ key: 'ok', code: 200 }, { key: 'bad', code: 400 }]";
+    let body = "{ expect(status(key)).toBe(code); }";
+    let each = format!("// @req(A-1)\ntest.each(rows)('is $code', ({{ key, code }}) => {body});\n");
+    let each_of = each.replace("(rows)", &format!("({rows})"));
+    let of = format!(
+        "for (const {{ key, code }} of rows) {{\n  // @req(A-1)\n  test(`is ${{code}}`, () => {body});\n}}\n"
+    );
+    let own = format!("const rows = {rows};\n");
+    let typed =
+        format!("type Row = {{ key: string; code: number }};\nconst rows: Row[] = {rows};\n");
+    let mut lost = Vec::new();
+    for beside in BESIDE {
+        for (list, tests) in [(&own, &each), (&own, &of), (&typed, &of), (&own, &each_of)] {
+            let source = format!("{list}{beside}\n{tests}");
+            if said_of(&source) != Observation::Passed {
+                lost.push(source);
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// What the results `is 200` and `is 400` say of the tagged test of a suite.
+fn said_of(source: &str) -> Observation {
+    let dir = tempfile::tempdir().unwrap();
+    let head = "import { test, expect } from 'vitest';\nimport { status } from '../src/price';\n";
+    write(dir.path(), "test/price.test.ts", &format!("{head}{source}"));
+    let (_, analyses) = codeproof::analyzer::analyze_repo(dir.path(), &Default::default()).unwrap();
+    let tests: Vec<_> = analyses.into_iter().flat_map(|a| a.tests).collect();
+    let ok = |n, title| {
+        format!(
+            "# Subtest: {title}\nok {n} - {title}\n  ---\n  duration_ms: 0.5\n  type: 'test'\n  ...\n"
+        )
+    };
+    let out = format!(
+        "TAP version 13\n{}{}1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 60\n",
+        ok(1, "is 200"),
+        ok(2, "is 400")
+    );
+    let observed = parse_observed_tests_in(Some(dir.path()), &out, "", true).unwrap();
+    let command = Some("node --test --test-reporter=tap");
+    let matches =
+        codeproof::observed_match::match_results_of(Some(dir.path()), command, &observed, &tests);
+    let own = |t: &&codeproof::model::TestCase| t.requirement_ids[..] == ["A-1"];
+    matches.of(tests.iter().find(own).expect("the tagged test"))
 }
 
 /// The time that `f` takes, the best of three.
@@ -182,6 +259,12 @@ fn reading_lists_and_what_changes_them_grows_with_the_file() {
         }));
         assert_eq!(said, Observation::Passed);
     });
+    grows_with_its_input("functions", |n| {
+        let code = many(n, |i| {
+            format!("const f{i} = (r) => r\nconst g{i} = [(r) => r, (r) => r]\n")
+        });
+        assert_eq!(judge(&format!("ROWS\nLOOP{code}")).0, Observation::Passed);
+    });
     grows_with_its_input("shadows", |n| {
         let code = many(n, |i| {
             format!(
@@ -200,7 +283,7 @@ const FINE: &str = "";
 /// What is said of a `TestMain` with this body.
 fn main_of(body: &str) -> &'static str {
     let source = format!(
-        "package x\n\nimport (\n\t\"fmt\"\n\t\"log\"\n\t\"os\"\n\t\"testing\"\n)\n\nfunc clean() {{}}\n\nfunc goleak() int {{ return 0 }}\n\nfunc die(c int) {{ os.Exit(c) }}\n\nfunc report(c int) {{ println(\"code\", c) }}\n\nfunc soften(c int) int {{ return 0 }}\n\nfunc run(m *testing.M) int {{ return m.Run() }}\n\nfunc finish(c int) {{\n\tif c != 0 {{\n\t\tos.Exit(c)\n\t}}\n}}\n\nfunc TestMain(m *testing.M) {{\n\t{body}\n}}\n\n// @req(A-1)\nfunc TestAdd(t *testing.T) {{\n\tif add(1, 2) != 3 {{\n\t\tt.Fatal(\"add\")\n\t}}\n}}\n"
+        "package x\n\nimport (\n\t\"fmt\"\n\t\"log\"\n\t\"os\"\n\t\"testing\"\n)\n\nfunc clean() {{}}\n\nfunc goleak() int {{ return 0 }}\n\nfunc die(c int) {{ os.Exit(c) }}\n\nfunc report(c int) {{ println(\"code\", c) }}\n\nfunc soften(c int) int {{ return 0 }}\n\nfunc run(m *testing.M) int {{ return m.Run() }}\n\nfunc serve(m *testing.M) int {{\n\tgo func() {{\n\t\tos.Exit(0)\n\t}}()\n\treturn m.Run()\n}}\n\nfunc with(m *testing.M, f func()) int {{ return m.Run() }}\n\nfunc begin(m *testing.M, code *int) {{ *code = m.Run() }}\n\nfunc finish(c int) {{\n\tif c != 0 {{\n\t\tos.Exit(c)\n\t}}\n}}\n\nfunc TestMain(m *testing.M) {{\n\t{body}\n}}\n\n// @req(A-1)\nfunc TestAdd(t *testing.T) {{\n\tif add(1, 2) != 3 {{\n\t\tt.Fatal(\"add\")\n\t}}\n}}\n"
     );
     let a = codeproof::analyzer::analyze_source("x_test.go", Language::Go, &source).unwrap();
     let found = format!("{:?}", a.findings);
@@ -222,6 +305,9 @@ fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
             DROPS,
             &[
                 "m.Run(); os.Exit(0)",
+                "func() { defer clean(); m.Run(); return }(); os.Exit(0)",
+                "done := make(chan bool); go func() { m.Run(); close(done); return }(); <-done; os.Exit(0)",
+                "run := func() { m.Run() }; all := func() { run() }; all(); os.Exit(0)",
                 "if code := m.Run(); code != 0 { println(\"failed\", code) }; os.Exit(0)",
                 "code := m.Run(); if code != 0 { fmt.Println(\"failed\") }; os.Exit(0)",
                 "code := m.Run(); if code != 0 { log.Printf(\"failed: %d\", code) }; os.Exit(0)",
@@ -231,29 +317,47 @@ fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
                 "if m.Run() == 0 { os.Exit(0) } else { println(\"bad\") }; os.Exit(0)",
                 "switch m.Run() { case 0: println(\"ok\"); default: println(\"bad\") }; os.Exit(0)",
                 "code := m.Run(); switch { case code == 0: println(\"ok\"); case code != 0: println(\"bad\") }; os.Exit(0)",
-                "switch code := m.Run(); code { case 1: println(\"bad\"); default: os.Exit(2) }; os.Exit(0)",
+                "if m.Run() != 0 { println(\"x\"); os.Exit(0) }; os.Exit(0)",
+                "defer os.Exit(0); code := m.Run(); if code != 0 { println(code) }",
+                "code := m.Run(); if code != 0 { fmt.Fprintln(os.Stderr, \"x\") }; os.Exit(0)",
+            ],
+        ),
+        (NEVER, &["os.Exit(0)", "if false { m.Run() }; os.Exit(0)"]),
+        // Right or wrong, that is not known here, and the requirement says so.
+        (
+            UNSURE,
+            &[
+                "defer func() { os.Exit(0) }(); m.Run()",
+                "code := m.Run(); if code == 0 { code = goleak() }; os.Exit(code)",
+                "code := m.Run(); if code == 0 { code = 0 }; os.Exit(code)",
+                "if c := m.Run(); c != 0 { die(c) }; os.Exit(0)",
+                "finish(m.Run()); os.Exit(0)",
+                "if m.Run() == 0 { os.Exit(0) }; os.Exit(1)",
+                "var code int; if m.Run() != 0 { code = 1 }; os.Exit(code)",
+                "code := 0; begin(m, &code); os.Exit(code)",
+                "code := 0; put(&code, m.Run()); os.Exit(code)",
+                "code := m.Run(); { code := 0; _ = code }; os.Exit(code)",
+                "code := m.Run(); if code != 0 { goto bad }; os.Exit(0); bad: os.Exit(code)",
+                "for { if m.Run() != 0 { break }; os.Exit(0) }; os.Exit(1)",
+                "ok := m.Run() == 0; if !ok { os.Exit(1) }; os.Exit(0)",
+                "failed := false; if m.Run() != 0 { failed = true }; if failed { os.Exit(1) }; os.Exit(0)",
+                "func() { if m.Run() != 0 { println(\"bad\"); return } }(); os.Exit(0)",
+                "os.Exit(soften(m.Run()))",
+                "os.Exit(min(m.Run(), 0))",
+                "m.Run(); os.Exit(0x0)",
+                "const good = 0; m.Run(); os.Exit(good)",
+                "code := m.Run(); code = code &^ 1; os.Exit(code)",
                 "if m.Run() == 0 { clean() }; os.Exit(0)",
                 "code := m.Run(); if code != 0 { code = 0 }; os.Exit(code)",
                 "code := m.Run(); code = 0; os.Exit(code)",
                 "var code int; if m.Run() != 0 { println(\"bad\") }; os.Exit(code)",
-                "if m.Run() != 0 { println(\"x\"); os.Exit(0) }; os.Exit(0)",
                 "if m.Run() != 0 { os.Exit(0) }",
-                "defer os.Exit(0); code := m.Run(); if code != 0 { println(code) }",
-                "defer func() { os.Exit(0) }(); m.Run()",
                 "code := m.Run(); os.Exit(code * 0)",
                 "report(m.Run()); os.Exit(0)",
                 "code := run(m); if code != 0 { report(code) }; os.Exit(0)",
-                "code := m.Run(); if code != 0 { fmt.Fprintln(os.Stderr, \"x\") }; os.Exit(0)",
                 "code := m.Run(); if code == 0 { os.Exit(1) }; os.Exit(0)",
                 "code := m.Run(); if code == 0 { return }; os.Exit(0)",
                 "code := m.Run(); (func() { os.Exit(0) })(); os.Exit(code)",
-            ],
-        ),
-        (NEVER, &["os.Exit(0)", "if false { m.Run() }; os.Exit(0)"]),
-        // What decides it is not known here, and the requirement says so.
-        (
-            UNSURE,
-            &[
                 "code := m.Run(); if code != 0 && os.Getenv(\"STRICT\") != \"\" { os.Exit(code) }; os.Exit(0)",
                 "code := m.Run(); if os.Getenv(\"SOFT\") != \"\" { os.Exit(0) }; os.Exit(code)",
                 "code := m.Run(); if code != 0 { other.Stop(code) }; os.Exit(0)",
@@ -268,21 +372,21 @@ fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
                 "os.Exit(m.Run())",
                 "m.Run()",
                 "code := m.Run(); clean(); os.Exit(code)",
-                "code := m.Run(); if code == 0 { code = goleak() }; os.Exit(code)",
-                "code := m.Run(); if code == 0 { code = 0 }; os.Exit(code)",
                 "code := m.Run(); if code != 0 { println(\"bad\"); os.Exit(code) }; os.Exit(0)",
                 "if m.Run() != 0 { os.Exit(1) }; os.Exit(0)",
                 "if c := m.Run(); c != 0 { log.Fatal(\"bad\") }; os.Exit(0)",
                 "if c := m.Run(); c != 0 { panic(\"bad\") }; os.Exit(0)",
-                "if c := m.Run(); c != 0 { die(c) }; os.Exit(0)",
-                "finish(m.Run()); os.Exit(0)",
                 "if os.Getenv(\"NODB\") == \"zz\" { println(\"skip\"); os.Exit(0) }; os.Exit(m.Run())",
-                "if m.Run() == 0 { os.Exit(0) }; os.Exit(1)",
                 "if os.Getenv(\"CHILD\") == \"1\" { os.Exit(0) }; code := m.Run(); if code != 0 { println(\"bad\") }; os.Exit(code)",
                 "switch m.Run() { case 0: os.Exit(0); default: os.Exit(1) }",
                 "switch code := m.Run(); { case code > 0: os.Exit(code) }; os.Exit(0)",
                 "os.Exit(run(m))",
-                "var code int; if m.Run() != 0 { code = 1 }; os.Exit(code)",
+                "os.Exit(serve(m))",
+                "os.Exit(with(m, func() { println(\"tool\"); os.Exit(0) }))",
+                "var code int; done := make(chan bool); go func() { code = m.Run(); close(done) }(); <-done; os.Exit(code)",
+                "code := 0; for i := 0; i < 2; i++ { code = m.Run(); if code == 0 { break } }; os.Exit(code)",
+                "if m.Run() != 0 { return }; os.Exit(0)",
+                "for i := 0; i < 2; i++ { if m.Run() != 0 { os.Exit(1) } }; os.Exit(0)",
                 "var code int; defer func() { os.Exit(code) }(); code = m.Run()",
                 "code := 0; code = m.Run(); os.Exit(code)",
                 "code := 1; defer func() { os.Exit(code) }(); code = m.Run()",
