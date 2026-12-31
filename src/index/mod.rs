@@ -492,6 +492,12 @@ fn js_node<'t>(
                 bind(binds, node_text(p, source));
             }
         }
+        // `for (const load of loaders)`
+        "for_in_statement" => {
+            if let Some(left) = n.child_by_field_name("left") {
+                bind_targets(left, source, binds);
+            }
+        }
         "variable_declarator" => {
             let Some(name) = n.child_by_field_name("name") else {
                 return;

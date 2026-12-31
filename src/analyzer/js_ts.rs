@@ -1002,8 +1002,10 @@ fn js_assertions_at<'t>(
                 }
                 break;
             }
-            // `if (!isAllowed("root")) throw …`: a promise is there.
+            // `if (!isAllowed("root")) throw …`: a promise is there. With an
+            // `else` that is what checks.
             if p.kind() == "if_statement"
+                && p.child_by_field_name("alternative").is_none()
                 && let Some(c) = p
                     .child_by_field_name("condition")
                     .map(super::rejected::bare)

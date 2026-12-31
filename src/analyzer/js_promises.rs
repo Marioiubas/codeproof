@@ -5,7 +5,8 @@
 //! This is said only where the name certainly means a function that the project
 //! declares `async`: nothing else in its file has that name, the file that uses
 //! it imports it from there and binds the name once, and nothing is mocked.
-//! A variable stands for the promise where only such assertions name it.
+//! A variable stands for the promise where nothing but such assertions names it:
+//! one that is awaited, returned or given to anything else is left alone.
 
 use super::inert::{named, short};
 use super::node_text;
@@ -23,7 +24,7 @@ fn is_closure(n: Node<'_>) -> bool {
 }
 
 /// The names that are `async` functions of the file and nothing else in it:
-/// `load`, `Repo.load` for a method of a class or of an object. Whatever else
+/// `load`, `Repo.load` for a method of a class. Whatever else
 /// binds or sets the name (a parameter, another function) may be what is meant.
 pub(crate) fn promising(root: Node<'_>, source: &str) -> BTreeSet<String> {
     let (mut found, mut other) = (BTreeSet::new(), BTreeSet::new());
@@ -40,12 +41,7 @@ pub(crate) fn promising(root: Node<'_>, source: &str) -> BTreeSet<String> {
         let (names, sure) = match n.kind() {
             "function_declaration" => (field("name"), is_async(n)),
             "variable_declarator" => {
-                let value = field("value");
-                if let (Some(of), Some(v)) = (field("name"), value.filter(|v| v.kind() == "object"))
-                {
-                    members(node_text(of, source), v, source, &mut note);
-                }
-                let made = value.filter(|v| is_closure(*v));
+                let made = field("value").filter(|v| is_closure(*v));
                 (field("name"), made.is_some_and(is_async))
             }
             "class_declaration" => {
@@ -116,7 +112,6 @@ pub(super) fn certain(
 fn members(of: &str, body: Node<'_>, source: &str, note: &mut dyn FnMut(String, bool)) {
     for m in named(body) {
         let key = m.child_by_field_name("name");
-        let key = key.or_else(|| m.child_by_field_name("key"));
         let key = key.or_else(|| m.child_by_field_name("property"));
         let is = match m.child_by_field_name("value") {
             Some(v) => is_closure(v) && is_async(v),
@@ -129,7 +124,7 @@ fn members(of: &str, body: Node<'_>, source: &str, note: &mut dyn FnMut(String, 
 }
 
 /// What a variable of a test is given where it is declared, and how often it is
-/// named: anywhere, and as what an assertion is about.
+/// named: anywhere, and by an assertion that holds for each promise.
 #[derive(Clone, Copy, Default)]
 struct Held<'t> {
     value: Option<Node<'t>>,
@@ -166,16 +161,11 @@ impl<'t> Variables<'t> {
                     .named += 1;
             } else if n.kind() == "call_expression"
                 && let Some(f) = n.child_by_field_name("function")
-                && ["assert", "expect"]
-                    .iter()
-                    .any(|a| node_text(f, source).starts_with(a))
-                && let Some(first) = n
-                    .child_by_field_name("arguments")
-                    .and_then(|a| a.named_child(0))
-                && first.kind() == "identifier"
+                && let Some(about) = holds_about(n, node_text(f, source), source)
+                && about.kind() == "identifier"
             {
                 self.1
-                    .entry(node_text(first, source).to_string())
+                    .entry(node_text(about, source).to_string())
                     .or_default()
                     .asserted += 1;
             }
@@ -227,8 +217,8 @@ impl<'t> Variables<'t> {
         of.is_some_and(|of| promising.contains(&format!("{of}.{}", node_text(method, source))))
     }
 
-    /// Whether the assertion `text`, of the function `callee`, says only what
-    /// holds for each promise, and is about one that nobody awaits.
+    /// Whether an assertion says only what holds for each promise, and is about
+    /// one that nobody awaits.
     pub(super) fn says_nothing(
         &mut self,
         test: Node<'t>,
@@ -236,58 +226,9 @@ impl<'t> Variables<'t> {
         promising: &BTreeSet<String>,
         source: &str,
     ) -> bool {
-        let given = |n: Node<'t>| {
-            n.child_by_field_name("arguments")
-                .map(named)
-                .unwrap_or_default()
-        };
-        // Of `expect(p).not.toBe(5)`: `not`, `toBe`; `p`; and `5`.
-        let (words, about, other) = if callee.starts_with("expect(") {
-            let words = callee
-                .rsplit(')')
-                .next()
-                .unwrap_or("")
-                .split('.')
-                .map(str::trim);
-            let filler = ["", "to", "be", "been", "is", "that", "deep", "a", "an"];
-            let words: Vec<&str> = words.filter(|w| !filler.contains(w)).collect();
-            let mut of = assertion;
-            while let Some(inner) =
-                (of.child_by_field_name("function")).or_else(|| of.child_by_field_name("object"))
-            {
-                if inner.kind() == "identifier" {
-                    break;
-                }
-                of = inner;
-            }
-            let other = given(assertion)
-                .first()
-                .copied()
-                .filter(|_| of != assertion);
-            (words.join(" "), given(of).first().copied(), other)
-        } else {
-            let all = given(assertion);
-            let word = callee.strip_prefix("assert.").unwrap_or(callee);
-            (word.to_string(), all.first().copied(), all.get(1).copied())
-        };
-        let is_plain = |n: Node<'_>| {
-            let n = super::rejected::bare(n);
-            matches!(
-                n.kind(),
-                "number" | "string" | "true" | "false" | "null" | "undefined"
-            ) || short(n, source).is_some_and(|t| t == "undefined" || t.parse::<f64>().is_ok())
-        };
-        let holds = match &*words {
-            "assert" | "ok" | "isOk" | "exists" | "isDefined" | "isNotNull" | "exist"
-            | "toBeTruthy" | "toBeDefined" | "not toBeNull" | "not toBeUndefined"
-            | "not toBeFalsy" | "not null" | "not undefined" | "not false" => true,
-            "notEqual" | "notStrictEqual" | "notDeepEqual" | "notDeepStrictEqual" | "not toBe"
-            | "not toEqual" | "not toStrictEqual" | "not equal" | "not eql" | "not eq" => {
-                other.is_some_and(is_plain)
-            }
-            _ => false,
-        };
-        about.is_some_and(|n| holds && self.gives(test, n, promising, source))
+        !promising.is_empty()
+            && holds_about(assertion, callee, source)
+                .is_some_and(|n| self.gives(test, n, promising, source))
     }
 
     /// Whether `n` in `test` is a promise that nobody awaits.
@@ -304,4 +245,64 @@ impl<'t> Variables<'t> {
         self.read(test, source);
         self.is_promise(n, promising, source)
     }
+}
+
+/// What an assertion of the function `callee` is about, where it says only what
+/// holds for each promise.
+fn holds_about<'t>(assertion: Node<'t>, callee: &str, source: &str) -> Option<Node<'t>> {
+    if !["assert", "expect"].iter().any(|w| callee.starts_with(w)) {
+        return None;
+    }
+    let given = |n: Node<'t>| {
+        n.child_by_field_name("arguments")
+            .map(named)
+            .unwrap_or_default()
+    };
+    // Of `expect(p).not.toBe(5)`: `not`, `toBe`; `p`; and `5`.
+    let (words, about, other) = if callee.starts_with("expect(") {
+        let words = callee
+            .rsplit(')')
+            .next()
+            .unwrap_or("")
+            .split('.')
+            .map(str::trim);
+        let filler = ["", "to", "be", "been", "is", "that", "deep", "a", "an"];
+        let words: Vec<&str> = words.filter(|w| !filler.contains(w)).collect();
+        let mut of = assertion;
+        while let Some(inner) =
+            (of.child_by_field_name("function")).or_else(|| of.child_by_field_name("object"))
+        {
+            if inner.kind() == "identifier" {
+                break;
+            }
+            of = inner;
+        }
+        let other = given(assertion)
+            .first()
+            .copied()
+            .filter(|_| of != assertion);
+        (words.join(" "), given(of).first().copied(), other)
+    } else {
+        let all = given(assertion);
+        let word = callee.strip_prefix("assert.").unwrap_or(callee);
+        (word.to_string(), all.first().copied(), all.get(1).copied())
+    };
+    let is_plain = |n: Node<'_>| {
+        let n = super::rejected::bare(n);
+        matches!(
+            n.kind(),
+            "number" | "string" | "true" | "false" | "null" | "undefined"
+        ) || short(n, source).is_some_and(|t| t == "undefined" || t.parse::<f64>().is_ok())
+    };
+    let holds = match &*words {
+        "assert" | "ok" | "isOk" | "exists" | "isDefined" | "isNotNull" | "exist"
+        | "toBeTruthy" | "toBeDefined" | "not toBeNull" | "not toBeUndefined" | "not toBeFalsy"
+        | "not null" | "not undefined" | "not false" => true,
+        "notEqual" | "notStrictEqual" | "notDeepEqual" | "notDeepStrictEqual" | "not toBe"
+        | "not toEqual" | "not toStrictEqual" | "not equal" | "not eql" | "not eq" => {
+            other.is_some_and(is_plain)
+        }
+        _ => false,
+    };
+    about.filter(|_| holds)
 }
