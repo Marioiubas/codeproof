@@ -480,9 +480,11 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             unread_checks,
             only_debug,
             unsure_mains,
-            no_python_asserts: test_run
+            unasserted: test_run
                 .as_ref()
-                .is_some_and(|r| r.failures.unasserted.python),
+                .filter(|r| r.failures.unasserted.python)
+                .map(|_| by_plain_assert(&root, &analyses))
+                .unwrap_or_default(),
             no_debug_asserts: test_run.as_ref().is_some_and(|r| {
                 r.failures
                     .unasserted
@@ -1148,6 +1150,27 @@ fn collect_runtime_coverage_findings(
     }
 }
 
+/// The tests of Python that check only by `assert`: `self.assertEqual` and
+/// `pytest.raises` are no such statement.
+fn by_plain_assert(
+    root: &Path,
+    analyses: &[crate::model::FileAnalysis],
+) -> BTreeSet<(String, usize)> {
+    let mut out = BTreeSet::new();
+    for a in analyses.iter().filter(|a| a.language == Language::Python) {
+        let text = crate::earlier::read_text(&root.join(&a.path), 4 << 20).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        let others = |l: &&str| l.contains(".assert") || l.contains("raises(");
+        let plain = |t: &&TestCase| {
+            let own = lines.get(t.line.saturating_sub(1)..t.end_line.min(lines.len()));
+            !own.unwrap_or_default().iter().any(others)
+        };
+        let tests = a.tests.iter().filter(plain);
+        out.extend(tests.map(|t| (t.file.clone(), t.line)));
+    }
+    out
+}
+
 /// The directory of a file of the project.
 fn dir_of(path: &str) -> String {
     path.rsplit_once('/').map_or("", |(dir, _)| dir).to_string()
@@ -1404,8 +1427,9 @@ struct Beside<'a> {
     /// By the directory of a Go package: its `TestMain`, if that may let a
     /// failure pass.
     unsure_mains: BTreeMap<String, (String, usize)>,
-    /// The run leaves out `assert` in Python, and `debug_assert` in Rust.
-    no_python_asserts: bool,
+    /// The tests of Python whose assertions the run leaves out, and whether it
+    /// does so with `debug_assert` in Rust.
+    unasserted: BTreeSet<(String, usize)>,
     no_debug_asserts: bool,
     /// The tags that bind to no test, by their files.
     loose: Vec<(String, crate::analyzer::LooseTag)>,
@@ -2210,9 +2234,9 @@ fn evaluate_single_requirement(
     let rebound = |t: &&TestCase| beside.rebound.contains_key(&(t.file.clone(), t.line));
     let only_debug = |t: &TestCase| beside.only_debug.contains(&(t.file.clone(), t.line));
     // An assertion that the run leaves out lets its test pass.
-    let left_out = |t: &TestCase| match Language::from_path(Path::new(&t.file)) {
-        Some(Language::Python) => beside.no_python_asserts,
-        _ => beside.no_debug_asserts && only_debug(t),
+    let left_out = |t: &TestCase| {
+        beside.no_debug_asserts && only_debug(t)
+            || beside.unasserted.contains(&(t.file.clone(), t.line))
     };
     let in_doubt = active_tests.iter().any(|t| rebound(t) || left_out(t));
     per_test_confirmed &= !in_doubt;

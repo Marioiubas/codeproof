@@ -3,7 +3,8 @@
 //! `debug_assert!` in a build without debug assertions.
 //!
 //! The rule: what the runner prints of it decides, and for Cargo what the
-//! project and the command say of the profile that it names.
+//! project and the command say of the profile that the tests ran in. Where the
+//! command sets debug assertions by itself, only `off` counts against them.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -15,20 +16,26 @@ pub(crate) struct Unasserted {
     /// The profiles that Cargo names, where not all may have Rust's
     /// `debug_assert!`.
     profiles: BTreeSet<String>,
+    /// The one that was built last.
+    built: Option<String>,
 }
 
 impl Unasserted {
     /// Reads a line of pytest or Cargo.
     pub(crate) fn read(&mut self, line: &str) {
-        self.python |= line.contains("ASSERTIONS ARE NOT EXECUTED and FAILING TESTS WILL PASS");
+        // pytest's own warning, not what a test prints.
+        self.python |= line.contains("PytestConfigWarning: ASSERTIONS ARE NOT EXECUTED");
         // "Finished `release` profile [optimized]", before 1.80 without the
-        // quotes.
+        // quotes. What is only built runs no test.
         if let Some(rest) = line.strip_prefix("Finished ")
             && rest.contains(" target(s) in ")
-            && self.profiles.len() < 100
         {
             let name = rest.split_whitespace().next().unwrap_or_default();
-            self.profiles.insert(name.trim_matches('`').to_string());
+            self.built = Some(name.trim_matches('`').to_string());
+        } else if (line.starts_with("Running ") || line.starts_with("Starting "))
+            && self.profiles.len() < 100
+        {
+            self.profiles.extend(self.built.clone());
         }
     }
 
@@ -40,19 +47,39 @@ impl Unasserted {
     /// Whether `command` in `root` may have built Rust's tests without debug
     /// assertions: by the profile, and what the project says of it.
     pub(crate) fn has_no_debug_assertions(&self, command: &str, root: &Path) -> bool {
-        let command = command.replace(['"', '\''], " ");
-        let off = ["false", "off", "no", "n"].map(|v| format!("debug-assertions={v}"));
-        if command
-            .to_ascii_lowercase()
-            .replace('_', "-")
-            .split_whitespace()
-            .any(|w| off.iter().any(|o| w.ends_with(o)))
+        let files = [".cargo/config.toml", ".cargo/config", "Cargo.toml"];
+        let files = files.map(|f| crate::earlier::read_text(&root.join(f), 1 << 20));
+        // `RUSTFLAGS="-C debug-assertions=off"`, `rustflags = [...]`.
+        let words = |text: &str| -> Vec<String> {
+            let text = text.to_ascii_lowercase().replace('_', "-");
+            let ends = |c: char| c.is_whitespace() || "\"',[]".contains(c);
+            text.split(ends).map(str::to_string).collect()
+        };
+        let set = |w: &String| {
+            w.split_once("debug-assertions=")
+                .map(|(_, v)| v.to_string())
+        };
+        let flags = files[..2].iter().flatten().flat_map(|t| words(t));
+        if flags
+            .filter_map(|w| set(&w))
+            .any(|v| matches!(&*v, "off" | "no" | "n"))
         {
             return true;
         }
+        if let Some(value) = words(command).iter().find_map(set) {
+            return matches!(&*value, "off" | "no" | "n" | "false");
+        }
         let mut names = self.profiles.clone();
-        let words: Vec<&str> = command.split_whitespace().collect();
-        if names.is_empty() && words.iter().any(|w| w.rsplit('/').next() == Some("cargo")) {
+        for part in command
+            .split(['&', ';', '|', '\n'])
+            .filter(|_| self.profiles.is_empty())
+        {
+            let words: Vec<&str> = part.split_whitespace().collect();
+            let tests = |w: &&str| matches!(*w, "test" | "t" | "nextest");
+            let is_cargo = words.iter().any(|w| w.rsplit('/').next() == Some("cargo"));
+            if !is_cargo || !words.iter().any(tests) {
+                continue;
+            }
             for (i, w) in words.iter().enumerate() {
                 let (key, value) = w
                     .split_once('=')
@@ -67,14 +94,10 @@ impl Unasserted {
         if names.is_empty() {
             names.insert("test".to_string());
         }
-        let files = [".cargo/config.toml", ".cargo/config", "Cargo.toml"];
         let files: Vec<toml::Table> = files
             .iter()
-            .filter_map(|f| {
-                crate::earlier::read_text(&root.join(f), 1 << 20)?
-                    .parse()
-                    .ok()
-            })
+            .flatten()
+            .filter_map(|t| t.parse().ok())
             .collect();
         names.iter().any(|name| {
             let mut name = name.as_str();
