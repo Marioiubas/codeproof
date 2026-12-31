@@ -2912,6 +2912,8 @@ fn strict(d: &Dir, repo: &str, checks: &str, report: &str, more: &[&str]) -> (i3
 /// A verification report was taken as the word on its commit although it was
 /// made on a tree with uncommitted changes: once converted with `evidence`,
 /// or gated in another checkout, only the commit was compared.
+/// Since 1.0.0-rc.14 it is not one either when the gate runs in the edited
+/// tree: the commit is what gets merged.
 // @req(CP-74)
 #[test]
 fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
@@ -3041,7 +3043,7 @@ fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
             fixed,
             nothing,
             false,
-            0,
+            1,
         ),
         (
             "the edit was taken back",
@@ -3091,7 +3093,7 @@ fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
             source,
             more_results,
             false,
-            0,
+            1,
         ),
         (
             "an edit, with results written later",
@@ -3099,7 +3101,7 @@ fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
             fixed,
             more_results,
             false,
-            0,
+            1,
         ),
         (
             "an edit, and another one later",
@@ -3126,7 +3128,7 @@ fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
             many,
             more_results,
             false,
-            0,
+            1,
         ),
         (
             "one of them removed",
@@ -3142,7 +3144,7 @@ fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
             in_sub,
             more_results,
             false,
-            0,
+            1,
         ),
         ("the same without it", same, in_sub, nothing, true, 1),
         (
@@ -3163,7 +3165,7 @@ fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
             nested,
             more_results,
             false,
-            0,
+            1,
         ),
         ("the same without it", same, nested, nothing, true, 1),
     ];

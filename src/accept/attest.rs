@@ -250,6 +250,9 @@ pub fn eval_run_statement(report: &Path, inputs: &EvalRunInputs) -> Result<serde
         std::fs::read(report).with_context(|| format!("Failed to read {}", report.display()))?;
     let r: crate::accept::evidence::AcceptanceReport = serde_json::from_slice(&raw)
         .with_context(|| format!("{} is not an acceptance report", report.display()))?;
+    // What it said when it was sealed is not known. One without a seal claims
+    // nothing (1.0.0-rc.13 audit).
+    r.refuse_broken_seal(&String::from_utf8_lossy(&raw), report)?;
     let mut runners = Vec::new();
     for f in &inputs.runner_files {
         runners.push(json!({

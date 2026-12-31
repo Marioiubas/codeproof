@@ -22,6 +22,10 @@ use std::process::Command;
 /// Config overrides applied to every git invocation.
 const BASE_OVERRIDES: &[&str] = &[
     "core.fsmonitor=false",
+    // Without these an edit that keeps a file's size and time is no edit
+    // (1.0.0-rc.14); with them git may only read more files.
+    "core.checkStat=default",
+    "core.trustctime=true",
     "core.hooksPath=/dev/null",
     "core.pager=cat",
     "protocol.allow=never",
@@ -315,8 +319,21 @@ pub fn tracked_links(root: &Path) -> Result<Vec<PathBuf>> {
 /// The files under `root` git neither tracks nor ignores. Empty when git
 /// cannot say, or outside a repository.
 pub fn unignored_files(root: &Path) -> Vec<PathBuf> {
+    others(root, &[])
+}
+
+/// The files under `root` that git ignores each by itself, not those of a
+/// directory that it ignores as a whole. Empty as [`unignored_files`] is.
+pub fn ignored_files(root: &Path) -> Vec<PathBuf> {
+    let mut found = others(root, &["--ignored", "--directory"]);
+    found.retain(|p| !p.as_os_str().to_string_lossy().ends_with('/'));
+    found
+}
+
+fn others(root: &Path, more: &[&str]) -> Vec<PathBuf> {
     let out = hardened_git(root)
         .args(["ls-files", "-z", "--others", "--exclude-standard"])
+        .args(more)
         .output();
     let Some(out) = out.ok().filter(|o| o.status.success()) else {
         return Vec::new();
@@ -1087,6 +1104,24 @@ pub fn is_dirty(root: &Path) -> Option<bool> {
     // `git status` answered for the whole work tree; the submodules must be
     // those of the whole work tree too, not only the ones below `root`.
     dirty_submodules(&top).ok().map(|d| !d.is_empty())
+}
+
+/// The files of the work tree at `top` of which only the mode, that is the
+/// executable bit, differs from `HEAD`.
+pub(crate) fn mode_only_edits(top: &Path) -> HashSet<String> {
+    let args = ["diff", "--numstat", "-z", "--diff-filter=M", "--no-renames"];
+    let more = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"];
+    let lines = fields(hardened_git(top), &[&args[..], &more, &["HEAD"]].concat());
+    let none = |l: &String| l.strip_prefix("0\t0\t").map(String::from);
+    lines.unwrap_or_default().iter().filter_map(none).collect()
+}
+
+/// The files that differ between two commits, as paths from `top`.
+pub(crate) fn differ_between(top: &Path, (a, b): (&str, &str)) -> Result<Vec<String>> {
+    let args = ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"];
+    let more = ["--no-textconv", "--ignore-submodules=none", a, b, "--"];
+    let files = fields(hardened_git(top), &[&args[..], &more].concat())?;
+    Ok(without_own_files(files))
 }
 
 /// The top of the work tree that `root` lies in, and the path from there to

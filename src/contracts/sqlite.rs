@@ -50,6 +50,22 @@ impl ContractAdapter for SqliteContractAdapter {
             );
         }
 
+        // What SQLite makes of one depends on where it stands: a vertical tab
+        // is space after a space, and an error elsewhere. So the checks below
+        // could read another query than it does (1.0.0-rc.14).
+        let odd = |c: &char| c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\u{c}');
+        if let Some(c) = query.chars().find(odd) {
+            return error_result(
+                spec,
+                raw_db,
+                start,
+                &format!(
+                    "the query has the character U+{:04X}, a control character, which SQLite reads in ways of its own: leave it out, or write char({}) for it",
+                    c as u32, c as u32
+                ),
+            );
+        }
+
         if is_only_comments(query) {
             return error_result(
                 spec,
@@ -59,13 +75,24 @@ impl ContractAdapter for SqliteContractAdapter {
             );
         }
 
+        if let Some(name) = odd_parameter(query) {
+            return error_result(
+                spec,
+                raw_db,
+                start,
+                &format!(
+                    "the query has a parameter with parentheses, `{name}`: SQLite reads all of it as one name, and a contract gives parameters no value. Write the value instead"
+                ),
+            );
+        }
+
         if let Some(name) = reaches_files(query) {
             return error_result(
                 spec,
                 raw_db,
                 start,
                 &format!(
-                    "the query names `{name}`, with which sqlite3 reads other files than the database or runs SQL from a text: a contract may not. A column or table of that name can be read through a view that gives it another one; a value is written in single quotes"
+                    "the query names `{name}`, with which sqlite3 can read other files than the database or run SQL from a text: a contract may not. A column or table of that name can be read through a view that gives it another one; a value is written in single quotes"
                 ),
             );
         }
@@ -244,7 +271,7 @@ fn ask(
 ) -> Result<(ExitStatus, String, String), String> {
     let mut cmd = Command::new("sqlite3");
     // -safe disables .shell/.system, ATTACH, load_extension and file I/O functions;
-    // not fsdir, zipfile and sha3_query (`reaches_files`).
+    // not fsdir, zipfile and sha3_query or sha1_query (`reaches_files`).
     // -init /dev/null and -batch keep sqlite3 from reading rc files or prompting.
     cmd.arg("-safe")
         .arg("-readonly")
@@ -303,10 +330,16 @@ fn ask(
     Ok((status, stdout.trim().to_string(), stderr.trim().to_string()))
 }
 
-/// What `-safe` leaves of the shell's own functions and tables that reach
-/// other files (`fsdir`, `zipfile`), or run SQL that is in a text and so is
-/// not seen here (`sha3_query`). No option of the shell takes them away.
-const FILE_NAMES: [&str; 3] = ["fsdir", "zipfile", "sha3_query"];
+/// What `-safe` leaves of the shell's own tables that reach other files. No
+/// option of the shell takes them away.
+const FILE_NAMES: [&str; 2] = ["fsdir", "zipfile"];
+
+/// How the names of the shell's functions end that run SQL out of a text,
+/// where nothing here sees what it asks: `sha3_query`, and since 3.47
+/// `sha1_query`, which a list with the first alone let through (1.0.0-rc.13
+/// audit). So every call of a function of such a name is refused; a column, a
+/// table or a value may have one.
+const RUNS_SQL: &str = "_query";
 
 /// Asked before the query: a table over a file can be stored in the database,
 /// and has any name there. With `writable_schema` its statement can be written
@@ -315,10 +348,11 @@ const FILE_NAMES: [&str; 3] = ["fsdir", "zipfile", "sha3_query"];
 const STORED_FILE_TABLES: &str = "SELECT name AS codeproof_file_table FROM sqlite_master WHERE CAST(sql AS TEXT) LIKE '%virtual%using%zipfile%(%' OR CAST(sql AS TEXT) LIKE '%virtual%using%fsdir%(%' LIMIT 1;";
 const FILE_TABLE: &str = "codeproof_file_table";
 
-/// The first of [`FILE_NAMES`] that `query` uses as a name. SQLite takes a
-/// name in any quotes, in those of a text too (`FROM 'fsdir'`): such a text
-/// is a name where a table can stand, or before `(`.
-fn reaches_files(query: &str) -> Option<&'static str> {
+/// The first of [`FILE_NAMES`] that `query` uses as a name, or function of
+/// [`RUNS_SQL`] that it calls. SQLite takes a name in any quotes, in those of
+/// a text too (`FROM 'fsdir'`): such a text is a name where a table can
+/// stand, or before `(`.
+fn reaches_files(query: &str) -> Option<&str> {
     let tokens = tokens(query);
     let is = |i: usize, words: &[&str]| {
         let t = tokens.get(i);
@@ -353,11 +387,39 @@ fn reaches_files(query: &str) -> Option<&'static str> {
             _ => *t,
         };
         let mut names = FILE_NAMES.into_iter();
-        if let Some(name) = names.find(|n| name.eq_ignore_ascii_case(n)) {
+        let runs_sql = || {
+            name.to_ascii_lowercase().ends_with(RUNS_SQL)
+                && is(i + 1, &["("])
+                && !defines_table(&tokens[i + 1..])
+        };
+        if names.any(|n| name.eq_ignore_ascii_case(n)) || runs_sql() {
             return Some(name);
         }
     }
     None
+}
+
+/// The first parameter of `query` that goes on in parentheses, as Tcl writes
+/// an element of an array: `$x('), … -- '` hid what follows it.
+fn odd_parameter(query: &str) -> Option<&str> {
+    let is = |t: &&str| t.starts_with(['$', '@', ':', '#']) && t.contains('(');
+    tokens(query).into_iter().find(is)
+}
+
+/// Whether the parentheses that `tokens` begin with hold the columns of a
+/// table of a `WITH`: `last_query(id, sql) AS (SELECT …)`.
+fn defines_table(tokens: &[&str]) -> bool {
+    // Names alone: an argument can hold a `WITH` of its own.
+    let columns = tokens.iter().skip(1);
+    let columns = columns.take_while(|t| !matches!(**t, "(" | ")")).count();
+    let mut rest = tokens[1 + columns..].iter();
+    if rest.next() != Some(&")") {
+        return false;
+    }
+    rest.next().is_some_and(|t| t.eq_ignore_ascii_case("as"))
+        && rest
+            .find(|t| !["not", "materialized"].contains(&t.to_ascii_lowercase().as_str()))
+            .is_some_and(|t| *t == "(")
 }
 
 /// The names, texts and signs of a query, without its comments.
@@ -380,6 +442,11 @@ fn tokens(query: &str) -> Vec<&str> {
             '/' if comment => through(2, "*/"),
             '[' => through(1, "]"),
             '\'' | '"' | '`' => through(1, &rest[..1]),
+            '$' | '@' | ':' | '#' => parameter(rest, is_name),
+            // Of `?1from`, the number alone.
+            '?' => rest[1..]
+                .find(|c: char| !c.is_ascii_digit())
+                .map_or(rest.len(), |i| i + 1),
             _ if is_name(c) && !space => rest.find(|c| !is_name(c)).unwrap_or(rest.len()),
             _ => c.len_utf8(),
         };
@@ -389,6 +456,29 @@ fn tokens(query: &str) -> Vec<&str> {
         rest = &rest[len..];
     }
     out
+}
+
+/// The length of the parameter that `rest` begins with, as SQLite's tokenizer
+/// has it: a name, `::` in it, and once what stands in parentheses up to a
+/// space. Without a name it is the sign alone.
+fn parameter(rest: &str, is_name: impl Fn(char) -> bool) -> usize {
+    let mut at = 1;
+    let mut named = false;
+    while let Some(c) = rest[at..].chars().next() {
+        if is_name(c) {
+            named = true;
+            at += c.len_utf8();
+        } else if c == '(' && named {
+            let ends = |c: char| c == ')' || c.is_ascii_whitespace();
+            let end = rest[at + 1..].find(ends).map(|i| at + 1 + i);
+            return end.map_or(rest.len(), |i| i + usize::from(rest[i..].starts_with(')')));
+        } else if rest[at..].starts_with("::") {
+            at += 2;
+        } else {
+            break;
+        }
+    }
+    at
 }
 
 /// Whether no statement is left when the comments are taken away.

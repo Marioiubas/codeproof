@@ -786,12 +786,13 @@ fn verify_sees_an_edit_that_git_was_told_not_to_look_at() {
             assert_eq!(manifest["git_dirty"], *dirty, "{case}, {mark}: {manifest}");
             let named = manifest["uncommitted"].as_array().unwrap();
             assert_eq!(!named.is_empty(), *dirty, "{case}, {mark}: {manifest}");
-            // The tree that was verified passes, and its commit alone does not.
+            // Neither the tree that was verified passes (since 1.0.0-rc.14: it
+            // is not what the commit has) nor its commit alone.
+            let want = if *dirty { 3 } else { 0 };
             let said = d.gate(RULES, "r.json", true, &[]);
-            assert_eq!(said.code, 0, "{case}, {mark}: {}", said.out);
+            assert_eq!(said.code, want, "{case}, {mark}: {}", said.out);
             d.git(&["clone", "-q", ".", "../other"]);
             let said = d.gate(RULES, "r.json", true, &["--repo", "other"]);
-            let want = if *dirty { 3 } else { 0 };
             assert_eq!(said.code, want, "{case}, {mark}: {}", said.out);
         }
     }
@@ -938,7 +939,8 @@ fn a_file_that_is_not_there_is_an_edit_or_left_out_by_a_sparse_checkout() {
         assert_eq!(dirty, !out, "{patterns:?}, {git}: {said}");
         assert_eq!(said.contains(SAYS), out, "{patterns:?}, {git}: {said}");
         d.git(&["clone", "-q", ".", "../other"]);
-        for (repo, want) in [("repo", 0), ("other", if out { 0 } else { 3 })] {
+        let want = if out { 0 } else { 3 };
+        for repo in ["repo", "other"] {
             let said = d.gate(RULES, "r.json", true, &["--repo", repo]);
             assert_eq!(said.code, want, "{patterns:?}, {repo}: {}", said.out);
             assert_eq!(said.warnings.contains(SAYS), out, "{}", said.warnings);

@@ -715,6 +715,34 @@ pub fn excluded_sources_note(root: &Path, config: &CodeProofConfig) -> Result<Op
     }))
 }
 
+/// Says which source files lie in the tree that are not in the commit and
+/// are no uncommitted change either, since git ignores them or an exclude
+/// pattern names them: a run can import them, and a clone does not have them,
+/// so that it can fail where this run passed (1.0.0-rc.13 audit). Not said of
+/// a directory that git ignores as a whole (packages, an environment, build
+/// output), nor of hidden files and type declarations.
+pub fn ignored_sources_note(root: &Path, config: &CodeProofConfig) -> Option<String> {
+    let built_in = build_exclude_globset(&crate::config::default_excludes()).ok()?;
+    let own = build_exclude_globset(&config.project.exclude).ok()?;
+    let mut files = crate::git::ignored_files(root);
+    files.retain(|p| !built_in.is_match(p));
+    let mut excluded = crate::git::unignored_files(root);
+    excluded.retain(|p| {
+        let own_output = p.starts_with(".codeproof");
+        !own_output && (built_in.is_match(p) || own.is_match(p))
+    });
+    files.extend(excluded);
+    files.retain(|p| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        Language::from_path(p).is_some() && !name.starts_with('.') && !name.ends_with(".d.ts")
+    });
+    let first = crate::term::sanitize(&crate::paths::to_slash(files.first()?));
+    Some(format!(
+        "{} source file(s) that git ignores, or does not track and an exclude pattern leaves out, were there when the tests ran (first: {first}): the commit does not have them, and in a clean checkout the tests can end differently.",
+        files.len()
+    ))
+}
+
 /// Where to look when findings lie in committed build output or vendored
 /// packages, which are scanned since 1.0.0-rc.4: `None` without any.
 pub fn build_output_note<'a>(files: impl Iterator<Item = &'a str>) -> Option<String> {

@@ -629,6 +629,10 @@ pub fn load_lock(root: &Path) -> Result<Lock> {
             packs: vec![],
         });
     }
+    // To open a pipe waits for a writer.
+    if !std::fs::metadata(&p)?.is_file() {
+        bail!("{} is not a regular file", p.display());
+    }
     let l: Lock = serde_json::from_str(&std::fs::read_to_string(&p)?)
         .with_context(|| format!("{} is not a packs lock", p.display()))?;
     if l.schema != LOCK_SCHEMA {
@@ -776,16 +780,28 @@ pub fn install(
 
 /// Re-checks every installed pack: files intact, signature from a trusted
 /// key, licence allowed. One check of each per pack.
+///
+/// The lock is a file of the repository that nothing signs. So what it names
+/// is not opened unless it is a regular file in the directory of its pack,
+/// reached through no link: the answer told whether any file of the host exists
+/// and has a digest, or never came (1.0.0-rc.13 audit).
 pub fn verify(
     root: &Path,
     trusted: &BTreeMap<String, PathBuf>,
     licences: Option<&LicencePolicy>,
 ) -> Result<AcceptanceReport> {
     let lock = load_lock(root)?;
+    let packs = root.join(INSTALL_DIR);
+    if packs.is_dir() && !crate::confined::is_confined_dir(root, &packs) {
+        bail!(
+            "{} is reached through a symbolic link, which is not followed: install the packs into a real directory",
+            packs.display()
+        );
+    }
+    let read = |path: &Path| crate::confined::read_confined(root, path, MAX_BYTES);
     let mut checks = Vec::new();
     for p in &lock.packs {
         let tag = format!("pack.{}@{}", p.name, p.version);
-        let dir = pack_dir(root, &p.name, &p.version);
 
         // integrity
         let mut c = Check::new(
@@ -798,21 +814,42 @@ pub fn verify(
         )
         .attr("content_digest", p.content_digest.clone())
         .measure("files", p.files.len() as f64);
+        if !valid_name(&p.name) || !valid_version(&p.version) {
+            checks.push(c.verdict(CheckVerdict::Fail).reason(format!(
+                "{LOCK_FILE} has a pack {:?} of version {:?}, which no pack can be: nothing of it was read; delete this entry from the lock, and install the pack that was meant",
+                p.name, p.version
+            )));
+            continue;
+        }
+        let dir = pack_dir(root, &p.name, &p.version);
+        let within = format!("{INSTALL_DIR}/{}/{}/", p.name, p.version);
         let mut bad = Vec::new();
-        for (rel, want) in &p.files {
-            match std::fs::read(root.join(rel)) {
-                Ok(b) if &format!("sha256:{}", sha256_hex(&b)) == want => {}
+        // With `/`, whichever system wrote the lock.
+        let locked = p
+            .files
+            .iter()
+            .map(|(rel, want)| (rel.replace('\\', "/"), want));
+        let locked: BTreeMap<String, &String> = locked.collect();
+        for (rel, want) in &locked {
+            if !safe_rel(rel) || !rel.starts_with(&within) {
+                bad.push(format!(
+                    "{rel:?} is in the lock and not in the pack's directory: it was not read"
+                ));
+                continue;
+            }
+            match read(&root.join(rel)) {
+                Ok(b) if format!("sha256:{}", sha256_hex(&b)) == **want => {}
                 Ok(_) => bad.push(format!("{rel} changed")),
-                Err(_) => bad.push(format!("{rel} is missing")),
+                Err(_) => bad.push(format!("{rel} is missing or no regular file")),
             }
         }
-        let bundle_bytes = std::fs::read(dir.join(".bundle.cpack.json")).ok();
+        let bundle_bytes = read(&dir.join(".bundle.cpack.json")).ok();
         match &bundle_bytes {
             Some(b) if format!("sha256:{}", sha256_hex(b)) == p.digest => {}
             Some(_) => bad.push("the stored bundle differs from the one installed".into()),
             None => bad.push("the stored bundle is missing".into()),
         }
-        let att = std::fs::read(dir.join(".bundle.cpack.json.att.json"))
+        let att = read(&dir.join(".bundle.cpack.json.att.json"))
             .ok()
             .and_then(|b| serde_json::from_slice::<Attestation>(&b).ok());
         let attested = match (&bundle_bytes, &att) {
@@ -854,13 +891,15 @@ pub fn verify(
                         .to_string_lossy()
                         .replace('\\', "/");
                     shipped.insert(rel.clone());
-                    match std::fs::read(&target) {
+                    match read(&target) {
                         Ok(bytes) if format!("sha256:{}", sha256_hex(&bytes)) == f.sha256 => {}
                         Ok(_) => bad.push(format!("{rel} differs from the signed bundle")),
-                        Err(_) => bad.push(format!("{rel} (in the signed bundle) is missing")),
+                        Err(_) => bad.push(format!(
+                            "{rel} (in the signed bundle) is missing or no regular file"
+                        )),
                     }
-                    match p.files.get(&rel) {
-                        Some(d) if *d == f.sha256 => {}
+                    match locked.get(&rel) {
+                        Some(d) if **d == f.sha256 => {}
                         Some(_) => bad.push(format!(
                             "the lock's digest for {rel} disagrees with the signed bundle"
                         )),
@@ -869,11 +908,12 @@ pub fn verify(
                         }
                     }
                 }
-                for rel in p.files.keys() {
+                for rel in locked.keys() {
                     if !shipped.contains(rel) {
                         bad.push(format!("{rel} is in the lock but not in the signed bundle"));
                     }
                 }
+                // The bundle was read, so `dir` is reached through no link.
                 for rel in installed_files(&dir, root) {
                     if !shipped.contains(&rel) {
                         bad.push(format!("{rel} is installed but not in the signed bundle"));
@@ -1019,6 +1059,11 @@ fn installed_packs(root: &Path) -> Result<Vec<(String, String)>> {
     };
     let mut out = Vec::new();
     for (name, dir) in entries(&root.join(INSTALL_DIR))? {
+        // Not listed from where it leads, and not passed over.
+        if dir.is_dir() && !crate::confined::is_confined_dir(root, &dir) {
+            out.push((name, "(a symbolic link)".into()));
+            continue;
+        }
         for (version, _) in entries(&dir)? {
             out.push((name.clone(), version));
         }

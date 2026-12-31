@@ -392,7 +392,9 @@ impl AcceptanceReport {
     /// and that the commit it names does not hold.
     pub fn has_uncommitted(&self) -> bool {
         let scanned = self.scanned.as_ref();
+        let moved = |l: &String| l.starts_with(crate::artifact::HEAD_MOVED);
         scanned.is_some_and(|s| s.uncommitted.as_ref().is_some_and(|u| !u.is_empty()))
+            || self.limitations.iter().any(moved)
     }
 
     pub fn new(subject: Subject, checks: Vec<Check>) -> Self {
@@ -420,6 +422,24 @@ impl AcceptanceReport {
             "sha256:{}",
             sha256_hex(serde_json::to_string(&copy)?.as_bytes())
         ))
+    }
+
+    /// Refuses the report at `path`, whose text is `raw`, if it was changed
+    /// since it was sealed: nothing may sign it for what it says now.
+    pub fn refuse_broken_seal(&self, raw: &str, path: &Path) -> Result<()> {
+        let Some(seal) = &self.seal else {
+            return Ok(());
+        };
+        if self.content_digest()? != seal.digest {
+            anyhow::bail!(
+                "{} was modified after it was sealed: make the report again, or, if the change is meant, remove its `seal` first",
+                path.display()
+            );
+        }
+        if let Some(why) = crate::schemas::unsigned_part("acceptance-report", raw)? {
+            anyhow::bail!("{}: {why}", path.display());
+        }
+        Ok(())
     }
 
     /// Seals the report and, with a key, signs the seal.

@@ -23,7 +23,7 @@ use super::evidence::{
     sha256_hex,
 };
 use super::links::Links;
-use super::policy::{LoadedPolicy, OnInconclusive, RuleOutcome, RuleResult, evaluate};
+use super::policy::{LoadedPolicy, OnInconclusive, Policy, RuleOutcome, RuleResult, evaluate};
 use crate::artifact::Inputs;
 use crate::git::OpenIndex;
 use crate::matcher::{Ahead, Folded, FoldedSet};
@@ -31,6 +31,7 @@ use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// 1.1.0 (1.0.0-rc.3) adds `protection.strict`.
@@ -1423,6 +1424,44 @@ pub fn decide(
     d
 }
 
+/// What to say if a rule asks for `dataset.*` and a result was measured on a
+/// data set that no such report is about: a clean bill for one file counted
+/// for a model scored on another (1.0.0-rc.13 audit). And whether that is so
+/// of every data set measured on. Where it is of some, the policy may mean the
+/// others.
+fn unmatched_data_sets(policy: &Policy, reports: &[AcceptanceReport]) -> (Option<String>, bool) {
+    let (about, results): (Vec<_>, Vec<_>) = reports
+        .iter()
+        .partition(|r| r.subject.kind == SubjectKind::Dataset);
+    let asks = |r: &&AcceptanceReport| super::policy::asks_for(policy, r, "dataset.");
+    let about: Vec<&AcceptanceReport> = about.into_iter().filter(asks).collect();
+    if about.is_empty() {
+        return (None, false);
+    }
+    let of = |r: &AcceptanceReport| {
+        let sets = r.sources.iter().filter(|s| s.kind == "dataset");
+        sets.map(|s| (s.digest.clone(), s.path.clone()))
+            .collect::<Vec<_>>()
+    };
+    let known = about.iter().flat_map(|r| of(r)).map(|(d, _)| d);
+    let known: BTreeSet<String> = known
+        .chain(about.iter().filter_map(|r| r.subject.digest.clone()))
+        .collect();
+    let results = results
+        .iter()
+        .filter(|r| super::policy::asks_for(policy, r, ""));
+    let used: BTreeMap<String, String> = results.flat_map(|r| of(r)).collect();
+    let other = used.iter().filter(|(digest, _)| !known.contains(*digest));
+    let other: Vec<&str> = other.map(|(_, path)| path.as_str()).collect();
+    let said = (!other.is_empty()).then(|| {
+        format!(
+            "no data set report is about {}, on which a result was measured, or not about its present content: run `codeproof eval dataset` on the file that was measured on",
+            few(&other)
+        )
+    });
+    (said, !other.is_empty() && other.len() == used.len())
+}
+
 fn decide_inner(
     policy: &LoadedPolicy,
     reports: &[AcceptanceReport],
@@ -1543,6 +1582,14 @@ fn decide_inner(
         reasons.extend(relied_on.map(|why| format!("strict acceptance: {why}")));
         warnings.extend(unseen.not_asked);
     }
+    // The report about another data set says nothing of the one measured on.
+    let (unmatched, no_match) = unmatched_data_sets(&policy.policy, reports);
+    let any_unmatched = strict && no_match;
+    if any_unmatched {
+        reasons.extend(unmatched.map(|why| format!("strict acceptance: {why}")));
+    } else {
+        warnings.extend(unmatched);
+    }
     // Nor may what a strict gate refuses pass through a remediation, where the
     // policy asks for one.
     let mut any_lax = false;
@@ -1575,6 +1622,7 @@ fn decide_inner(
         || any_unbound
         || any_low
         || any_unseen
+        || any_unmatched
         || any_lax
         || rules.iter().any(|r| r.outcome == RuleOutcome::Unresolved);
     let outcome = if any_violated {
@@ -1684,7 +1732,9 @@ pub fn check_evidence_freshness(
 /// repository, or git refuses it, or the repository does not contain the
 /// commit, or a verification report that names none is not seen to be about
 /// this tree, or an AegisQ report about code or another report about software
-/// names none. By default such a report counts, with a warning, since it may
+/// names none, or the report was made on a work tree with uncommitted edits
+/// (1.0.0-rc.14: also where that tree is the one here). By default such a
+/// report counts, with a warning, since it may
 /// be about something else; a strict decision leaves it unresolved
 /// ([`GateOptions::unbound`]).
 /// A report that is stale is graded `broken` and needs no reason here.
@@ -1937,27 +1987,56 @@ pub fn bind_evidence(
             }
         }
     }
-    // The commit does not name what was scanned if there was more in the
-    // tree. Then only the tree itself can show that it is the one judged.
+    // A commit does not name what was scanned if there was more in the tree,
+    // also where that tree is the one here: what gets merged is the commit,
+    // and nobody ran that. A step that repairs the tree before `verify` hid a
+    // broken one (1.0.0-rc.13 audit).
     if stale.is_empty()
-        && !same_tree
         && commit.is_some()
         && unplaced.is_none()
         && let Some(scanned) = &report.scanned
         && scanned.git_dirty != Some(false)
         && scanned.uncommitted.as_ref().is_none_or(|u| !u.is_empty())
     {
-        let what = match &scanned.uncommitted {
-            Some(files) => format!(" ({})", files.join(", ").escape_debug()),
-            None => String::new(),
+        let top = root.as_ref().and_then(|root| repo_toplevel(root).ok());
+        let by_mode = top.map(|top| crate::git::mode_only_edits(&top));
+        let by_mode = by_mode.unwrap_or_default();
+        let name = |f: &String| match by_mode.contains(f) {
+            true => format!("{f} (mode only)"),
+            false => f.clone(),
+        };
+        let files = scanned.uncommitted.as_deref().unwrap_or_default();
+        let names: Vec<String> = files.iter().map(name).collect();
+        let what = match names.is_empty() {
+            true => String::new(),
+            false => format!(" ({})", names.join(", ").escape_debug()),
+        };
+        let mode = match names.iter().zip(files).any(|(name, f)| name != f) {
+            true => {
+                " (of one with `mode only`, the executable bit: `git update-index --chmod=+x <file>`, or `-x`)"
+            }
+            false => "",
         };
         let since = match (&root, &scanned.input_tree_digest) {
+            _ if same_tree => {
+                "and its commit does not have them: what it shows is this tree, not the commit"
+            }
             (None, _) => "and that tree is not the one judged here",
             (_, None) => "and it does not record all of them",
             _ => "and they are not the same any more",
         };
+        let mut limits = report.limitations.iter();
+        if limits.any(|l| l.starts_with(crate::artifact::HEAD_MOVED)) {
+            let what = match what.as_str() {
+                "" => " (which files differ is not known)",
+                files => files,
+            };
+            return Ok(Some(format!(
+                "{named} does not speak for the commit that it names: HEAD moved while its tests ran, and before that the work tree was another one{what}. Let the test script leave HEAD where it is, then verify and gate again"
+            )));
+        }
         return Ok(Some(format!(
-            "{named} was made on a work tree with uncommitted changes{what}, {since}: commit them (or list generated code in [project].exclude) and verify again"
+            "{named} was made on a work tree with uncommitted changes{what}, {since}. Commit them{mode}, then verify and gate again. What only a run writes: take it out of git (`git rm --cached <file>`) and have git ignore it. List generated code that stays out of the commit in [project].exclude"
         )));
     }
     // Of a report that was made elsewhere, the commit is all that is known,
