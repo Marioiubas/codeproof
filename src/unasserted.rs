@@ -32,8 +32,13 @@ impl Unasserted {
         {
             let name = rest.split_whitespace().next().unwrap_or_default();
             self.built = Some(name.trim_matches('`').to_string());
-        } else if (line.starts_with("Running ") || line.starts_with("Starting "))
-            && self.profiles.len() < 100
+        } else if self.profiles.len() < 100
+            && (line.starts_with("Starting ")
+                || line.strip_prefix("Running ").is_some_and(|l| {
+                    ["unittests", "tests", "benches"]
+                        .iter()
+                        .any(|of| l.starts_with(of))
+                }))
         {
             self.profiles.extend(self.built.clone());
         }
@@ -55,68 +60,47 @@ impl Unasserted {
             let ends = |c: char| c.is_whitespace() || "\"',[]".contains(c);
             text.split(ends).map(str::to_string).collect()
         };
+        // Without a value it is on.
         let set = |w: &String| {
-            w.split_once("debug-assertions=")
-                .map(|(_, v)| v.to_string())
+            let (_, value) = w.split_once("debug-assertions")?;
+            Some(value.trim_start_matches('=').to_string())
         };
-        let flags = files[..2].iter().flatten().flat_map(|t| words(t));
-        if flags
-            .filter_map(|w| set(&w))
-            .any(|v| matches!(&*v, "off" | "no" | "n"))
-        {
+        let is_off = |v: String| matches!(&*v, "off" | "no" | "n" | "false");
+        let mut flags = files[..2].iter().flatten().flat_map(|t| words(t));
+        if flags.any(|w| set(&w).is_some_and(is_off)) {
             return true;
         }
         if let Some(value) = words(command).iter().find_map(set) {
-            return matches!(&*value, "off" | "no" | "n" | "false");
+            return is_off(value);
         }
         let mut names = self.profiles.clone();
-        for part in command
-            .split(['&', ';', '|', '\n'])
-            .filter(|_| self.profiles.is_empty())
-        {
-            let words: Vec<&str> = part.split_whitespace().collect();
-            let tests = |w: &&str| matches!(*w, "test" | "t" | "nextest");
-            let is_cargo = words.iter().any(|w| w.rsplit('/').next() == Some("cargo"));
-            if !is_cargo || !words.iter().any(tests) {
-                continue;
-            }
-            for (i, w) in words.iter().enumerate() {
-                let (key, value) = w
-                    .split_once('=')
-                    .unwrap_or((w, words.get(i + 1).unwrap_or(&"")));
-                match key {
-                    "--release" | "-r" => names.insert("release".to_string()),
-                    "--profile" | "--cargo-profile" => names.insert(value.to_string()),
-                    _ => continue,
-                };
-            }
+        // Cargo with `--quiet` names none.
+        let flag = r"\bcargo\b[^&;|\n]*?\s(?:test|t|nextest)\s[^&;|\n]*?(?:--release|-r|--(?:cargo-)?profile[= ]([\w-]+))(?:\s|$)";
+        if let (true, Ok(flag)) = (names.is_empty(), regex::Regex::new(flag)) {
+            let given = flag.captures_iter(command).map(|c| c.get(1));
+            names.extend(given.map(|n| n.map_or("release", |n| n.as_str()).to_string()));
         }
         if names.is_empty() {
             names.insert("test".to_string());
         }
-        let files: Vec<toml::Table> = files
-            .iter()
-            .flatten()
-            .filter_map(|t| t.parse().ok())
-            .collect();
+        let files = files.iter().flatten();
+        let files: Vec<toml::Table> = files.filter_map(|t| t.parse().ok()).collect();
         names.iter().any(|name| {
-            let mut name = name.as_str();
+            let mut name = name.clone();
             // A profile takes what it does not set from another.
             for _ in 0..8 {
                 let of = |key: &str| {
-                    let mut at = files
-                        .iter()
-                        .filter_map(|f| f.get("profile")?.get(name)?.get(key));
-                    at.next()
+                    let of = |f: &toml::Table| f.get("profile")?.get(&name)?.get(key).cloned();
+                    files.iter().find_map(of)
                 };
                 if let Some(set) = of("debug-assertions") {
                     return set.as_bool() == Some(false);
                 }
-                name = match (name, of("inherits").and_then(toml::Value::as_str)) {
-                    (_, Some(other)) => other,
-                    ("test", None) => "dev",
-                    ("bench", None) => "release",
-                    (name, None) => return name == "release",
+                name = match (&*name, of("inherits")) {
+                    (_, Some(toml::Value::String(other))) => other,
+                    ("test", _) => "dev".to_string(),
+                    ("bench", _) => "release".to_string(),
+                    (name, _) => return name == "release",
                 };
             }
             true

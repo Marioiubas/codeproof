@@ -1150,8 +1150,8 @@ fn collect_runtime_coverage_findings(
     }
 }
 
-/// The tests of Python that check only by `assert`: `self.assertEqual` and
-/// `pytest.raises` are no such statement.
+/// The tests of Python that check only by `assert`: `self.assertEqual`,
+/// `pytest.raises` and `raise AssertionError` are no such statement.
 fn by_plain_assert(
     root: &Path,
     analyses: &[crate::model::FileAnalysis],
@@ -1160,13 +1160,17 @@ fn by_plain_assert(
     for a in analyses.iter().filter(|a| a.language == Language::Python) {
         let text = crate::earlier::read_text(&root.join(&a.path), 4 << 20).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
-        let others = |l: &&str| l.contains(".assert") || l.contains("raises(");
-        let plain = |t: &&TestCase| {
-            let own = lines.get(t.line.saturating_sub(1)..t.end_line.min(lines.len()));
-            !own.unwrap_or_default().iter().any(others)
+        let others = |l: &&str| {
+            let code = l.split('#').next().unwrap_or_default();
+            let words = [".assert", "raises(", "raise ", "fail("];
+            words.iter().any(|w| code.contains(w))
         };
-        let tests = a.tests.iter().filter(plain);
-        out.extend(tests.map(|t| (t.file.clone(), t.line)));
+        for t in &a.tests {
+            let own = lines.get(t.line.saturating_sub(1)..t.end_line.min(lines.len()));
+            if !own.unwrap_or_default().iter().any(others) {
+                out.insert((t.file.clone(), t.line));
+            }
+        }
     }
     out
 }
