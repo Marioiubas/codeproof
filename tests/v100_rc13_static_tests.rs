@@ -2247,7 +2247,7 @@ fn a_field_that_is_read_again_earns_no_more_than_a_hook_that_names_it() {
         JAVA,
         "src/test/java/shop/{}Test.java",
         JAVA_HEAD,
-        &[("OfThis", Stored, &field), ("Bare", EMPTY, &bare)],
+        &[("OfThis", Stored, &field), ("Bare", Stored, &bare)],
     );
     let node = |store: &str, after: &str| {
         format!(
