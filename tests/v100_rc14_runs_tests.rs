@@ -212,6 +212,8 @@ fn check_some_plans(cases: &[Case<'_>]) {
         }
         // As npm does: it says what it runs.
         d.write("bin/npm", "#!/bin/sh\ns=$(sed -n 's/.*\"test\": \"\\([^\"]*\\)\".*/\\1/p' package.json)\nprintf '\\n> x@1.0.0 test\\n> %s\\n\\n' \"$s\"\nsh -c \"$s\"\n");
+        // macOS has none.
+        d.write("bin/timeout", "#!/bin/sh\nshift\nexec \"$@\"\n");
         for (rel, text) in *files {
             d.write(rel, text);
         }
