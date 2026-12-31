@@ -5,14 +5,14 @@
 //! Nor is it judged what a function does that is not known, or a fixture of
 //! another file, with what it is given (`inert/kept.rs`).
 
-use super::inert::{Inert, Reaches, callee, is_closure, is_function, logs, named, tail, words};
+use super::inert::{Inert, callee, is_closure, is_function, named, tail, words};
 use super::node_text;
 use crate::dataflow::{assertion::Family, helpers::FileHelpers};
 use crate::language::Language;
 use crate::model::{FileAnalysis, Finding, FindingKind};
 use crate::walk::preorder_with;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 use tree_sitter::Node;
 
@@ -98,11 +98,6 @@ fn read(root: Node<'_>, source: &str, family: Family) -> HashSet<String> {
     words.chain(fixtures).collect()
 }
 
-pub(super) fn root_of(body: Node<'_>) -> Option<Node<'_>> {
-    let mut around = std::iter::successors(Some(body), |n| n.parent()).take(512);
-    around.find(|n| n.parent().is_none())
-}
-
 /// Whether a hook names what `body` stores in `name`, a field of `of`, or that
 /// is given to the test by a fixture of another file. `names` are those of the
 /// file, read when a test first needs them.
@@ -114,8 +109,9 @@ pub(super) fn asked(
     (of, name): (Option<&str>, &str),
 ) -> bool {
     if names.get().is_none() {
+        let mut around = std::iter::successors(Some(body), |n| n.parent()).take(512);
         // One that is deeper has no hook that is known.
-        let Some(root) = root_of(body) else {
+        let Some(root) = around.find(|n| n.parent().is_none()) else {
             return false;
         };
         let _ = names.set(read(root, source, family));
@@ -142,8 +138,8 @@ pub(super) fn is_bare(f: &Finding) -> bool {
 
 /// Makes a doubt of the finding that a test has no assertion, where it calls a
 /// function of the file (`self.verify(2, total)`) whose assertion only stores
-/// that it fails, in what a hook names, or gives that back. A test that only
-/// prints what it is given asks nothing.
+/// that it fails, in what a hook names, or gives that back. What the test does
+/// with it is not judged, but for an assertion on it, which counts by itself.
 pub(super) fn doubt_callers(
     root: Node<'_>,
     source: &str,
@@ -163,81 +159,49 @@ pub(super) fn doubt_callers(
         return;
     }
     let helpers = FileHelpers::default();
-    let (mut storing, mut giving, mut found) = (HashSet::new(), HashSet::new(), Vec::new());
+    let reading = |body, helper| Inert::read(body, source, family, &helpers, helper);
+    let (mut storing, mut found) = (HashSet::new(), Vec::new());
     preorder_with(root, (), |n, ()| {
-        let is_test = lines.contains(&(n.start_position().row + 1));
-        let body = match n.kind() {
-            // `it("adds", () => { … })`
-            "call_expression" if is_test => closure_in(n, source),
-            _ => body_in(n, source),
+        let line = n.start_position().row + 1;
+        let is_test = lines.contains(&line);
+        // `it("adds", () => { … })`
+        let call = (is_test && n.kind() == "call_expression").then_some(n);
+        let Some(body) = call.or_else(|| body_of(n, source)) else {
+            return Some(());
         };
-        let Some(body) = body else { return Some(()) };
         if is_test {
-            found.push((n.start_position().row + 1, body));
-        } else if let Some(name) = n.child_by_field_name("name") {
-            let read = Inert::read(body, source, family, &helpers, true);
-            let name = node_text(name, source);
-            storing.extend(read.stores.then_some(name));
-            giving.extend(read.gives.then_some(name));
+            found.push((line, body));
+        } else if reading(body, true).stores {
+            let name = n.child_by_field_name("name");
+            storing.extend(name.map(|name| node_text(name, source)));
         }
         None
     });
-    let mut judged = HashMap::new();
-    for (line, body) in found {
-        let inert = Inert::read_with(body, source, family, &helpers, false, &giving);
-        let mut calls = inert.given;
-        preorder_with(body, false, |n, &logged| {
+    found.retain(|(_, body)| {
+        let (inert, mut calls) = (reading(*body, false), false);
+        preorder_with(*body, (), |n, ()| {
             let name = callee(n).and_then(|c| words(tail(c, source)).last());
-            if !logged && name.is_some_and(|w| storing.contains(w)) && !inert.covers(n) {
-                calls = calls.max(Reaches::CannotTell);
-            }
-            Some(logged || logs(n, source))
+            calls |= name.is_some_and(|name| storing.contains(name)) && !inert.covers(n);
+            Some(())
         });
-        if calls > Reaches::Nothing {
-            judged.insert(line, calls);
-        }
-    }
+        calls
+    });
+    let found: HashSet<usize> = found.into_iter().map(|(line, _)| line).collect();
     let findings = &mut analysis.findings;
-    findings.retain(|f| !judged.contains_key(&f.line) || !is_bare(f));
-    for t in &mut analysis.tests {
-        let Some(calls) = judged.get(&t.line) else {
-            continue;
-        };
+    findings.retain(|f| !found.contains(&f.line) || !is_bare(f));
+    let tests = analysis.tests.iter_mut();
+    for t in tests.filter(|t| found.contains(&t.line)) {
         t.assertions += 1;
-        if *calls < Reaches::Test {
-            analysis.rebound.push((t.line, 0));
-        }
+        analysis.rebound.push((t.line, 0));
     }
 }
 
-/// What a function, or a variable that is one, runs.
-fn body_in<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
-    let made = || {
-        n.child_by_field_name("value")
-            .filter(|v| is_closure(*v, source))
-    };
-    let of = if is_function(n.kind()) {
-        Some(n)
-    } else {
-        made()
-    };
-    of.and_then(body_of)
-}
-
-/// What a function runs. Kotlin's grammar does not name it.
-pub(super) fn body_of(f: Node<'_>) -> Option<Node<'_>> {
+/// What a function, or a variable that is one, runs. Kotlin's grammar does not
+/// name it.
+fn body_of<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let made = n.child_by_field_name("value");
+    let made = made.filter(|v| is_closure(*v, source));
+    let f = Some(n).filter(|n| is_function(n.kind())).or(made)?;
     let last = || named(f).into_iter().rfind(|c| c.kind() == "function_body");
     f.child_by_field_name("body").or_else(last)
-}
-
-/// What the function runs that the call `n` is given.
-fn closure_in<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
-    let mut found = None;
-    preorder_with(n, (), |c, ()| {
-        if found.is_none() && is_closure(c, source) {
-            found = Some(body_of(c).unwrap_or(c));
-        }
-        found.is_none().then_some(())
-    });
-    found
 }

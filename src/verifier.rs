@@ -2221,7 +2221,7 @@ fn evaluate_single_requirement(
             let mut given = beside.given.get(&t.file).into_iter().flatten();
             let to = given.find(|(at, _)| (t.line..=t.end_line).contains(at));
             let to = to.map_or(
-                "a hook that runs after the test, or a fixture,".into(),
+                "a hook that runs after the test, a fixture, or the test that a helper gives it back to,".into(),
                 |(_, to)| {
                     format!(
                         "`{}`, which is not seen to fail by it,",
