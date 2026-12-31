@@ -160,7 +160,7 @@ fn judge(files: Files<'_>, path: &str, head: &str, cases: &[Case<'_>]) {
             Quiet => got.is_empty() && notes.is_empty(),
             Is(kind) => only(kind),
             Stored if got.contains(&"assertionless_test") => false,
-            Stored if name.contains("unknown") && !says("which is not known here") => false,
+            Stored if name.contains("unknown") && !says("which is not seen to fail by it") => false,
             noted => got.iter().all(|k| BESIDES.contains(k)) && notes == [*noted],
         };
         if !is || of["matched_tests"].as_array().unwrap().is_empty() {
@@ -267,7 +267,7 @@ def quiet(fs):\n    try:\n        raise AssertionError(fs)\n    except Assertion
             ALWAYS,
             "for f in failures:\n    assert 1 == 1, f",
         ),
-        ("own_shows", Stored, "show(failures)"),
+        ("own_shows", EMPTY, "show(failures)"),
         ("unknown", Stored, "logbook.enter(failures)"),
         ("asserted", Quiet, "assert not failures"),
         ("asserted_text", Quiet, "assert not failures, failures"),
@@ -717,6 +717,486 @@ const KOTLIN: Files<'_> = &[
         "package shop\nfun price(n: Int): Int = n * 2\n",
     ),
 ];
+
+// A function of the file had full credit for what is kept of a failure if anything in
+// it could fail: for want of another argument, by a condition that the failure does
+// not meet, where its own `raise` is caught, or where another one of that name is
+// called. It has it only where it plainly fails by that very parameter. What cannot be
+// told is `traced`; what only prints is nothing.
+// @req(CP-80)
+#[test]
+fn a_function_of_the_file_counts_only_if_it_fails_by_what_was_kept() {
+    let kept = "errors = []\ntry:\n    assert refund(5, 3) == 2\nexcept AssertionError as e:\n    errors.append(e)\n";
+    let raise = "def tellCASE(es):\n    if es:\n        raise RuntimeError(es)\n";
+    let boom = "def boom(e):\n    raise e\n";
+    let table: &[(&str, Want, &str, &str)] = &[
+        ("holds", Quiet, raise, "tellCASE(errors)"),
+        (
+            "each",
+            Quiet,
+            "def tellCASE(es):\n    for e in es or []:\n        raise e\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "counted",
+            Quiet,
+            "def tellCASE(es):\n    if len(es) > 0:\n        sys.exit(1)\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "number",
+            Quiet,
+            "def tellCASE(n):\n    if n:\n        pytest.fail('x')\n",
+            "tellCASE(len(errors))",
+        ),
+        (
+            "asserts",
+            Quiet,
+            "def tellCASE(es):\n    text = 'x'\n    assert not es, text\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "second",
+            Quiet,
+            "def tellCASE(title, es):\n    print(title)\n    if es:\n        raise RuntimeError(es)\n",
+            "tellCASE('x', errors)",
+        ),
+        (
+            "second_missed",
+            Stored,
+            "def tellCASE(title, es):\n    print(title)\n    if es:\n        raise RuntimeError(es)\n",
+            "tellCASE(errors, [])",
+        ),
+        (
+            "keyword",
+            Quiet,
+            "def tellCASE(a=None, es=None):\n    if es is not None:\n        raise RuntimeError(es)\n",
+            "tellCASE(es=errors)",
+        ),
+        (
+            "keyword_other",
+            Stored,
+            "def tellCASE(a=None, es=None):\n    if es is not None:\n        raise RuntimeError(es)\n",
+            "tellCASE(a=errors)",
+        ),
+        (
+            "other_argument",
+            Stored,
+            "def tellCASE(es, out):\n    if not hasattr(out, 'write'):\n        raise TypeError(out)\n    for e in es:\n        print(e)\n",
+            "tellCASE(errors, sys.stdout)",
+        ),
+        (
+            "no_total",
+            Stored,
+            "def tellCASE(total, es):\n    if total == 0:\n        raise ValueError('none')\n    print(es)\n",
+            "tellCASE(2, errors)",
+        ),
+        (
+            "of_a_type",
+            Stored,
+            "def tellCASE(es):\n    if not isinstance(es, list):\n        raise TypeError(es)\n    print(es)\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "if_none",
+            Stored,
+            "def tellCASE(es):\n    if not es:\n        raise RuntimeError('nothing to report')\n    print(es)\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "if_many",
+            Stored,
+            "def tellCASE(es):\n    if len(es) > 100:\n        raise RuntimeError(es)\n    print(es)\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "if_strict",
+            Stored,
+            "def tellCASE(es, strict=False):\n    if strict and es:\n        raise RuntimeError(es)\n    print(es)\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "left_first",
+            Stored,
+            "def tellCASE(es):\n    print(es)\n    if len(es) < 9:\n        return\n    raise RuntimeError(es)\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "cleared",
+            Stored,
+            "def tellCASE(es):\n    es.clear()\n    if es:\n        raise RuntimeError(es)\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "emptied",
+            Stored,
+            "def tellCASE(es):\n    es = [e for e in es if e.fatal]\n    if es:\n        raise RuntimeError(es)\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "default",
+            Stored,
+            "LIMIT = 3\ndef tellCASE(es, limit=LIMIT):\n    print(es)\n    if limit:\n        raise ValueError(limit)\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "spread",
+            Stored,
+            "def tellCASE(*es):\n    if es:\n        raise RuntimeError(es)\n",
+            "tellCASE(*errors)",
+        ),
+        (
+            "catches",
+            Stored,
+            "def tellCASE(es):\n    try:\n        if es:\n            raise RuntimeError(es)\n    except RuntimeError as x:\n        print(x)\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "not_awaited",
+            Stored,
+            "async def tellCASE(es):\n    if es:\n        raise RuntimeError(es)\n",
+            "tellCASE(errors)",
+        ),
+        ("lazy", Stored, boom, "map(boom, errors)"),
+        ("generator", Stored, boom, "(boom(e) for e in errors)"),
+        (
+            "generator_read",
+            Quiet,
+            boom,
+            "any(boom(e) for e in errors)",
+        ),
+        (
+            "lazy_fail",
+            Stored,
+            "",
+            "r = map(pytest.fail, errors)\nprint(r)",
+        ),
+        ("read", Quiet, boom, "list(map(boom, errors))"),
+        (
+            "read_in_a_loop",
+            Quiet,
+            boom,
+            "for _ in map(boom, errors):\n    pass",
+        ),
+        (
+            "rebound",
+            Stored,
+            raise,
+            "tellCASE = print\ntellCASE(errors)",
+        ),
+        (
+            "rebound_later",
+            Stored,
+            "def tellCASE(es):\n    if es:\n        raise RuntimeError(es)\ntellCASE = print\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "imported",
+            Stored,
+            "from shop.tools import tell as tellCASE\nclass Other:\n    def tellCASE(self, es):\n        if es:\n            raise RuntimeError(es)\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "decorated",
+            Stored,
+            "from shop.tools import hush\n@hush\ndef tellCASE(es):\n    if es:\n        raise RuntimeError(es)\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "inner",
+            Stored,
+            "def tellCASE(es):\n    def inner():\n        if es:\n            raise RuntimeError(es)\n    return inner\n",
+            "tellCASE(errors)",
+        ),
+        // Only prints.
+        (
+            "prints",
+            EMPTY,
+            "def tellCASE(e):\n    print(e)\n",
+            "for e in errors:\n    tellCASE(e)",
+        ),
+        (
+            "prints_each",
+            EMPTY,
+            "def tellCASE(es):\n    for e in es:\n        print('-', str(e))\n",
+            "tellCASE(errors)",
+        ),
+        (
+            "prints_and_sends",
+            Stored,
+            "def tellCASE(e):\n    print(e)\n    outbox.send(e)\n",
+            "tellCASE(errors)",
+        ),
+    ];
+    let mut all: Vec<(&str, Want, String)> = table
+        .iter()
+        .map(|(name, want, own, then)| {
+            (
+                *name,
+                *want,
+                format!("{own}{}", python_test(&format!("{kept}{then}"))),
+            )
+        })
+        .collect();
+    let is_async = format!(
+        "async {raise}async {}",
+        python_test(&format!("{kept}await tellCASE(errors)"))
+    );
+    let given = format!(
+        "{raise}@pytest.mark.parametrize('tellCASE', [print])\n{}",
+        python_test(&format!("{kept}tellCASE(errors)"))
+    );
+    let patched = format!(
+        "{raise}@patch(__name__ + '.tellCASE')\n{}",
+        python_test(&format!("{kept}tellCASE(errors)"))
+    );
+    let method = |of: &str, class: &str| {
+        let body = python_test(&format!("{kept}self.tellCASE(errors)"))
+            .replace("test_x()", "test_x(self)");
+        let body: String = body.lines().map(|l| format!("    {l}\n")).collect();
+        let tell =
+            "    def tellCASE(self, es):\n        if es:\n            raise RuntimeError(es)\n";
+        format!("from shop.tools import Base\nclass {of}:\n{tell}{class}{body}")
+    };
+    all.extend([
+        ("awaited", Quiet, is_async),
+        (
+            "a_parameter",
+            Stored,
+            given.replace("test_x()", "test_x(tellCASE)"),
+        ),
+        ("patched", Stored, patched.replace("test_x()", "test_x(m)")),
+        ("own_method", Quiet, method("TestA", "")),
+        ("inherited", Stored, method("Other", "class TestA(Base):\n")),
+    ]);
+    let mut files = PYTHON.to_vec();
+    let tools = "tell = print\ndef hush(f):\n    return lambda *a: None\nclass Base:\n    def tellinherited(self, es):\n        print(es)\n";
+    files.push(("shop/tools.py", tools));
+    let head =
+        "import sys, pytest\nfrom unittest.mock import patch\nfrom shop.calc import refund\n\n";
+    judge(&files, "tests/test_{}.py", head, &borrowed(&all));
+
+    let list =
+        "const errors = []; try { assert.equal(await price(2), 4); } catch (e) { errors.push(e); }";
+    let report = "const tellCASE = (es) => { if (es.length) throw new Error(es.join()); };";
+    let boom = "const boom = async (e) => { throw e; };";
+    let table: &[(&str, Want, &str, &str)] = &[
+        ("holds", Quiet, report, "tellCASE(errors);"),
+        (
+            "awaited",
+            Quiet,
+            "const tellCASE = async (es) => { if (es.length > 0) { throw es[0]; } };",
+            "await tellCASE(errors);",
+        ),
+        (
+            "returned",
+            Quiet,
+            "async function tellCASE(es) { for (const e of es) throw e; }",
+            "return tellCASE(errors);",
+        ),
+        (
+            "dropped",
+            Stored,
+            "async function tellCASE(es) { for (const e of es) throw e; }",
+            "tellCASE(errors).catch(() => {});",
+        ),
+        (
+            "asserts",
+            Quiet,
+            "function tellCASE(es) { assert.deepEqual(es, []); }",
+            "tellCASE(errors);",
+        ),
+        (
+            "other_argument",
+            Stored,
+            "function tellCASE(es, out) { if (!out) throw new TypeError('out'); out.write(String(es)); }",
+            "tellCASE(errors, process.stdout);",
+        ),
+        (
+            "one_of_several",
+            Stored,
+            "function tellCASE({ es, max = 5 }) { if (max < 0) throw new RangeError(); console.log(es); }",
+            "tellCASE({ es: errors });",
+        ),
+        (
+            "settled",
+            Stored,
+            boom,
+            "await Promise.allSettled(errors.map(boom));",
+        ),
+        (
+            "shadowed",
+            Stored,
+            report,
+            "const { tellCASE } = tools; tellCASE(errors);",
+        ),
+        (
+            "prints",
+            EMPTY,
+            "const tellCASE = (e) => console.log(e);",
+            "errors.forEach(tellCASE);",
+        ),
+    ];
+    let all: Vec<_> = table
+        .iter()
+        .map(|(name, want, own, then)| {
+            (
+                *name,
+                *want,
+                format!("{own}\ntest('x', async () => {{\n{list}\n{then}\n}});\n"),
+            )
+        })
+        .collect();
+    judge(NODE, "test/{}.test.js", NODE_HEAD, &borrowed(&all));
+
+    let list = "List<Throwable> errors = new ArrayList<>(); try { assertEquals(2, new PriceService().price(1)); } catch (AssertionError e) { errors.add(e); }\n    ";
+    let boom = "Object boom(Throwable t) { throw new RuntimeException(t); }";
+    let table: &[(&str, Want, &str, &str)] = &[
+        (
+            "Holds",
+            Quiet,
+            "void tellCASE(List<Throwable> es) { if (!es.isEmpty()) { throw new RuntimeException(); } }",
+            "tellCASE(errors);",
+        ),
+        (
+            "Read",
+            Quiet,
+            boom,
+            "errors.stream().map(this::boom).toList();",
+        ),
+        ("Lazy", Stored, boom, "errors.stream().map(this::boom);"),
+        (
+            "OtherArgument",
+            Stored,
+            "void tellCASE(List<Throwable> es, Object out) { if (out == null) throw new NullPointerException(); book.add(es); }",
+            "tellCASE(errors, System.out);",
+        ),
+        (
+            "Overloaded",
+            Stored,
+            "void tellCASE(List<Throwable> es) { throw new RuntimeException(); }\n  void tellCASE(Object es) { book.add(es); }",
+            "tellCASE(errors);",
+        ),
+        (
+            "Prints",
+            EMPTY,
+            "void tellCASE(Throwable e) { System.out.println(e); }",
+            "errors.forEach(this::tellCASE);",
+        ),
+    ];
+    let all: Vec<_> = table
+        .iter()
+        .map(|(name, want, own, then)| (*name, *want, format!("{list}{then}\n  }}\n  {own}\n}}\n")))
+        .collect();
+    judge(
+        JAVA,
+        "src/test/java/shop/{}Test.java",
+        JAVA_HEAD,
+        &borrowed(&all),
+    );
+
+    let head = "package shop\nimport org.junit.jupiter.api.Assertions.*\nimport org.junit.jupiter.api.Test\nclass CASETest {\n  @Test fun x() {\n    ";
+    let list = "val errors = mutableListOf<Throwable>()\n    try { assertEquals(2, price(1)) } catch (e: AssertionError) { errors.add(e) }\n    ";
+    let boom = "private fun boom(t: Throwable) { throw t }";
+    let table: &[(&str, Want, &str, &str)] = &[
+        (
+            "Holds",
+            Quiet,
+            "private fun tellCASE(es: List<Throwable>) { if (es.isNotEmpty()) throw es.first() }",
+            "tellCASE(errors)",
+        ),
+        (
+            "Read",
+            Quiet,
+            boom,
+            "errors.asSequence().map(::boom).toList()",
+        ),
+        ("Lazy", Stored, boom, "errors.asSequence().map(::boom)"),
+        (
+            "OtherArgument",
+            Stored,
+            "private fun tellCASE(es: List<Throwable>, max: Int) { if (max < 0) throw Exception(); book.add(es) }",
+            "tellCASE(errors, 3)",
+        ),
+        (
+            "Prints",
+            EMPTY,
+            "private fun tellCASE(e: Throwable) = println(e)",
+            "errors.forEach(::tellCASE)",
+        ),
+    ];
+    let all: Vec<_> = table
+        .iter()
+        .map(|(name, want, own, then)| (*name, *want, format!("{list}{then}\n  }}\n  {own}\n}}\n")))
+        .collect();
+    judge(
+        KOTLIN,
+        "src/test/kotlin/shop/{}Test.kt",
+        head,
+        &borrowed(&all),
+    );
+
+    let ruby: Files<'_> = &[("lib/price.rb", "def price(n)\n  n * 2\nend\n")];
+    let table: &[(&str, Want, &str, &str)] = &[
+        (
+            "holds",
+            Quiet,
+            "def tellCASE(es)\n  raise es.first if es.any?\nend",
+            "tellCASE(errors)",
+        ),
+        (
+            "unless",
+            Quiet,
+            "def tellCASE(es)\n  raise es.first unless es.empty?\nend",
+            "tellCASE(errors)",
+        ),
+        (
+            "other_argument",
+            Stored,
+            "def tellCASE(es, max)\n  raise 'x' if max < 0\n  box.put(es)\nend",
+            "tellCASE(errors, 3)",
+        ),
+    ];
+    let all: Vec<_> = table
+        .iter()
+        .map(|(name, want, own, then)| (*name, *want, format!("{own}\nRSpec.describe 'x' do\n  it 'x' do\n    errors = []\n    begin\n      expect(price(1)).to eq(2)\n    rescue RSpec::Expectations::ExpectationNotMetError => e\n      errors << e\n    end\n    {then}\n  end\nend\n")))
+        .collect();
+    judge(
+        ruby,
+        "spec/{}_spec.rb",
+        "require_relative '../lib/price'\n",
+        &borrowed(&all),
+    );
+
+    let sharp: Files<'_> = &[(
+        "src/Price.cs",
+        "class Shop { public static int Price(int n) { return n * 2; } }\n",
+    )];
+    let table: &[(&str, Want, &str, &str)] = &[
+        (
+            "Holds",
+            Quiet,
+            "void TellCASE(List<Exception> es) { if (es.Count > 0) throw es[0]; }",
+            "TellCASE(errors);",
+        ),
+        (
+            "OtherArgument",
+            Stored,
+            "void TellCASE(List<Exception> es, int max) { if (max < 0) throw new Exception(); box.Put(es); }",
+            "TellCASE(errors, 3);",
+        ),
+    ];
+    let all: Vec<_> = table
+        .iter()
+        .map(|(name, want, own, then)| (*name, *want, format!("  {own}\n  [Fact] public void X() {{\n    var errors = new List<Exception>();\n    try {{ Assert.Equal(2, Shop.Price(1)); }} catch (Exception e) {{ errors.Add(e); }}\n    {then}\n  }}\n}}\n")))
+        .collect();
+    judge(
+        sharp,
+        "tests/{}Tests.cs",
+        "using Xunit;\npublic class CASETests {\n",
+        &borrowed(&all),
+    );
+}
 
 // An f-string on the checked side was a constant, whatever was put into it, so that
 // `assert f"Total: {refund(5, 3)}" == "Total: 2"` was refused. It is made of what it
@@ -1188,6 +1668,51 @@ fn unwritten_code_is_known_by_what_it_says_in_every_language() {
             true,
         ),
         (
+            "Beside.cs",
+            "class Beside {\n  int F(int k) {\n    Log(k);\n    throw new InvalidOperationException(\"not yet implemented\");\n  }\n}\n",
+            true,
+        ),
+        (
+            "Property.cs",
+            "class Property {\n  public int F => throw new InvalidOperationException(\"not yet implemented\");\n}\n",
+            true,
+        ),
+        (
+            "Getter.cs",
+            "class Getter {\n  public int F { get { throw new InvalidOperationException(\"not yet implemented\"); } }\n}\n",
+            true,
+        ),
+        (
+            "Guarded.cs",
+            "class Guarded {\n  int F(int k) {\n    if (k == 1) return 1;\n    throw new InvalidOperationException(\"k has not been implemented\");\n  }\n}\n",
+            false,
+        ),
+        (
+            "PropertyCondition.cs",
+            "class PropertyCondition {\n  public int F => k == 1 ? 1 : throw new InvalidOperationException(\"k has not been implemented\");\n}\n",
+            false,
+        ),
+        (
+            "beside.kt",
+            "fun f(k: Int): Int {\n    println(k)\n    throw IllegalStateException(\"not yet implemented\")\n}\n",
+            true,
+        ),
+        (
+            "guarded.kt",
+            "fun f(k: Int): Int {\n    if (k == 1) return 1\n    throw IllegalStateException(\"k has not been implemented\")\n}\n",
+            false,
+        ),
+        (
+            "beside.rb",
+            "def f(k)\n  check(k)\n  raise \"not yet implemented\"\nend\n",
+            true,
+        ),
+        (
+            "guarded.rb",
+            "def f(k)\n  return 1 if k == 1\n  raise \"k has not been implemented\"\nend\n",
+            false,
+        ),
+        (
             "condition.rb",
             "def f(k)\n  raise ArgumentError, \"k has not been implemented\" if k == 1\n  1\nend\n",
             false,
@@ -1285,7 +1810,7 @@ fn a_fail_speaks_for_a_handler_only_where_no_error_leads_to_it() {
     ];
     let mut all = after(text, table, &python_test);
     all.push(("in_the_try", Quiet, python_test("try:\n    refund(5, 'x')\n    pytest.fail('nothing was raised')\nexcept TypeError as e:\n    assert 'str' in str(e)")));
-    all.push(("else_where", Quiet, python_test("try:\n    refund(5, 'x')\nexcept TypeError as e:\n    assert 'str' in str(e)\nelse:\n    if sys.platform != 'win32':\n        pytest.fail('nothing was raised')")));
+    all.push(("else_where", EMPTY, python_test("try:\n    refund(5, 'x')\nexcept TypeError as e:\n    assert 'str' in str(e)\nelse:\n    if sys.platform != 'win32':\n        pytest.fail('nothing was raised')")));
     all.push(("else_", Quiet, python_test("try:\n    refund(5, 'x')\nexcept TypeError as e:\n    assert 'str' in str(e)\nelse:\n    pytest.fail('nothing was raised')")));
     judge(PYTHON, "tests/test_{}.py", head, &borrowed(&all));
 }
@@ -1363,6 +1888,16 @@ fn what_is_new_is_read_in_linear_time() {
             let _ = writeln!(
                 all,
                 "    try:\n        assert refund({i})\n    except AssertionError as e:\n        bad.append(e)\n    n{i} = len(bad)\n    if n{i}:\n        print(n{i})"
+            );
+        }
+        repo.write("tests/test_x.py", &all);
+    });
+    scales("functions of the file", 100, |repo, n| {
+        let mut all = String::new();
+        for i in 0..n {
+            let _ = writeln!(
+                all,
+                "def tell{i}(es):\n    if es:\n        raise RuntimeError(es)\ndef test_{i}():\n    bad = []\n    try:\n        assert refund({i})\n    except AssertionError as e:\n        bad.append(e)\n    tell{i}(bad)"
             );
         }
         repo.write("tests/test_x.py", &all);
