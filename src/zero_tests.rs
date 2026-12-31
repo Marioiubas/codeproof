@@ -355,34 +355,31 @@ pub(crate) fn no_test_ran_by(
 /// all with none that failed. It shows no more than that something ran, where
 /// nothing else asks for it, so it is read generously. `Some(false)` is a sum
 /// of none, or of tests that were all left out: that outweighs that a runner
-/// was asked for tests.
+/// was asked for tests. `cache: 0 passed through` is no sum.
 fn other_sum(line: &str) -> Option<bool> {
     if line.len() >= 300 || !GOOD_HINT.is_match(line) {
         return None;
     }
     let lower = line.to_ascii_lowercase();
     let has = |of: &[&str]| of.iter().any(|w| lower.contains(w));
+    let of_tests = OF_TESTS.is_match(line);
     let number = |c: regex::Captures<'_>| {
         let n = c.iter().skip(1).flatten().next();
         n.map_or(0, |n| n.as_str().parse::<u64>().unwrap_or(0))
     };
     let found = if let Some(all) = OF_ALL.captures(line).map(number) {
-        Some(all > LEFT_OUT.captures_iter(line).map(number).sum())
+        let left_out = LEFT_OUT.captures_iter(line).map(number);
+        Some(all > left_out.fold(0, u64::saturating_add))
     } else if let Some(row) = CYPRESS.captures(line).map(number) {
         Some(row > 0)
     } else {
         let numbers = GOOD_NUMBER.captures_iter(line).map(|c| number(c) > 0);
-        numbers.reduce(|a, b| a || b)
+        let found = numbers.reduce(|a, b| a || b);
+        found.filter(|_| of_tests || OF_A_SUM.is_match(line))
     };
-    let in_words = || {
-        GOOD_WORDS
-            .is_match(line)
-            .then(|| !has(&["no test", "not all"]))
-    };
-    let found = found
-        .or_else(|| has(&["no tests ran", "no specs found"]).then_some(false))
-        .or_else(in_words)?;
-    let of_tests = has(&["test", "spec", "example", "assert", "scenario"]);
+    let none = || has(&["no tests ran", "no tests passed", "no specs found"]).then_some(false);
+    let in_words = || (GOOD_WORDS.is_match(line) && !has(&["not all"])).then_some(true);
+    let found = found.or_else(none).or_else(in_words)?;
     let of_others = || OF_OTHERS.is_match(line) || has(&["error", "warning"]) && !has(&["fail"]);
     (of_tests || !of_others()).then_some(found)
 }
@@ -1122,12 +1119,24 @@ pattern!(
 );
 pattern!(
     GOOD_NUMBER,
-    r"(?ix)(?: ^|[^\w.%:] )(\d+)(?: (?:/|\ (?:out\ )?of\ )\d+ )?
+    r"(?ix)(?: (?: ^|[^\w.%:] )(\d+)(?: (?:/|\ (?:out\ )?of\ )\d+ )?
         (?: (?:\ (?:unit|total|tests?|specs?|cases?|examples?|assertions?|suites?))+\)? )?
-        \ *(?: pass(?:ed|es|ing)?|succe(?:eded|ssful|ss(?:es)?) )\b
+        \ *(?: pass(?:ed|es|ing)?|succe(?:eded|ssful|ss(?:es)?) )
     | \b(?: (?:pass(?:ed|es|ing)?|succe(?:eded|ssful|ss(?:es)?))(?:\ tests)?|ok\ *[:=(] )
         [\s:=()\]]*(?: (?:passes|successes|total)[\s=]* )?
-        (\d+)(?: (?:/|\ (?:out\ )?of\ )\d+ )?(?: [^\w.%]|\.?$|\.\  )"
+        (\d+)(?: (?:/|\ (?:out\ )?of\ )\d+ )?
+    ) (?: \s*\.*$ | \.[\s.] | \s*[^\w\s.%] | \s+(?: \d | (?:in|of|and|with|after)\b
+        | total|fail|skip|pend|warn|error|case|test|spec|example|assert|scenario|suite ) )"
+);
+// A line that speaks of tests; or else, that reads as a sum of them, which
+// `latest: 3 succeeded` does not.
+pattern!(
+    OF_TESTS,
+    r"(?i)(?:\b|_|doc|unit)tests?(?:ed|ing|cases?)?\b|\b(?:specs?|examples?|assert\w*|scenarios?)\b"
+);
+pattern!(
+    OF_A_SUM,
+    r"(?i)^\W*(?:\d|succe|ok\b)|\b(?:pass|fail|skip|pending|total\b|executed\b|results?\b)"
 );
 pattern!(
     OF_ALL,

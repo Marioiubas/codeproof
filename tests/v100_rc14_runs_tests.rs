@@ -358,6 +358,9 @@ fn what_prepares_a_run_does_not_hide_that_it_only_plans() {
         "mkdir -p a && cp pay.py a && export A=1 && rspec",
         "mvn -q -pl test compile && rspec",
         "go mod download; rspec",
+        // Behind a setting it was not known.
+        "RAILS_ENV=test bundle install && bundle exec rspec",
+        "bundle _2.5_ install; rspec",
     ] {
         cases.push((command, dry, NO));
         cases.push((command, &[], YES));
@@ -523,7 +526,7 @@ fn a_project_in_which_nothing_ran_does_not_pass() {
         ),
         (
             "a build",
-            runs("PATH=\"bin:$PATH\" mvn -q compile", ""),
+            runs("PATH=\"bin:$PATH\" mvn -q -f tests compile", ""),
             "",
             "inconclusive",
             "for example `3 passed`",
@@ -636,6 +639,10 @@ fn a_project_in_which_nothing_ran_does_not_pass() {
         ("Checks: 5 passed\n", "inconclusive"),
         ("Linted 4 files. 4 passed, 0 warnings\n", "inconclusive"),
         ("4 files, 4 passed\n", "inconclusive"),
+        // `spec` and `test` stand in these words, which are no such.
+        ("Inspected 4 files, 4 passed\n", "inconclusive"),
+        ("latest: 3 succeeded\n", "inconclusive"),
+        ("Specs in 4 files, 4 passed\n", "pass"),
         ("✔ 5 passed\n", "pass"),
         // A script of the project's own.
         ("5 passed\n", "pass"),
@@ -664,6 +671,11 @@ fn a_project_in_which_nothing_ran_does_not_pass() {
         ),
         ("3 tests, 0 failures\n", "pass"),
         ("3 tests, 0 failures, 3 excluded\n", "inconclusive"),
+        // The sum of both does not fit into a number.
+        (
+            "3 tests, 0 failures, 18446744073709551615 skipped, 1 skipped\n",
+            "inconclusive",
+        ),
         ("[  PASSED  ] 3 tests.\n", "pass"),
         ("[  PASSED  ] 0 tests.\n", "inconclusive"),
         ("All 3 tests passed (0.00s)\n", "pass"),
@@ -757,7 +769,21 @@ fn a_quiet_runner_that_is_asked_for_tests_is_believed() {
             [("x", String::new())],
             "pass",
         ),
+        // What the tests log is no sum of them.
+        (
+            "mvnd -q test",
+            [(
+                "x",
+                "cache: 0 passed through\nMigration: 0 succeeded\n".to_string(),
+            )],
+            "pass",
+        ),
         // It says that there was none.
+        (
+            "mvnd -q test",
+            [("x", "0 passed, 0 failed\n".to_string())],
+            "inconclusive",
+        ),
         (
             "gotestsum ./...",
             [("x", "DONE 0 tests in 0.2s\n".to_string())],
@@ -894,7 +920,8 @@ fn a_report_does_not_call_a_run_without_tests_a_pass() {
 }
 
 // The policies that the documentation prints protected `conftest.py` at the
-// top only: `tests/conftest.py` can have no test called, and was accepted.
+// top only: `tests/conftest.py` can have no test called, and was accepted. So
+// was a new `tox.ini` that loads a plugin which does the same.
 // @req(CP-80)
 #[test]
 fn the_printed_policies_protect_nested_files_too() {
@@ -923,6 +950,11 @@ fn the_printed_policies_protect_nested_files_too() {
             "codeproof.toml",
             "conftest.py",
             "pytest.ini",
+            ".pytest.ini",
+            "pytest.toml",
+            ".pytest.toml",
+            "tox.ini",
+            "setup.cfg",
             "package.json",
         ] {
             for changed in [name.to_string(), format!("a/b/{name}")] {

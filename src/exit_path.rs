@@ -853,7 +853,10 @@ impl Walk<'_> {
         let looks_up = matches!(texts[..], ["command", "-v" | "-V", ..]);
         // `for t in a b`
         let is_head = self.lost.is_some() && matches!(texts[..], [_, "in", ..]);
-        let is_program = plan.other || !plan.scripts.is_empty();
+        // `mvn -f tests compile` is known to test nothing, and may fail.
+        let builds = matches!(tests_of(bare), Some(By::Surefire | By::Gradle));
+        let builds = builds && plan == listing::Plan::default();
+        let is_program = plan.other || !plan.scripts.is_empty() || builds;
         if !is_program || QUIET.contains(&first) || looks_up || is_head {
             return;
         }

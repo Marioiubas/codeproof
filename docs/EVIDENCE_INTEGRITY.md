@@ -81,7 +81,7 @@ id = "verified"
 checks = "{software.verification,requirement.*}"
 
 [protect]              # see "What to protect" below
-paths = ["**/codeproof.toml", "**/pytest.ini", "**/pytest.toml", "**/conftest.py", "**/pyproject.toml", "**/package.json", "**/Makefile"]
+paths = ["**/codeproof.toml", "**/pytest.ini", "**/.pytest.ini", "**/pytest.toml", "**/.pytest.toml", "**/tox.ini", "**/setup.cfg", "**/conftest.py", "**/pyproject.toml", "**/package.json", "**/Makefile"]
 ```
 
 ```bash
@@ -162,7 +162,7 @@ checks = "requirement.*"
 min_level = "traced"
 
 [protect]              # see "What to protect" above
-paths = ["**/codeproof.toml", "**/pytest.ini", "**/pytest.toml", "**/conftest.py", "**/pyproject.toml", "**/package.json", "**/Makefile"]
+paths = ["**/codeproof.toml", "**/pytest.ini", "**/.pytest.ini", "**/pytest.toml", "**/.pytest.toml", "**/tox.ini", "**/setup.cfg", "**/conftest.py", "**/pyproject.toml", "**/package.json", "**/Makefile"]
 ```
 
 A rule that states a `min_level` has said what it accepts. Every other rule that covers the same requirement still asks for `tested`, so take the requirements out of a wide pattern then: in place of `*`, name every check or prefix that the policy relies on. The evidence of `verify` always has `software.verification`, which fails for any finding that fails `verify`, and `tests.suite` when the tests were run. Name `contract.*` or `mutation` only where the pipeline runs with `--run-contracts` or `--mutation`: a rule that matches no check is unresolved. `static.findings` and `mutation` only count (`info`, they never pass), so a rule about one needs a bound, such as `checks = "static.findings"`, `metric = "total"` (or the id of a rule, `CP002`), `max = 0`; without one it stays unresolved. Evidence from other tools has its own prefixes, and what no rule covers is not looked at. `min_level` holds for every check that its rule covers, and only requirements have a level, so it cannot be stated in a rule about other checks as well. Keep those in the first rule: without `software.verification` a policy does not see a finding, such as a hardcoded secret, that belongs to no requirement.

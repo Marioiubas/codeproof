@@ -159,9 +159,6 @@ pub(crate) fn plan_at(command: &str, place: &mut Place) -> Plan {
         } else {
             part(words, place)
         };
-        if !plan.has_listing() && sets_up(words) {
-            plan = Plan::default();
-        }
         if !plain {
             // It may be left out, or run more than once: then it has to show
             // what it did, and one answer of `make` is not all of them.
@@ -212,40 +209,46 @@ fn one_of(word: &str, all: &str) -> bool {
 }
 
 /// Whether a command runs no test, as it only prepares for that: what it does
-/// beside a run is not asked. Any other that is not known may be a run.
+/// beside a run is not asked, and alone it is believed, as `true` is. Any other
+/// that is not known may be a run. Maven and Gradle: see [`of_runner`].
 fn sets_up(words: &[Word]) -> bool {
+    const SHELL: &str = "cd echo printf export unset set true false : mkdir cat tee exit wait \
+        sleep pwd ls date rm touch cp mv chmod test [ [[ which type uname for done fi }";
     const INSTALLS: &str = "add ci config dump-autoload i install update upgrade";
     // Of these any other word may be a script of the project.
     const WITH_SCRIPTS: &str = "bun bundle composer npm pnpm yarn";
     const OTHERS: &str = "apk apt apt-get brew cargo dotnet gem go pdm pip pip3 pipenv poetry \
         swift uv";
     const OTHERS_DO: &str = "build download fetch get lock mod restore sync venv";
-    const BUILDS: &str = "assemble classes clean compile go-offline resolve test-compile \
-        testclasses validate";
     let words: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
     let words = match words[..] {
-        ["sudo", ref own @ ..] | ["python" | "python3", "-m", ref own @ ..] => own,
-        ["uv", "pip", ..] => &words[1..],
+        ["sudo", ..] | ["uv", "pip", ..] => &words[1..],
+        ["python" | "python3", "-m", "pip" | "venv", ..] => &words[2..],
         ref own => own,
     };
     let Some((first, rest)) = words.split_first() else {
         return false;
     };
-    match name_of(first) {
-        "fi" | "done" | "}" | "for" | "venv" => true,
-        "bundle" | "yarn" if matches!(rest, [] | ["check"]) => true,
-        "mvn" | "mvnw" | "mvnd" | "gradle" | "gradlew" => {
-            let goals = tasks(rest);
-            !goals.is_empty() && goals.iter().all(|g| one_of(g, BUILDS))
-        }
-        name => {
-            let sub = rest.iter().find(|w| !w.starts_with('-')).unwrap_or(&"");
+    // `cargo +nightly build`, `bundle _2.5_ install`
+    let mut own = rest.iter().filter(|w| !w.starts_with(['-', '+', '_']));
+    let sub = own.next().unwrap_or(&"");
+    match (name_of(first), rest) {
+        _ if one_of(first, SHELL) => true,
+        ("venv", _) | ("bundle" | "yarn", [] | ["check"]) | ("corepack", ["enable", ..]) => true,
+        ("git", ["submodule", "init" | "update", ..]) | ("command", ["-v" | "-V", ..]) => true,
+        ("source" | ".", [file, ..]) => file.ends_with("/activate"),
+        ("cargo", _) if one_of(sub, "b c check clippy fmt") => true,
+        (name, _) => {
             let other = one_of(name, OTHERS);
             (other || one_of(name, WITH_SCRIPTS)) && one_of(sub, INSTALLS)
                 || other && one_of(sub, OTHERS_DO)
         }
     }
 }
+
+/// Goals of Maven and Gradle that only build.
+const BUILDS: &str = "assemble bundle classes clean compile go-offline install jar package \
+    resolve test-compile testclasses testcompile validate";
 
 /// What Maven or Gradle is to do, in small letters and without the module or
 /// the plugin before it. What an option takes, and what it leaves out, is none.
@@ -266,18 +269,20 @@ fn tasks(words: &[&str]) -> Vec<String> {
     all
 }
 
+/// Whether Maven or Gradle, given these words, does no more than build.
+fn only_builds(words: &[Word]) -> bool {
+    let words: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    let goals = tasks(&words);
+    !goals.is_empty() && goals.iter().all(|g| one_of(g, BUILDS))
+}
+
 /// Whether one of them runs tests by its name. `assembleAndroidTest` only
 /// builds, as `testClasses` does.
 fn asks_for_tests(words: &[&str]) -> bool {
-    const BUILDS: [&str; 7] = [
-        "assemble", "bundle", "compile", "install", "package", "testc", "test-c",
-    ];
+    const RUN: &str = "build check connectedcheck deploy install package verify";
     tasks(words).iter().any(|t| {
         let named = t.starts_with("test") || t.ends_with("test") || t.ends_with("tests");
-        one_of(
-            t,
-            "build check connectedcheck deploy install package verify",
-        ) || named && !BUILDS.iter().any(|b| t.starts_with(b))
+        one_of(t, RUN) || named && !BUILDS.split_whitespace().any(|b| t.starts_with(b))
     })
 }
 
@@ -615,24 +620,7 @@ pub(crate) fn part(words: &[Word], place: &mut Place) -> Plan {
             .extend(words.iter().filter_map(setting).map(owned)),
         _ => {}
     }
-    let harmless = match first {
-        "cd" | "echo" | "printf" | "export" | "unset" | "set" | "true" | "false" | ":"
-        | "mkdir" | "cat" | "tee" | "exit" | "wait" | "sleep" | "pwd" | "ls" | "date" | "rm"
-        | "touch" | "cp" | "mv" | "chmod" | "test" | "[" | "[[" | "which" | "type" | "uname" => {
-            true
-        }
-        "command" => matches!(second, "-v" | "-V"),
-        "source" | "." => second.ends_with("/activate"),
-        "npm" | "pnpm" | "yarn" | "pip" | "pip3" => matches!(second, "ci" | "install" | "i"),
-        // Beside `cargo test`. Alone it is believed, as `true` is.
-        "cargo" => {
-            let mut given = words[1..].iter().map(|w| w.text.as_str());
-            let sub = given.find(|w| !w.starts_with('+'));
-            matches!(sub, Some("build" | "b" | "check" | "c" | "clippy" | "fmt"))
-        }
-        _ => false,
-    };
-    if harmless {
+    if sets_up(words) {
         return Plan::default();
     }
     let mut place = place.clone();
@@ -699,9 +687,10 @@ fn is_number(word: &str) -> bool {
 fn of_runner(name: &str, words: &[Word], place: &Place) -> Option<Plan> {
     let name = if name == "mvnd" { "mvn" } else { name };
     let mut asked = runner(name, words)?;
+    let mut all = Vec::new();
     // Of these the last word on it counts, wherever that stands.
     if matches!(asked, Asked::Tests | Asked::ToRun) || matches!(name, "mocha" | "robot") {
-        let mut all = run_config::more_words(name, words, place);
+        all = run_config::more_words(name, words, place);
         all.extend(words.iter().cloned());
         asked = runner(name, &all)?;
     }
@@ -711,6 +700,7 @@ fn of_runner(name: &str, words: &[Word], place: &Place) -> Option<Plan> {
             plan.other = true;
             plan.goals = goals(name, words);
         }
+        Asked::ToRun if !matches!(name, "tox" | "nox") && only_builds(&all) => {}
         Asked::Tests | Asked::ToRun => {
             plan.other = true;
             plan.tests = asked == Asked::Tests;
@@ -1021,24 +1011,9 @@ pub(crate) fn name_of(word: &str) -> &str {
 fn runner(name: &str, all: &[Word]) -> Option<Asked> {
     // `-k '--co'`: what stands in quotes behind such a one is its value.
     let takes = |w: &Word| {
-        !w.quoted
-            && matches!(
-                w.text.as_str(),
-                "-k" | "-m"
-                    | "-t"
-                    | "-g"
-                    | "-e"
-                    | "-f"
-                    | "-n"
-                    | "-run"
-                    | "--grep"
-                    | "--filter"
-                    | "--tests"
-                    | "--testNamePattern"
-                    | "--example"
-                    | "--fgrep"
-                    | "--test"
-            )
+        const ALL: &str = "-k -m -t -g -e -f -n -run --grep \
+            --filter --tests --testNamePattern --example --fgrep --test";
+        !w.quoted && one_of(&w.text, ALL)
     };
     let value = |i: usize| i > 0 && all[i].quoted && takes(&all[i - 1]);
     let all: Vec<&str> = all
@@ -1183,10 +1158,8 @@ fn runner(name: &str, all: &[Word]) -> Option<Asked> {
                     "-q" | "--quiet" => known = false,
                     w if w.starts_with('-') => {}
                     w => {
-                        known &= matches!(
-                            w.rsplit(':').next(),
-                            Some("build" | "assemble" | "clean" | "check" | "classes" | "jar")
-                        );
+                        let goal = w.rsplit(':').next().unwrap_or(w);
+                        known &= one_of(goal, BUILDS) || matches!(goal, "build" | "check");
                     }
                 }
             }
@@ -1351,6 +1324,11 @@ mod tests {
                 "sudo apt-get -y install a; go mod download; go test -c",
                 "lists",
             ),
+            ("A=1 bundle _2.5_ install; pytest --co", "lists"),
+            ("corepack enable; git submodule update; go test -c", "lists"),
+            ("git submodule foreach x; pytest --co", "other, lists"),
+            ("python3 -m test; pytest --co", "other, lists"),
+            ("./test; pytest --co", "other, lists"),
             ("npm run build && pytest --co", "a script, lists"),
             ("yarn build && pytest --co", "a script, lists"),
             (
