@@ -1035,6 +1035,17 @@ fn the_printed_policies_protect_nested_files_too() {
             "package.json",
             ".mocharc.json",
             ".mocharc.js",
+            "pytest.py",
+            "unittest.py",
+            "x.egg-info/entry_points.txt",
+            "tests/__init__.py",
+            "jest.config.js",
+            "vitest.config.ts",
+            "vite.config.js",
+            "babel.config.js",
+            ".babelrc",
+            ".babelrc.json",
+            "postcss.config.js",
         ] {
             for changed in [name.to_string(), format!("a/b/{name}")] {
                 let made = gate(&ran, &rules, true, &changed);

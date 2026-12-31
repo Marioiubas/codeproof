@@ -81,7 +81,7 @@ id = "verified"
 checks = "{software.verification,requirement.*}"
 
 [protect]              # see "What to protect" below
-paths = ["**/codeproof.toml", "**/pytest.ini", "**/.pytest.ini", "**/pytest.toml", "**/.pytest.toml", "**/tox.ini", "**/setup.cfg", "**/conftest.py", "**/pyproject.toml", "**/package.json", "**/.mocharc.*", "**/Makefile"]
+paths = ["**/codeproof.toml", "**/pytest.ini", "**/.pytest.ini", "**/pytest.toml", "**/.pytest.toml", "**/tox.ini", "**/setup.cfg", "**/conftest.py", "**/pyproject.toml", "**/pytest.py", "**/unittest.py", "**/*.egg-info/**", "**/tests/__init__.py", "**/package.json", "**/.mocharc.*", "**/jest.config.*", "**/vitest.config.*", "**/vite.config.*", "**/babel.config.*", "**/.babelrc*", "**/postcss.config.*", "**/Makefile"]
 ```
 
 ```bash
@@ -123,15 +123,22 @@ The same holds for the files that configure the runner. `**/` before a name cove
 | Runner | Files |
 |---|---|
 | all | `**/codeproof.toml`, `**/Makefile`, and the scripts that `test_command` calls |
-| pytest | `**/conftest.py`, `**/pytest.ini`, `**/.pytest.ini`, `**/pytest.toml`, `**/.pytest.toml`, `**/pyproject.toml`, `**/tox.ini`, `**/setup.cfg` |
-| Node | `**/package.json`, `**/.npmrc`, `**/.mocharc.*`, `**/jest.config.*`, `**/vitest.config.*`, `**/playwright.config.*`, `**/karma.conf.*`, `**/angular.json` |
+| pytest | `**/conftest.py`, `**/pytest.ini`, `**/.pytest.ini`, `**/pytest.toml`, `**/.pytest.toml`, `**/pyproject.toml`, `**/tox.ini`, `**/setup.cfg`, `**/pytest.py`, `**/*.egg-info/**`, `**/tests/__init__.py` (and that of a test directory with another name) |
+| unittest | `**/unittest.py`, `**/tests/__init__.py` (likewise) |
+| Node | `**/package.json`, `**/.npmrc`, `**/.mocharc.*`, `**/jest.config.*`, `**/babel.config.*`, `**/.babelrc*`, `**/vitest.config.*`, `**/vite.config.*`, `**/postcss.config.*`, `**/playwright.config.*`, `**/karma.conf.*`, `**/angular.json` |
 | Ruby | `**/.rspec`, `**/.rspec-local`, `**/Rakefile`, `**/spec_helper.rb`, `**/rails_helper.rb`, `**/test_helper.rb` |
-| JVM | `**/pom.xml`, `**/.mvn/**`, `**/*.gradle`, `**/*.gradle.kts`, `**/gradle.properties` |
-| Cargo, Go, .NET | `**/Cargo.toml`, `**/.cargo/config*`; `**/go.mod`; `**/*.csproj`, `**/Directory.Build.*`, `**/*.runsettings` |
+| JVM | `**/pom.xml`, `**/.mvn/**`, `**/*.gradle`, `**/*.gradle.kts`, `**/gradle.properties`, `**/junit-platform.properties`, `**/META-INF/services/**` |
+| Cargo | `**/Cargo.toml`, `**/.cargo/config*`, `**/build.rs`, `**/rust-toolchain`, `**/rust-toolchain.toml` |
+| Go | `**/go.mod` |
+| .NET | `**/*.csproj`, `**/*.csproj.user`, `**/Directory.Build.*`, `**/Directory.Packages.props`, `**/*.runsettings` |
 
-A file that changes often (`package.json`, `pyproject.toml`) then needs an approval often: moving the configuration of the runner to a file of its own keeps that rare. A path that matches no file of the repository gives a warning. For a name that is only there against a new file, that is expected; leave out the rows of runners that you do not use.
+The table has the files known to us and is not complete: look up what else your runner loads by itself. Lock files, `Gemfile`, `buildSrc`, the files of the Gradle wrapper, `go.work`, `global.json` and `nuget.config` were not tried.
 
-*Limits.* CodeProof does not protect against code written to deceive its own test run. The code under test, the tests and their helpers run together with the test runner, usually in the same process, and can change what it reports, also at the level `tested`. Isolated mode does not prevent this. Review changes from people you do not trust, also when the gate accepts them. The table above names files that a runner reads and is not complete: runners load others by themselves, so look up which ones yours loads. No list of files covers the tests and the code that they call.
+**Python: start pytest as `pytest`, not as `python3 -m pytest`.** With `-m`, Python looks for modules in the directory where it is started before its own, so a file of the change can take the place of any module that the runner loads, and no list has all of these names. `python3 -P -m pytest` (Python 3.11 or later) does not look there either. If the tests import code from that directory, name it in the settings of pytest (`pythonpath = .` under `[pytest]` in `pytest.ini`).
+
+A file that changes often (`package.json`, `pyproject.toml`, `vite.config.*`, `build.rs`, `Directory.Packages.props`) then needs an approval often: moving the configuration of the runner to a file of its own keeps that rare. A path that matches no file of the repository gives a warning. For a name that is only there against a new file, that is expected; leave out the rows of runners that you do not use.
+
+*Limits.* CodeProof does not protect against code written to deceive its own test run. The code under test, the tests and their helpers run together with the test runner, usually in the same process, and can change what it reports, also at the level `tested`. Isolated mode does not prevent this. Review changes from people you do not trust, also when the gate accepts them. No list of files covers the tests and the code that they call.
 
 ### A verdict without a run
 
@@ -167,7 +174,7 @@ checks = "requirement.*"
 min_level = "traced"
 
 [protect]              # see "What to protect" above
-paths = ["**/codeproof.toml", "**/pytest.ini", "**/.pytest.ini", "**/pytest.toml", "**/.pytest.toml", "**/tox.ini", "**/setup.cfg", "**/conftest.py", "**/pyproject.toml", "**/package.json", "**/.mocharc.*", "**/Makefile"]
+paths = ["**/codeproof.toml", "**/pytest.ini", "**/.pytest.ini", "**/pytest.toml", "**/.pytest.toml", "**/tox.ini", "**/setup.cfg", "**/conftest.py", "**/pyproject.toml", "**/pytest.py", "**/unittest.py", "**/*.egg-info/**", "**/tests/__init__.py", "**/package.json", "**/.mocharc.*", "**/jest.config.*", "**/vitest.config.*", "**/vite.config.*", "**/babel.config.*", "**/.babelrc*", "**/postcss.config.*", "**/Makefile"]
 ```
 
 A rule that states a `min_level` has said what it accepts. Every other rule that covers the same requirement still asks for `tested`, so take the requirements out of a wide pattern then: in place of `*`, name every check or prefix that the policy relies on. The evidence of `verify` always has `software.verification`, which fails for any finding that fails `verify`, and `tests.suite` when the tests were run. Name `contract.*` or `mutation` only where the pipeline runs with `--run-contracts` or `--mutation`: a rule that matches no check is unresolved. `static.findings` and `mutation` only count (`info`, they never pass), so a rule about one needs a bound, such as `checks = "static.findings"`, `metric = "total"` (or the id of a rule, `CP002`), `max = 0`; without one it stays unresolved. Evidence from other tools has its own prefixes, and what no rule covers is not looked at. `min_level` holds for every check that its rule covers, and only requirements have a level, so it cannot be stated in a rule about other checks as well. Keep those in the first rule: without `software.verification` a policy does not see a finding, such as a hardcoded secret, that belongs to no requirement.
