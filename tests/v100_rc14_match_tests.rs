@@ -112,6 +112,15 @@ const CHANGED: &[&str] = &[
     "const rows = [['a', 'c'], ['b', 'c']];\nfor (const r of rows) { r.pop(); r.push('TITLE'); }\nfor (const r of rows) test(r[1], BODY);",
     "ROWS\ntry { throw [{ name: 'TITLE' }]; } catch (rows) { LOOP}",
     "const T = { n: 'a' };\nfunction f(T) { test(T.n, BODY); }\nf({ n: 'TITLE' });",
+    "var rows = [{ name: 'a' }];\nif (rows) { var rows = [{ name: 'TITLE' }]; }\nLOOP",
+    "let rows = [{ name: 'a' }];\nconst o = { class: 'x', run() { rows = [{ name: 'TITLE' }]; } };\no.run();\nLOOP",
+    "ROWS\nrows.push?.({ name: 'TITLE' });\nLOOP",
+    "ROWS\nfor (const r of rows.values()) if (r.name === 'b') r.name = 'TITLE';\nLOOP",
+    "ROWS\nfor (const [i, r] of rows.entries()) if (i) r.name = 'TITLE';\nLOOP",
+    "ROWS\nrows.find((r) => r.name === 'b').name = 'TITLE';\nLOOP",
+    "ROWS\nArray.prototype.splice.call(rows, 0, 1, { name: 'TITLE' });\nLOOP",
+    "const rows = [{ of: { name: 'a' } }];\nrows[0].of = { name: 'TITLE' };\nfor (const r of rows) test(r.of.name, BODY);",
+    "const rows = [{ x: 'a' }];\nfor (const { name = 'TITLE' } of rows) test(name, BODY);",
 ];
 
 /// The same lists where nothing changes them, so that none has that title.
@@ -131,6 +140,7 @@ const KEPT: &[&str] = &[
     "const rows = [['a', 1], ['b', 2]];\nfor (const [n, m] of rows) test(n, BODY);",
     "ROWS\ntest.each(rows)('$name', BODY);",
     "const T = { a: 'a', b: 'b' };\ntest(T.a, BODY);",
+    "ROWS\n(function () { var rows = [{ name: 'TITLE' }]; return rows; })();\nLOOP",
 ];
 
 /// What healthy suites do beside a list whose titles say little of a test:
@@ -155,6 +165,29 @@ const BESIDE: &[&str] = &[
     "for (const r of rows) r.seen = true;",
     "const n = `${rows.map((r) => r.key).join(', ')}`;",
     "describe('b', () => { const rows = [{ n: 1 }]; rows.push(2); });",
+    "Array.prototype.slice.call(rows);",
+    "class Fake { code = 1; static key = 'x'; }\nenum Kind { code = 1, key = 2 }\ntype code = number;",
+];
+
+/// What the body of such a test does with its row `r`, `key` or `code`, and
+/// changes none of them: a method on a string or on what a call gives makes
+/// something new, and an attribute of a tag or a field of a class is no
+/// variable.
+const WITHIN: &[&str] = &[
+    "key.split('/').pop();",
+    "const p = key.split('/'); p.pop(); p.push('x');",
+    "String(code).split('').reverse();",
+    "key.match(/o/g)?.sort();",
+    "r.run?.().sort();",
+    "r.key.trim().split('').sort();",
+    "Object.prototype.hasOwnProperty.call(r, 'x');",
+    "Object.prototype.toString.call(key);",
+    "status.call(r, key); status.apply(r, [code]);",
+    "r.req.code = 5;",
+    "class Fake { code = 1; key = 'x'; }",
+    "type code = number;",
+    "render(<Badge label={key} code={code} />);",
+    "render(<Badge label=\"x\" code={code} key={key}><b code=\"1\">x</b></Badge>);",
 ];
 
 // The rows of a list were looked up by its name across the file: without
@@ -195,6 +228,31 @@ fn what_else_a_file_writes_does_not_change_its_lists() {
             }
         }
     }
+    for within in WITHIN {
+        for head in [
+            "for (const r of rows) {\n  const { key, code } = r;",
+            "for (const { key, code, r } of rows) {",
+            "rows.forEach(({ key, code, r }) => {",
+        ] {
+            let end = if head.starts_with("rows") { "})" } else { "}" };
+            let test = "// @req(A-1)\n  test(`is ${code}`, () => {";
+            let check = "expect(status(key)).toBe(code); });";
+            let source = format!("{own}{head}\n  {test} {within} {check}\n{end};\n");
+            let source = match head.contains("const r ") {
+                true => source.replace("is ${code}", "is ${r.code}"),
+                false => source,
+            };
+            if said_of(&source) != Observation::Passed {
+                lost.push(source);
+            }
+        }
+    }
+    // What a pattern gives where the row has none.
+    let default = "for (const { key, code = 200 } of [{ key: 'ok' }, { key: 'bad', code: 400 }]) {";
+    let source = format!("{default}\n  // @req(A-1)\n  test(`is ${{code}}`, () => {body});\n}}\n");
+    if said_of(&source) != Observation::Passed {
+        lost.push(source);
+    }
     assert!(lost.is_empty(), "{lost:#?}");
 }
 
@@ -202,7 +260,11 @@ fn what_else_a_file_writes_does_not_change_its_lists() {
 fn said_of(source: &str) -> Observation {
     let dir = tempfile::tempdir().unwrap();
     let head = "import { test, expect } from 'vitest';\nimport { status } from '../src/price';\n";
-    write(dir.path(), "test/price.test.ts", &format!("{head}{source}"));
+    let path = match source.contains("<Badge") {
+        true => "test/price.test.tsx",
+        false => "test/price.test.ts",
+    };
+    write(dir.path(), path, &format!("{head}{source}"));
     let (_, analyses) = codeproof::analyzer::analyze_repo(dir.path(), &Default::default()).unwrap();
     let tests: Vec<_> = analyses.into_iter().flat_map(|a| a.tests).collect();
     let ok = |n, title| {
@@ -273,6 +335,13 @@ fn reading_lists_and_what_changes_them_grows_with_the_file() {
         });
         assert_eq!(judge(&format!("ROWS\nLOOP{code}")).0, Observation::Passed);
     });
+    // Each change is followed through all names of the list, up to a limit.
+    grows_with_its_input("names", |n| {
+        let names = many(n, |i| format!("const a{} = a{i};\n", i + 1));
+        let writes = many(n, |_| String::from("LAST.push(1);\n"));
+        let writes = writes.replace("LAST", &format!("a{}", n * 30));
+        judge(&format!("const a0 = [1];\n{names}{writes}ROWS\nLOOP"));
+    });
 }
 
 const DROPS: &str = "exits 0 whatever `m.Run` returns";
@@ -283,7 +352,7 @@ const FINE: &str = "";
 /// What is said of a `TestMain` with this body.
 fn main_of(body: &str) -> &'static str {
     let source = format!(
-        "package x\n\nimport (\n\t\"fmt\"\n\t\"log\"\n\t\"os\"\n\t\"testing\"\n)\n\nfunc clean() {{}}\n\nfunc goleak() int {{ return 0 }}\n\nfunc die(c int) {{ os.Exit(c) }}\n\nfunc report(c int) {{ println(\"code\", c) }}\n\nfunc soften(c int) int {{ return 0 }}\n\nfunc run(m *testing.M) int {{ return m.Run() }}\n\nfunc serve(m *testing.M) int {{\n\tgo func() {{\n\t\tos.Exit(0)\n\t}}()\n\treturn m.Run()\n}}\n\nfunc with(m *testing.M, f func()) int {{ return m.Run() }}\n\nfunc begin(m *testing.M, code *int) {{ *code = m.Run() }}\n\nfunc finish(c int) {{\n\tif c != 0 {{\n\t\tos.Exit(c)\n\t}}\n}}\n\nfunc TestMain(m *testing.M) {{\n\t{body}\n}}\n\n// @req(A-1)\nfunc TestAdd(t *testing.T) {{\n\tif add(1, 2) != 3 {{\n\t\tt.Fatal(\"add\")\n\t}}\n}}\n"
+        "package x\n\nimport (\n\t\"fmt\"\n\t\"log\"\n\t\"os\"\n\t\"testing\"\n)\n\nfunc clean() {{}}\n\nvar exitCode int\n\nfunc shutdown() {{\n\tif exitCode != 0 {{\n\t\tos.Exit(exitCode)\n\t}}\n}}\n\nfunc all(m *testing.M) int {{\n\tcode := m.Run()\n\tfinish(code)\n\treturn code\n}}\n\nfunc goleak() int {{ return 0 }}\n\nfunc die(c int) {{ os.Exit(c) }}\n\nfunc report(c int) {{ println(\"code\", c) }}\n\nfunc soften(c int) int {{ return 0 }}\n\nfunc run(m *testing.M) int {{ return m.Run() }}\n\nfunc serve(m *testing.M) int {{\n\tgo func() {{\n\t\tos.Exit(0)\n\t}}()\n\treturn m.Run()\n}}\n\nfunc with(m *testing.M, f func()) int {{ return m.Run() }}\n\nfunc begin(m *testing.M, code *int) {{ *code = m.Run() }}\n\nfunc finish(c int) {{\n\tif c != 0 {{\n\t\tos.Exit(c)\n\t}}\n}}\n\nfunc TestMain(m *testing.M) {{\n\t{body}\n}}\n\n// @req(A-1)\nfunc TestAdd(t *testing.T) {{\n\tif add(1, 2) != 3 {{\n\t\tt.Fatal(\"add\")\n\t}}\n}}\n"
     );
     let a = codeproof::analyzer::analyze_source("x_test.go", Language::Go, &source).unwrap();
     let found = format!("{:?}", a.findings);
@@ -305,6 +374,8 @@ fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
             DROPS,
             &[
                 "m.Run(); os.Exit(0)",
+                "run(m); os.Exit(0)",
+                "_ = run(m); os.Exit(0)",
                 "func() { defer clean(); m.Run(); return }(); os.Exit(0)",
                 "done := make(chan bool); go func() { m.Run(); close(done); return }(); <-done; os.Exit(0)",
                 "run := func() { m.Run() }; all := func() { run() }; all(); os.Exit(0)",
@@ -350,6 +421,8 @@ fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
                 "if m.Run() == 0 { clean() }; os.Exit(0)",
                 "code := m.Run(); if code != 0 { code = 0 }; os.Exit(code)",
                 "code := m.Run(); code = 0; os.Exit(code)",
+                "code := m.Run(); for code != 0 { code-- }; os.Exit(code)",
+                "m.Run(); other.Exit(0)",
                 "var code int; if m.Run() != 0 { println(\"bad\") }; os.Exit(code)",
                 "if m.Run() != 0 { os.Exit(0) }",
                 "code := m.Run(); os.Exit(code * 0)",
@@ -364,6 +437,13 @@ fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
                 "other.Finish(m.Run()); os.Exit(0)",
                 "code := m.Run(); if flaky() { code = 0 }; os.Exit(code)",
                 "code := m.Run(); if code := goleak(); code != 0 { os.Exit(code) }; os.Exit(0)",
+                // What gets `m`, or reads a variable of the package, may exit.
+                "all(m); os.Exit(0)",
+                "_ = all(m); os.Exit(0)",
+                "other.Run(m); os.Exit(0)",
+                "begin(m, &exitCode); if exitCode != 0 { os.Exit(exitCode) }; os.Exit(0)",
+                "code := all(m); if code != 0 { println(\"bad\") }; os.Exit(0)",
+                "exitCode = m.Run(); shutdown(); os.Exit(0)",
             ],
         ),
         (
@@ -376,6 +456,9 @@ fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
                 "if m.Run() != 0 { os.Exit(1) }; os.Exit(0)",
                 "if c := m.Run(); c != 0 { log.Fatal(\"bad\") }; os.Exit(0)",
                 "if c := m.Run(); c != 0 { panic(\"bad\") }; os.Exit(0)",
+                "code := m.Run(); if code != 0 { log.Panic(\"bad\") }; os.Exit(0)",
+                "code := m.Run(); if code != 0 { log.Panicf(\"bad: %d\", code) }; os.Exit(0)",
+                "if m.Run() != 0 { log.Panicln(\"bad\") }; os.Exit(0)",
                 "if os.Getenv(\"NODB\") == \"zz\" { println(\"skip\"); os.Exit(0) }; os.Exit(m.Run())",
                 "if os.Getenv(\"CHILD\") == \"1\" { os.Exit(0) }; code := m.Run(); if code != 0 { println(\"bad\") }; os.Exit(code)",
                 "switch m.Run() { case 0: os.Exit(0); default: os.Exit(1) }",
@@ -470,6 +553,9 @@ fn a_test_that_checks_only_by_debug_assertions_is_remarked() {
     let only = lib("debug_assert_eq!(super::refund(9, 5), 4);");
     let both = lib("debug_assert!(true); assert_eq!(super::refund(9, 5), 4);");
     let plain = lib("assert_eq!(super::refund(9, 5), 4);");
+    let expects = lib(
+        "debug_assert!(super::refund(1, 1) == 0); (super::refund(9, 5) == 4).then_some(1).expect(\"four\");",
+    );
     let out = |profile: &str| {
         format!(
             "    Finished {profile} target(s) in 0.23s\n     Running unittests src/lib.rs (target/x/deps/shop-e1dbc33868679f84)\n\nrunning 1 test\ntest tests::refund_lowers ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
@@ -478,6 +564,9 @@ fn a_test_that_checks_only_by_debug_assertions_is_remarked() {
     let (dev, release) = (
         "`test` profile [unoptimized + debuginfo]",
         "`release` profile [optimized]",
+    );
+    let program = format!(
+        "    Finished {release} target(s) in 0.40s\n     Running `target/release/shop`\ntotal 4\n"
     );
     let quiet = "\nrunning 1 test\ntest tests::refund_lowers ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
     let manifest = "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
@@ -585,6 +674,35 @@ fn a_test_that_checks_only_by_debug_assertions_is_remarked() {
             true,
             says,
         ),
+        // A program that is run beside the tests has a profile of its own.
+        (
+            "cat out.txt",
+            "",
+            "",
+            out(dev) + &program,
+            &only,
+            true,
+            says,
+        ),
+        (
+            "cat out.txt",
+            "",
+            "",
+            program.clone() + &out(dev),
+            &only,
+            true,
+            says,
+        ),
+        (
+            "RUSTFLAGS=\"-Cdebug-assertions\" sh bin/cargo test --release",
+            "",
+            "",
+            out(release),
+            &only,
+            true,
+            says,
+        ),
+        ("cat out.txt", "", "", out(release), &expects, true, None),
         ("cat out.txt", "", "", out(release), &plain, true, None),
         ("cat out.txt", "", "", out(release), &both, true, None),
     ] {
@@ -638,6 +756,23 @@ fn a_run_that_executes_no_assertion_tests_nothing() {
     let ran = out(warned).replace("::test_refund", "::Pay::test_refund");
     let (level, said) = verified("sh bin/pytest -v", &[files[0], ("test_pay.py", unit)], &ran);
     assert_eq!(level, "tested", "{said}");
+    for (check, is_tested) in [
+        ("if refund(9, 5) != 4:\n        pytest.fail('not 4')", true),
+        (
+            "if refund(9, 5) != 4:\n        raise AssertionError('not 4')",
+            true,
+        ),
+        (
+            "assert refund(9, 5) == 4  # as self.assertEqual does",
+            false,
+        ),
+    ] {
+        let source = files[1].1.replace("assert refund(9, 5) == 4", check);
+        let source = format!("import pytest\n{source}");
+        let of = [files[0], ("test_pay.py", &source)];
+        let (level, said) = verified("sh bin/pytest -v", &of, &out(warned));
+        assert_eq!(level == "tested", is_tested, "{check}: {said}");
+    }
     let printed = format!(
         "ASSERTIONS ARE NOT EXECUTED and FAILING TESTS WILL PASS\n{}",
         out(plain)

@@ -1338,24 +1338,19 @@ pub fn lost_tests_notes(
 ) -> anyhow::Result<Vec<String>> {
     let commit = crate::git::resolve_base(root, base)?;
     let excludes = super::build_exclude_globset(&config.project.exclude)?;
-    let changed: BTreeSet<String> = crate::git_diff::changed_files(root, base)?
-        .into_iter()
-        .filter(|p| !excludes.is_match(p))
-        .collect();
+    let changed = crate::git_diff::changed_files(root, base)?;
+    let mut changed: BTreeSet<String> = changed.into_iter().collect();
     let language = |p: &str| Language::from_path(std::path::Path::new(p));
-    let paths = changed.iter().map(String::as_str);
-    let asked: Vec<&str> = paths.filter(|p| language(p).is_some()).collect();
+    changed.retain(|p| !excludes.is_match(p) && language(p).is_some());
+    let asked: Vec<&str> = changed.iter().map(String::as_str).collect();
     let earlier = crate::earlier::Earlier::read(root, &commit, &asked)?;
     let read = |p: &&str| {
         let text = crate::earlier::read_text(&root.join(p), 4 << 20)?;
-        super::analyze_source(p, language(p)?, &text).ok()
+        let read = super::analyze_source(p, language(p)?, &text).ok()?;
+        Some(read.tests)
     };
     let before: Vec<TestCase> = crate::earlier::scope(Some(std::sync::Arc::new(earlier)), || {
-        asked
-            .iter()
-            .filter_map(read)
-            .flat_map(|a| a.tests)
-            .collect()
+        asked.iter().filter_map(read).flatten().collect()
     });
     // By the requirement: its tests in these files, before and now.
     let mut of: BTreeMap<&String, [BTreeSet<String>; 2]> = BTreeMap::new();
