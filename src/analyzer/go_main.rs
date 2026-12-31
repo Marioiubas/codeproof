@@ -3,14 +3,18 @@
 //! run (a `m.Run()` below a `return`, or in a comment, is none).
 //!
 //! The rule: no test can fail where `m.Run()` is called here, or by a function
-//! that does nothing else, the body ends with `os.Exit(0)`, and nothing has the
+//! of the file, the body ends with `os.Exit(0)`, and nothing has the
 //! result, or only a condition whose branches do no more than to print.
 //! `os.Exit` of the result, or of a number but 0, is fine, and so is 0 behind
-//! `if code != 0 { os.Exit(code) }`. Every other is only remarked.
+//! `if code != 0 { os.Exit(code) }`: only a comparison with 0 tells a failure.
+//! Every other is only remarked, and so is a function that gets `m`, or reads
+//! what the result was put in, where it can exit or is not in the file.
 
 use super::node_text;
+use super::subtest_names::{GO_BUILT_IN, is_std};
 use crate::walk::{Visit, preorder};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use tree_sitter::Node;
 
 const NEVER_RUNS: &str = "`TestMain` never calls `m.Run`: no test of the package runs";
@@ -42,23 +46,19 @@ pub(super) fn judge(main: Node<'_>, source: &str) -> Option<Main> {
     if !live.uses(m) {
         return Some(Main::Useless(NEVER_RUNS));
     }
-    // Handed on (`os.Exit(run(m))`), it is run there, if it is. What does more
-    // than that may end the process by itself.
-    let (mut handed, mut unread, mut may_end) = (Vec::new(), false, false);
-    for c in &live.calls {
-        let Some(at) = argument(*c, m, source) else {
-            continue;
+    // Handed on (`os.Exit(run(m))`), it is run there, if it is.
+    let (mut handed, mut unread, mut shares) = (Vec::new(), false, false);
+    let gets_m = |c: &Node<'_>| argument(*c, m, source).is_some();
+    for c in live.calls.iter().filter(|c| gets_m(c)) {
+        shares |= gives(*c, source) != m;
+        let reads = |f: &Node<'_>| {
+            let p = parameter(*f, argument(*c, m, source)?, source)?;
+            Some(Live::of(*f, source, p)?.uses(p))
         };
-        let f = all.get(callee(*c, source)).copied();
-        may_end |= f.is_none() || gives(*c, source) != m;
-        let mut reads = |f| {
-            let p = parameter(f, at, source)?;
-            let l = Live::of(f, source, p)?;
-            let only_runs = |c: &Node<'_>| is_run(*c, p, source) || is_print(callee(*c, source));
-            may_end |= !l.results.is_empty() || !l.calls.iter().all(only_runs);
-            Some(l.uses(p))
-        };
-        if f.is_none_or(|f| reads(f) == Some(true)) {
+        if all
+            .get(callee(*c, source))
+            .is_none_or(|f| reads(f) == Some(true))
+        {
             handed.push(*c);
         } else {
             unread = true;
@@ -70,21 +70,42 @@ pub(super) fn judge(main: Node<'_>, source: &str) -> Option<Main> {
     if runs.is_empty() && handed.is_empty() {
         return unread.then_some(Main::Useless(NEVER_RUNS));
     }
-    let end = live.last_exit;
-    let exits_0 = end.map(|e| (callee(e, source), gives(e, source))) == Some(("os.Exit", "0"));
     let all_runs = || runs.iter().chain(&handed);
+    let from = all_runs().map(|c| c.end_byte()).min()?;
+    let end = live.last_exit;
+    let exits_0 = |e: Node<'_>| (callee(e, source), gives(e, source)) == ("os.Exit", "0");
+    // The process may end by itself: where the tests run, or behind that for
+    // what the result was put in.
+    let imports = source.split("\nfunc ").next().unwrap_or_default();
+    let imports = imports.split('"').skip(1).step_by(2);
+    let packages = imports.filter(|p| is_std(p) || *p == "testing");
+    let packages = packages.filter_map(|p| p.rsplit('/').next()).collect();
+    let by_runner = Reached::of(handed.clone(), &all, &packages, source);
+    let deferred = live.exits.iter().any(|e| e.1);
+    let is_after =
+        |c: &Node<'_>| (deferred || c.start_byte() >= from) && !gets_m(c) && !exits_0(*c);
+    let after = live.calls.iter().copied().filter(is_after).collect();
+    let after = Reached::of(after, &all, &packages, source);
+    let mut written = by_runner.written.union(&live.shared);
+    let is_read = |n: &&str| after.names.contains(n) || live.uses(n);
+    let may_end = by_runner.exits
+        || by_runner.unknown
+        || shares && (after.exits || after.unknown)
+        || after.unknown && written.clone().next().is_some()
+        || after.exits && written.any(is_read);
     let dropped = |c: &Node<'_>| live.drops_result(*c);
-    if exits_0 && !may_end && (all_runs().all(dropped) || live.only_tells) {
+    if end.is_some_and(exits_0) && !may_end && (all_runs().all(dropped) || live.only_tells) {
         return Some(Main::Useless(DROPS));
     }
-    let from = all_runs().map(|c| c.end_byte()).min()?;
     let is_fine = |e: &Node<'_>, deferred: bool| {
         let args = e.child_by_field_name("arguments");
         let given = args.and_then(|a| a.named_child(0));
         let code = gives(*e, source);
         is_number(code)
-            || code == "0" && live.is_guarded && !deferred
-            || live.results.contains(code) && !live.is_remade
+            || !live.is_remade
+                && (live.results.contains(code)
+                    || code == "0" && live.is_guarded && !deferred
+                    || code == "0" && live.passes.iter().any(|p| p.contains(&e.start_byte())))
             || given.is_some_and(|g| all_runs().any(|r| r.id() == g.id()))
     };
     // `os.Exit(m.Run())` ends behind it.
@@ -92,6 +113,72 @@ pub(super) fn judge(main: Node<'_>, source: &str) -> Option<Main> {
         (*deferred || e.end_byte() > from) && !is_fine(e, *deferred)
     };
     live.exits.iter().any(open).then_some(Main::Unsure)
+}
+
+/// What the functions of the file do that some calls lead to.
+#[derive(Default)]
+struct Reached<'s> {
+    /// Whether one ends the process, or is not in the file.
+    exits: bool,
+    unknown: bool,
+    /// The names in them, and those that get another value.
+    names: HashSet<&'s str>,
+    written: HashSet<&'s str>,
+}
+
+impl<'s> Reached<'s> {
+    fn of<'t>(
+        mut open: Vec<Node<'t>>,
+        all: &HashMap<&'s str, Node<'t>>,
+        packages: &HashSet<&'s str>,
+        source: &'s str,
+    ) -> Self {
+        let mut out = Self::default();
+        let mut seen = HashSet::new();
+        let mut runners = HashSet::new();
+        while let Some(call) = open.pop() {
+            let name = callee(call, source);
+            if ends_process(name) || is_exit(call, source) {
+                out.exits = true;
+            } else if let Some(f) = all.get(name) {
+                if !seen.insert(name) {
+                    continue;
+                }
+                let mut written_to = 0;
+                preorder(*f, |n, _| {
+                    match n.kind() {
+                        "call_expression" => open.push(n),
+                        "parameter_declaration" if node_text(n, source).ends_with("testing.M") => {
+                            let name = n.child_by_field_name("name");
+                            runners.extend(name.map(|n| node_text(n, source)));
+                        }
+                        "assignment_statement"
+                        | "inc_statement"
+                        | "dec_statement"
+                        | "send_statement" => {
+                            let to = n.child_by_field_name("left").unwrap_or(n);
+                            written_to = to.end_byte();
+                        }
+                        "identifier" => {
+                            out.names.insert(node_text(n, source));
+                            if n.start_byte() < written_to {
+                                out.written.insert(node_text(n, source));
+                            }
+                        }
+                        _ => {}
+                    }
+                    Visit::Descend
+                });
+            } else {
+                // A closure that is called where it is written is read there.
+                let of = name.split('.').next().unwrap_or(name);
+                out.unknown |= !(name.starts_with("func(")
+                    || GO_BUILT_IN.contains(&name)
+                    || of != name && (packages.contains(of) || runners.contains(of)));
+            }
+        }
+        out
+    }
 }
 
 /// Whether this is written as a number that is not 0.
@@ -170,8 +257,12 @@ struct Live<'t, 's> {
     exits: Vec<(Node<'t>, bool)>,
     /// Whether the result only decides what is printed.
     only_tells: bool,
-    /// Whether a branch on nothing but the result ends or leaves.
+    /// The variables of others that get it.
+    shared: HashSet<&'s str>,
+    /// Whether every failure ends or leaves at a branch, and where the
+    /// branches are that only a pass takes.
     is_guarded: bool,
+    passes: Vec<Range<usize>>,
     /// The `os.Exit` the body ends with, deferred or not.
     last_exit: Option<Node<'t>>,
 }
@@ -190,7 +281,9 @@ impl<'t, 's> Live<'t, 's> {
             own: HashSet::new(),
             exits: Vec::new(),
             only_tells: true,
+            shared: HashSet::new(),
             is_guarded: false,
+            passes: Vec::new(),
             last_exit: None,
         };
         // A closure only runs where something uses its name.
@@ -369,13 +462,13 @@ impl<'t, 's> Live<'t, 's> {
         if n.kind() != "assignment_statement" {
             self.own.extend(names());
         }
-        let mut plain = name.chars().all(|c| c.is_alphanumeric() || c == '_');
+        let plain = name.chars().all(|c| c.is_alphanumeric() || c == '_');
         if let Some(value) = value {
             let fails = is_number(node_text(value, source));
             if self.is_result(value, source) {
                 self.results.extend(names().filter(|n| *n != "_"));
-                // Any function may read a variable of the package.
-                plain &= name == "_" || self.own.contains(name);
+                let of_others = |n: &&str| *n != "_" && !self.own.contains(n);
+                self.shared.extend(names().filter(of_others));
             } else if !fails {
                 self.is_remade |= names().any(|n| self.results.contains(n));
             }
@@ -421,16 +514,77 @@ impl<'t, 's> Live<'t, 's> {
         on_result
     }
 
-    /// Reads what an `if` or a `switch` on the result does but to print. Whether
-    /// a `return` in it `returns` from the whole.
+    /// Whether every failure ends or leaves at an `if` or a `switch`. A `return`
+    /// in it `returns` from the whole.
+    fn stops_failures(&mut self, branch: Node<'t>, source: &'s str, returns: bool) -> bool {
+        let text = |n: Node<'_>, field| -> String {
+            let n = n.child_by_field_name(field);
+            let text = n.map_or("", |n| node_text(n, source));
+            text.split_whitespace().collect()
+        };
+        let ends = |part: Node<'_>| {
+            let mut leaves = statements(part).into_iter();
+            leaves.any(|s| match s.kind() {
+                "return_statement" => returns,
+                "expression_statement" if leaves_block(s, source) => {
+                    s.named_child(0).is_some_and(|c| gives(c, source) != "0")
+                }
+                _ => false,
+            })
+        };
+        let (run, by) = (format!("{}.Run()", self.m), format!("({})", self.m));
+        let runs = |x: &str| x == run || x.ends_with(&by);
+        let given = text(branch, "initializer");
+        let given = given.split_once('=').filter(|g| runs(g.1));
+        let given = given.map(|g| g.0.trim_end_matches(':'));
+        let is_result = |x: &str| self.results.contains(x) || given == Some(x) || runs(x);
+        let value = text(branch, "value");
+        // Whether this holds for a failure or for a pass, if for just one.
+        let asks = |asked: &str| {
+            if asked == "0" && is_result(&value) {
+                return Some(false);
+            }
+            let mut forms = [
+                ("!=0", "0!=", true),
+                (">0", "0<", true),
+                ("==0", "0==", false),
+                ("<=0", "0>=", false),
+            ]
+            .into_iter();
+            forms.find_map(|(after, before, fails)| {
+                let x = asked.strip_suffix(after).or(asked.strip_prefix(before))?;
+                is_result(x).then_some(fails)
+            })
+        };
+        let mut w = branch.walk();
+        let parts = branch.named_children(&mut w);
+        let mut parts: Vec<_> = parts
+            .filter(|p| p.kind() == "block" || p.kind().ends_with("_case"))
+            .collect();
+        parts.sort_by_key(|p| p.kind() == "default_case");
+        for (i, part) in parts.into_iter().enumerate() {
+            let asked = match part.kind() {
+                "block" if i == 0 => text(branch, "condition"),
+                "expression_case" => text(part, "value"),
+                _ => return ends(part),
+            };
+            match asks(&asked) {
+                Some(true) => return ends(part),
+                Some(false) => self.passes.push(part.byte_range()),
+                None if !ends(part) => return false,
+                None => {}
+            }
+        }
+        false
+    }
+
+    /// Reads what an `if` or a `switch` on the result does but to print.
     fn read_branch(&mut self, branch: Node<'t>, source: &'s str, returns: bool) {
         let mut w = branch.walk();
         let mut parts = branch.named_children(&mut w);
         let body = parts.find(|c| c.kind() == "block" || c.kind().ends_with("_case"));
         let from = body.map_or(branch.end_byte(), |b| b.start_byte());
-        let head = &source[branch.start_byte()..from];
-        // On nothing else, and on what a failure does.
-        let is_plain = !["&&", "||", "== 0"].iter().any(|s| head.contains(s));
+        self.is_guarded |= self.stops_failures(branch, source, returns);
         preorder(branch, |n, _| {
             if n.id() != branch.id() && n.start_byte() < from {
                 return Visit::Skip;
@@ -441,15 +595,9 @@ impl<'t, 's> Live<'t, 's> {
                     if is_print(callee) {
                         return Visit::Skip;
                     }
-                    let ends = ends_process(callee);
-                    self.is_guarded |= ends && is_plain && gives(n, source) != "0";
                     !(is_exit(n, source) && gives(n, source) == "0" || self.is_result(n, source))
                 }
-                "return_statement" => {
-                    self.is_guarded |= is_plain && returns;
-                    true
-                }
-                "func_literal" => true,
+                "return_statement" | "func_literal" => true,
                 "expression_statement" | "if_statement" | "expression_switch_statement" => false,
                 kind => kind.ends_with("_statement") || kind.ends_with("_declaration"),
             };
@@ -486,8 +634,9 @@ fn statements(block: Node<'_>) -> Vec<Node<'_>> {
         .named_children(&mut w)
         .filter(|c| c.kind() != "comment")
         .collect();
-    match own.as_slice() {
-        [list] if list.kind() == "statement_list" => statements(*list),
+    // Behind what a case asks for.
+    match own.last() {
+        Some(list) if list.kind() == "statement_list" => statements(*list),
         _ => own,
     }
 }

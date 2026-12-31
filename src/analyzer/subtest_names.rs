@@ -99,7 +99,7 @@ const STD: &[&str] = &[
 
 /// What Go has without an import, and methods of its own types.
 #[rustfmt::skip]
-const GO_BUILT_IN: &[&str] = &[
+pub(super) const GO_BUILT_IN: &[&str] = &[
     "append", "cap", "clear", "close", "complex", "copy", "delete", "imag", "len", "make", "max",
     "min", "new", "print", "println", "real", "recover", "bool", "byte", "error", "float32",
     "float64", "int", "int8", "int16", "int32", "int64", "rune", "string", "uint", "uint8",
