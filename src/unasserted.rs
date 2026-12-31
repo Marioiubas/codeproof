@@ -25,6 +25,7 @@ impl Unasserted {
     pub(crate) fn read(&mut self, line: &str) {
         // pytest's own warning, not what a test prints.
         self.python |= line.contains("PytestConfigWarning: ASSERTIONS ARE NOT EXECUTED");
+        let runs = "Starting |Running unittests|Running tests|Running benches";
         // "Finished `release` profile [optimized]", before 1.80 without the
         // quotes. What is only built runs no test.
         if let Some(rest) = line.strip_prefix("Finished ")
@@ -32,14 +33,7 @@ impl Unasserted {
         {
             let name = rest.split_whitespace().next().unwrap_or_default();
             self.built = Some(name.trim_matches('`').to_string());
-        } else if self.profiles.len() < 100
-            && (line.starts_with("Starting ")
-                || line.strip_prefix("Running ").is_some_and(|l| {
-                    ["unittests", "tests", "benches"]
-                        .iter()
-                        .any(|of| l.starts_with(of))
-                }))
-        {
+        } else if self.profiles.len() < 100 && runs.split('|').any(|r| line.starts_with(r)) {
             self.profiles.extend(self.built.clone());
         }
     }

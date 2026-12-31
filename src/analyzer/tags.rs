@@ -1338,10 +1338,10 @@ pub fn lost_tests_notes(
 ) -> anyhow::Result<Vec<String>> {
     let commit = crate::git::resolve_base(root, base)?;
     let excludes = super::build_exclude_globset(&config.project.exclude)?;
-    let changed = crate::git_diff::changed_files(root, base)?;
-    let mut changed: BTreeSet<String> = changed.into_iter().collect();
     let language = |p: &str| Language::from_path(std::path::Path::new(p));
-    changed.retain(|p| !excludes.is_match(p) && language(p).is_some());
+    let changed = crate::git_diff::changed_files(root, base)?.into_iter();
+    let read = |p: &String| !excludes.is_match(p) && language(p).is_some();
+    let changed: BTreeSet<String> = changed.filter(read).collect();
     let asked: Vec<&str> = changed.iter().map(String::as_str).collect();
     let earlier = crate::earlier::Earlier::read(root, &commit, &asked)?;
     let read = |p: &&str| {

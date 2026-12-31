@@ -174,8 +174,9 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let unsure_output = lines_of(&analyses, |a| &a.unsure_output);
     let unread_checks = lines_of(&analyses, |a| &a.unread_checks);
     let only_debug = lines_of(&analyses, |a| &a.only_debug);
+    let dir_of = |file: &str| Path::new(file).parent().map(Path::to_path_buf);
     let main_of =
-        |a: &crate::model::FileAnalysis| Some((dir_of(&a.path), (a.path.clone(), a.unsure_main?)));
+        |a: &crate::model::FileAnalysis| Some((dir_of(&a.path)?, (a.path.clone(), a.unsure_main?)));
     let unsure_mains = analyses.iter().filter_map(main_of).collect();
     let of = |a: &crate::model::FileAnalysis| {
         let of = a
@@ -1162,22 +1163,15 @@ fn by_plain_assert(
         let lines: Vec<&str> = text.lines().collect();
         let others = |l: &&str| {
             let code = l.split('#').next().unwrap_or_default();
-            let words = [".assert", "raises(", "raise ", "fail("];
-            words.iter().any(|w| code.contains(w))
+            let ways = [".assert", "raises(", "raise ", "fail("];
+            ways.iter().any(|w| code.contains(w))
         };
-        for t in &a.tests {
-            let own = lines.get(t.line.saturating_sub(1)..t.end_line.min(lines.len()));
-            if !own.unwrap_or_default().iter().any(others) {
-                out.insert((t.file.clone(), t.line));
-            }
-        }
+        let own = |t: &TestCase| lines.get(t.line.saturating_sub(1)..t.end_line.min(lines.len()));
+        let plain = |t: &&TestCase| !own(t).unwrap_or_default().iter().any(others);
+        let plain = a.tests.iter().filter(plain);
+        out.extend(plain.map(|t| (t.file.clone(), t.line)));
     }
     out
-}
-
-/// The directory of a file of the project.
-fn dir_of(path: &str) -> String {
-    path.rsplit_once('/').map_or("", |(dir, _)| dir).to_string()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1430,7 +1424,7 @@ struct Beside<'a> {
     only_debug: BTreeSet<(String, usize)>,
     /// By the directory of a Go package: its `TestMain`, if that may let a
     /// failure pass.
-    unsure_mains: BTreeMap<String, (String, usize)>,
+    unsure_mains: BTreeMap<PathBuf, (String, usize)>,
     /// The tests of Python whose assertions the run leaves out, and whether it
     /// does so with `debug_assert` in Rust.
     unasserted: BTreeSet<(String, usize)>,
@@ -2290,14 +2284,10 @@ fn evaluate_single_requirement(
             ));
         }
         if only_debug(t) {
-            let so = match beside.no_debug_asserts {
-                true => {
-                    "which this run seems to be built without, so a result of it earns no more than the evidence level `traced`"
-                }
-                false => {
-                    "which does nothing in a build without debug assertions (`--release`, `debug-assertions = false`)"
-                }
-            };
+            let mut so = "which does nothing in a build without debug assertions (`--release`, `debug-assertions = false`)";
+            if beside.no_debug_asserts {
+                so = "which this run seems to be built without, so a result of it earns no more than the evidence level `traced`";
+            }
             limitations.push(format!(
                 "{} ({}:{}) checks only by `debug_assert`, {so}. Use `assert!` or `assert_eq!` in tests.",
                 t.name, t.file, t.line
@@ -2318,12 +2308,10 @@ fn evaluate_single_requirement(
     }
 
     // Where each test has a result of its own, that says it.
-    let dirs: BTreeSet<String> = active_tests
-        .iter()
-        .filter(|t| !per_test_confirmed && t.file.ends_with(".go"))
-        .map(|t| dir_of(&t.file))
-        .collect();
-    for (file, line) in dirs.iter().filter_map(|d| beside.unsure_mains.get(d)) {
+    let go = active_tests.iter().filter(|t| t.file.ends_with(".go"));
+    let mut dirs: BTreeSet<&Path> = go.filter_map(|t| Path::new(&t.file).parent()).collect();
+    dirs.retain(|_| !per_test_confirmed);
+    for (file, line) in dirs.iter().filter_map(|d| beside.unsure_mains.get(*d)) {
         limitations.push(format!(
             "`TestMain` ({file}:{line}) may end with 0 although a test failed: CodeProof cannot tell whether what it does with the result of `m.Run` always ends otherwise. End it with `os.Exit(m.Run())`, or run `go test -v`, whose output names each test."
         ));

@@ -1054,9 +1054,8 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             let unbound = codeproof::analyzer::unbound_tags(&scan.files, &scan.tests);
             let root = codeproof::verifier::resolve_project_root(&path)?;
             if let Some(base) = &diff {
-                for note in
-                    codeproof::analyzer::lost_tests_notes(&root, &scan.config, &scan.tests, base)?
-                {
+                use codeproof::analyzer::lost_tests_notes;
+                for note in lost_tests_notes(&root, &scan.config, &scan.tests, base)? {
                     note!("note: {}", term::sanitize(&note));
                 }
             }
