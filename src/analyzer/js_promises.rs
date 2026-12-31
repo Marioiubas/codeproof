@@ -28,6 +28,8 @@ fn is_closure(n: Node<'_>) -> bool {
 /// binds or sets the name (a parameter, another function) may be what is meant.
 pub(crate) fn promising(root: Node<'_>, source: &str) -> BTreeSet<String> {
     let (mut found, mut other) = (BTreeSet::new(), BTreeSet::new());
+    // What it gives to others under a name, which may be that of its own function.
+    let mut given = BTreeSet::new();
     if !source.contains("async") {
         return found;
     }
@@ -57,7 +59,7 @@ pub(crate) fn promising(root: Node<'_>, source: &str) -> BTreeSet<String> {
                 let name = to.strip_prefix("module.").unwrap_or(to);
                 match name.strip_prefix("exports.").filter(|_| value.is_some()) {
                     Some(name) => {
-                        note(name.to_string(), true);
+                        given.insert(name.to_string());
                         return Visit::Descend;
                     }
                     None => (field("left"), false),
@@ -89,6 +91,7 @@ pub(crate) fn promising(root: Node<'_>, source: &str) -> BTreeSet<String> {
         }
         Visit::Descend
     });
+    found.extend(given);
     let of = |n: &str| n.split('.').next().unwrap_or("").to_string();
     found.retain(|n| !other.contains(n) && (!n.contains('.') || !other.contains(&of(n))));
     found

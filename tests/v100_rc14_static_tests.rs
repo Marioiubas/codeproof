@@ -1273,6 +1273,39 @@ fn a_promise_is_truthy_whatever_it_gives() {
         head,
         &borrowed(&after("", table, &wrap)),
     );
+    // A name that the file exports as well is still its own function.
+    let head = format!("{NODE_HEAD}async function load(n) {{ return price(n); }}\n");
+    let table: &[(&str, Want, &str)] = &[
+        ("own_alone", ALWAYS, "assert.doesNotThrow(() => load(1));"),
+        (
+            "own_exported",
+            ALWAYS,
+            "exports.load = async (n) => load(n);\nassert.doesNotThrow(() => load(1));",
+        ),
+        (
+            "own_exported_of_module",
+            ALWAYS,
+            "module.exports.load = async (n) => load(n);\nassert.ok(load(1));",
+        ),
+        (
+            "own_awaited",
+            Quiet,
+            "exports.load = async (n) => load(n);\nassert.equal(await load(1), 2);",
+        ),
+        (
+            "exported_beside_plain",
+            // The test's own, but no promise.
+            Is("disconnected_assertion"),
+            "const twice = (n) => n * 2;\nexports.twice = async (n) => load(n);\nassert.ok(twice(1));",
+        ),
+    ];
+    let async_test = |t: &str| format!("test('x', async () => {{\n{t}\n}});\n");
+    judge(
+        NODE,
+        "test/{}.test.js",
+        &head,
+        &borrowed(&after("", table, &async_test)),
+    );
 }
 
 // `raise NotImplementedError("not yet implemented")` was no placeholder while "not
@@ -1509,6 +1542,21 @@ fn unwritten_code_is_known_by_what_it_says_in_every_language() {
             "of_a_subclass.ts",
             "export class B {\n  f() {\n    throw new Error('to be implemented by a subclass');\n  }\n}\n",
             false,
+        ),
+        (
+            "of_the_subclass.ts",
+            "export class B {\n  f() {\n    throw new Error('To be implemented by the subclass');\n  }\n}\n",
+            false,
+        ),
+        (
+            "Derived.java",
+            "class Derived {\n  int f() {\n    throw new IllegalStateException(\"to be implemented in all derived classes\");\n  }\n}\n",
+            false,
+        ),
+        (
+            "class_of_2025.py",
+            "def f(a):\n    raise ValueError(\"to be implemented by the class of 2025\")\n",
+            true,
         ),
         (
             "known_guarded.rb",

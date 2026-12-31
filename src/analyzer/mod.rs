@@ -4045,19 +4045,39 @@ fn says_stub(lower: &str) -> bool {
 /// by one of the `first` of [`UNWRITTEN`] wherever it stands. The others are
 /// said of one case as well (`mode b is not yet implemented`), so that they
 /// count only if that is the `whole` of a function; and what is `to be
-/// implemented by subclasses` is left to them.
+/// implemented by subclasses` is [left to them](is_for_subclasses).
 pub(crate) fn is_unwritten(lower: &str, first: usize, whole: impl Fn() -> bool) -> bool {
     let (first, others) = UNWRITTEN.split_at(first);
-    let left = ["by ", "in ", "by a ", "in a "].map(|w| format!(" {w}subclass"));
     let said = |p: &&str| {
         let mut at = lower
             .match_indices(*p)
             .map(|(at, _)| &lower[at + p.len()..]);
-        at.any(|after| !left.iter().any(|l| after.starts_with(l)))
+        at.any(|after| !is_for_subclasses(after))
     };
     first.iter().any(|p| lower.contains(p))
         || says_implement_me(lower)
         || others.iter().any(said) && whole()
+}
+
+/// Whether `after`, in lower case, goes on with `by subclasses`, `in the derived
+/// class` or the like.
+fn is_for_subclasses(after: &str) -> bool {
+    let mut words = after.split_whitespace();
+    if !after.starts_with(' ') || !matches!(words.next(), Some("by" | "in")) {
+        return false;
+    }
+    let mut kind = false;
+    for w in words {
+        match w {
+            "a" | "an" | "the" | "each" | "every" | "any" | "all" | "its" => {}
+            "child" | "derived" | "inheriting" | "concrete" | "extending" => kind = true,
+            _ => {
+                let of = ["subclass", "sub-class"].iter().any(|s| w.starts_with(s));
+                return of || kind && w.starts_with("class");
+            }
+        }
+    }
+    false
 }
 
 /// Whether `n`, a throw or a panic, says that the code around it is not
