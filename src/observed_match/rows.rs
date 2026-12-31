@@ -535,7 +535,14 @@ impl<'a, 't> Rows<'a, 't> {
                         continue;
                     };
                     let of = dot.checked_sub(1).map(|last| match self.root(last) {
-                        None if self.sign(last) == Some(']') => Origin::Each(self.pairs[last], dot),
+                        None if self.sign(last) == Some(']') => {
+                            let from = self.pairs[last];
+                            // `(await load())['a']` takes a part of something.
+                            match from.checked_sub(1).and_then(|b| self.sign(b)) {
+                                Some(')' | ']' | '.') => Origin::Unknown,
+                                _ => Origin::Each(from, dot),
+                            }
+                        }
                         from => from.map_or(Origin::Unknown, |from| Origin::Each(from, dot)),
                     });
                     self.read_function(i + 2, of.unwrap_or(Origin::Unknown), false);
@@ -1022,9 +1029,42 @@ pub(super) fn body_after(tokens: &[Token<'_>], open: usize, close: usize) -> Opt
             let is = !matches!(*w, "if" | "for" | "await" | "while" | "switch" | "with");
             is.then_some(close + 1)
         }
+        Token::Sign(':') if is_named_function(tokens, open) => after_type(tokens, close + 2),
         Token::Sign(':') => (close + 2..close + 18)
             .take_while(|&at| !matches!(tokens.get(at), Some(Token::Sign(';' | ',' | ')' | '='))))
             .find_map(begins),
         _ => begins(close + 1),
     }
+}
+
+/// Whether `function (` or `function run(` stands here.
+fn is_named_function(tokens: &[Token<'_>], open: usize) -> bool {
+    let is = |n: usize| open.checked_sub(n).map(|b| &tokens[b]) == Some(&Token::Word("function"));
+    is(1) || is(2)
+}
+
+/// Where the body begins behind the type that a function gives back:
+/// `Record<string, number> {`, `{ a: number } {`.
+fn after_type(tokens: &[Token<'_>], from: usize) -> Option<usize> {
+    let mut open = 0usize;
+    for (at, t) in tokens.iter().enumerate().skip(from) {
+        match t {
+            // Behind these, it is a part of the type.
+            Token::Sign('{')
+                if open == 0
+                    && !matches!(
+                        tokens[at - 1],
+                        Token::Sign(':' | '|' | '&' | '<' | ',' | '?' | '\u{21d2}')
+                    ) =>
+            {
+                return Some(at);
+            }
+            Token::Sign('(' | '[' | '{') => open += 1,
+            Token::Sign(')' | ']' | '}') => open = open.checked_sub(1)?,
+            Token::Sign(';') if open == 0 => return None,
+            Token::Word("function") => return None,
+            _ => {}
+        }
+    }
+    None
 }

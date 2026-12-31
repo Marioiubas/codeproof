@@ -2045,7 +2045,11 @@ impl<'a, 't> Values<'a, 't> {
                 Token::Sign('(' | '[' | '{') => open.push(i),
                 Token::Sign(')' | ']' | '}') => {
                     last = (open.pop().unwrap_or(i), i);
-                    if *t == Token::Sign(')') && body_after(tokens, last.0, i).is_some() {
+                    // `declare function add(title: string): void;` has no body.
+                    let named =
+                        (1..3).any(|n| last.0.checked_sub(n).and_then(word) == Some("function"));
+                    if *t == Token::Sign(')') && (named || body_after(tokens, last.0, i).is_some())
+                    {
                         self.bound.extend((last.0..i).filter_map(word));
                     }
                 }

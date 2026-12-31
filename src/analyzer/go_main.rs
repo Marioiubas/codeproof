@@ -164,6 +164,8 @@ struct Live<'t, 's> {
     /// and whether one gets something else after that.
     results: HashSet<&'s str>,
     is_remade: bool,
+    /// Those that any `x.Run()` gives one, which may be `m`'s.
+    ran: HashSet<&'s str>,
     /// The new variables among them that `m.Run()` itself is given to.
     given: HashSet<&'s str>,
     /// Each `os.Exit`, and whether it is deferred.
@@ -330,7 +332,9 @@ impl<'t, 's> Live<'t, 's> {
             ">=" | "==" => 2,
             _ => return false,
         };
-        self.results.contains(name.trim()) && digits.trim().parse::<u32>().is_ok_and(|n| n >= least)
+        let name = name.trim();
+        (self.results.contains(name) || self.ran.contains(name))
+            && digits.trim().parse::<u32>().is_ok_and(|n| n >= least)
     }
 
     /// `code := m.Run()`, `_ = code`, `run := func() { … }`.
@@ -381,6 +385,9 @@ impl<'t, 's> Live<'t, 's> {
                         self.bare.insert(value.id());
                     } else {
                         self.bound.insert(value.id(), name);
+                        if node_text(value, source).ends_with(".Run()") {
+                            self.ran.insert(name);
+                        }
                     }
                 }
                 open.push(value);

@@ -126,6 +126,11 @@ const CHANGED: &[&str] = &[
     "ROWS\nArray.prototype.splice.call(rows, 0, 1, { name: 'TITLE' });\nLOOP",
     "const rows = [{ of: { name: 'a' } }];\nrows[0].of = { name: 'TITLE' };\nfor (const r of rows) test(r.of.name, BODY);",
     "const rows = [{ x: 'a' }];\nfor (const { name = 'TITLE' } of rows) test(name, BODY);",
+    "const m = { a: ['TITLE'] };\n(m)['a'].forEach((name) => test(name, BODY));",
+    "const m = { a: ['TITLE'] };\nm?.['a'].forEach((name) => test(name, BODY));",
+    "(async () => { const load = async () => ({ a: ['TITLE'] });\n(await load())['a'].forEach((name) => test(name, BODY)); })();",
+    "[['a'], ['TITLE']][1].forEach((name) => test(name, BODY));",
+    "const g = [['TITLE']];\n(g)[0].forEach((name) => test(name, BODY));",
 ];
 
 /// What can stand before a change of a list, and looks like a tag, a type or a
@@ -277,6 +282,41 @@ const WITH_THE_NAME: &[&str] = &[
     "const el = () => { return <Badge.Big on code={code} data-key={key}>x</Badge.Big>; };",
     "render(<Badge label=\"x\" code={code} key={key}><b code=\"1\">x</b></Badge>);",
 ];
+
+// A constant's title was taken for that of a parameter with its name where the
+// type after the brackets was not read to its end.
+// @req(CP-80)
+#[test]
+fn a_parameter_hides_a_constant_whatever_the_function_gives_back() {
+    let types = [
+        "",
+        ": void",
+        ": Record<string, number>",
+        ": Map<string, number>",
+        ": Promise<[number, string]>",
+        ": (number | string)[]",
+        ": (a: number) => void",
+        ": { a: number, b: number }",
+        ": { a: number; b: () => void } | null",
+        ": Promise<{ a: number }>",
+        ": Array<{ a: number }> & { b: 1 }",
+        ": 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g' | 'h' | 'i' | 'j' | 'k'",
+    ];
+    for of in types {
+        for (before, name) in [("function ", "add"), ("const add = function ", "")] {
+            let code = format!(
+                "const title = 'a';\nrefund(title);\n{before}{name}(title: string){of} {{ test(title, BODY); return null as any; }}\nadd('TITLE');"
+            );
+            let (is, _) = judge_in("ts", &code);
+            assert_ne!(is, Observation::Passed, "{code}");
+        }
+        // Nothing hides it here.
+        let code = format!(
+            "const title = 'a';\nfunction add(other: string){of} {{ test(title, BODY); return null as any; }}\nadd('x');"
+        );
+        assert_eq!(judge_in("ts", &code).0, Observation::Passed, "{code}");
+    }
+}
 
 // The rows of a list were looked up by its name across the file: without
 // regard to a parameter of that name, to a function that got the list, and to
@@ -529,6 +569,8 @@ fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
                 "code := m.Run(); if code != 0 { fmt.Println(\"failed\") }; os.Exit(0)",
                 "code := m.Run(); if code != 0 { log.Printf(\"failed: %d\", code) }; os.Exit(0)",
                 "code := m.Run(); if code > 0 { println(\"x\") }; os.Exit(0)",
+                "n := other.Run(); code := m.Run(); if n > 1 { os.Exit(code) }; os.Exit(0)",
+                "n := other.Run(); code := m.Run(); if n == 2 { note(code) }; os.Exit(0)",
                 "code := m.Run(); if 0 < code { println(\"x\") }; os.Exit(0)",
                 "if m.Run() == 0 { println(\"ok\") } else { println(\"bad\") }; os.Exit(0)",
                 "if m.Run() == 0 { os.Exit(0) } else { println(\"bad\") }; os.Exit(0)",
