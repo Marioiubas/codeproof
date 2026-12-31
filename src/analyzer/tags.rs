@@ -1328,8 +1328,8 @@ pub fn unbound_tags_notes(tags: &[UnboundTag]) -> Vec<String> {
 }
 
 /// What to say of the requirements that the change since `base` leaves with
-/// fewer tagged tests: one is deleted, or its file has a name that no runner
-/// takes. The others may still pass. `tests` are those there are now.
+/// fewer tagged tests: one is deleted, or lost its tag. The others may still
+/// pass. `tests` are those there are now.
 pub fn lost_tests_notes(
     root: &std::path::Path,
     config: &crate::config::CodeProofConfig,
@@ -1365,12 +1365,18 @@ pub fn lost_tests_notes(
             of.entry(id).or_default()[at].insert(format!("{} ({})", t.name, t.file));
         }
     }
-    of.retain(|_, [was, now]| now.len() < was.len());
+    // One that the change retires as well needs none.
+    let is_kept = |id: &String| {
+        config.requirements.iter().any(|r| r.id == *id)
+            || tests.iter().any(|t| t.requirement_ids.contains(id))
+    };
+    of.retain(|id, [was, now]| now.len() < was.len() && is_kept(id));
     let note = |(id, [was, now]): (&String, [BTreeSet<String>; 2])| {
         let gone: Vec<&str> = was.difference(&now).map(String::as_str).collect();
         format!(
-            "this change leaves {id} with fewer tests: {} is no test of it any more. If it belongs to {id}, restore it, or give its file a name that the test runner takes",
-            gone.join(", ")
+            "this change leaves {id} with fewer tests: {} no longer {}. If {id} still needs what was checked there, restore it",
+            gone.join(", "),
+            if gone.len() == 1 { "counts" } else { "count" }
         )
     };
     Ok(of.into_iter().map(note).collect())
