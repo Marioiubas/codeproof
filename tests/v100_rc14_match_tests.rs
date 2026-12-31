@@ -548,6 +548,43 @@ fn a_test_that_checks_only_by_debug_assertions_is_remarked() {
             false,
             off,
         ),
+        // What another command builds, and debug assertions that are asked for.
+        (
+            "true cargo build --release && sh bin/cargo test",
+            "",
+            "",
+            quiet.into(),
+            &only,
+            true,
+            says,
+        ),
+        (
+            "cat out.txt",
+            "",
+            "",
+            format!("    Finished {release} target(s) in 0.23s\n{}", out(dev)),
+            &only,
+            true,
+            says,
+        ),
+        (
+            "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true sh bin/cargo test --release",
+            "",
+            "",
+            out(release),
+            &only,
+            true,
+            says,
+        ),
+        (
+            "sh bin/cargo test --release --config profile.release.debug-assertions=true",
+            "",
+            "",
+            out(release),
+            &only,
+            true,
+            says,
+        ),
         ("cat out.txt", "", "", out(release), &plain, true, None),
         ("cat out.txt", "", "", out(release), &both, true, None),
     ] {
@@ -596,6 +633,17 @@ fn a_run_that_executes_no_assertion_tests_nothing() {
     assert!(said.contains("Run it without `python -O`"), "{said}");
     let (level, said) = verified("sh bin/pytest -v", &files, &out(plain));
     assert_eq!(level, "tested", "{said}");
+    // A check that is no `assert` is made, too; and a test may print the same.
+    let unit = "import unittest\nfrom pay import refund\n\n\nclass Pay(unittest.TestCase):\n    # @req(A-1)\n    def test_refund(self):\n        self.assertEqual(refund(9, 5), 4)\n";
+    let ran = out(warned).replace("::test_refund", "::Pay::test_refund");
+    let (level, said) = verified("sh bin/pytest -v", &[files[0], ("test_pay.py", unit)], &ran);
+    assert_eq!(level, "tested", "{said}");
+    let printed = format!(
+        "ASSERTIONS ARE NOT EXECUTED and FAILING TESTS WILL PASS\n{}",
+        out(plain)
+    );
+    let (level, said) = verified("sh bin/pytest -v", &files, &printed);
+    assert_eq!(level, "tested", "{said}");
 }
 
 // Where a requirement has two tests, a change can delete one, or rename its
@@ -634,6 +682,18 @@ fn a_tagged_test_that_a_change_takes_away_is_noted() {
     );
     write(root, "pay.py", "def refund(a, b):\n    return a - b\n");
     let (first, second) = ("tests/test_a.py", "tests/test_b.py");
+    let noted = || {
+        let run = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+            .args(["scan", ".", "--diff", "HEAD"])
+            .current_dir(root)
+            .env("CODEPROOF_CACHE_DIR", root.join(".git/cache"))
+            .env("CODEPROOF_NO_CACHE", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stderr);
+        let note = said.lines().find(|l| l.contains("with fewer tests"));
+        note.map(str::to_string)
+    };
     // What the change leaves of the second file, and what is said.
     for (path, text, want) in [
         (second, Some(test("test_b")), None),
@@ -660,20 +720,28 @@ fn a_tagged_test_that_a_change_takes_away_is_noted() {
             write(root, path, text);
         }
         git(&["add", "-A"]);
-        let run = Command::new(env!("CARGO_BIN_EXE_codeproof"))
-            .args(["scan", ".", "--diff", "HEAD"])
-            .current_dir(root)
-            .env("CODEPROOF_CACHE_DIR", root.join(".git/cache"))
-            .env("CODEPROOF_NO_CACHE", "1")
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&run.stderr);
-        let note = said.lines().find(|l| l.contains("with fewer tests"));
+        let note = noted();
         match want {
-            Some(want) => assert!(note.is_some_and(|n| n.contains(want)), "{path}: {said}"),
-            None => assert_eq!(note, None, "{path}: {said}"),
+            Some(want) => assert!(
+                note.as_ref().is_some_and(|n| n.contains(want)),
+                "{path}: {note:?}"
+            ),
+            None => assert_eq!(note, None, "{path}"),
         }
         let _ = std::fs::remove_file(root.join(path));
         git(&["checkout", "-q", "HEAD", "--", "."]);
     }
+    let two = format!("{}\n\n{}", test("test_b"), test("test_c"));
+    write(root, second, &two);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "base"]);
+    std::fs::remove_file(root.join(second)).unwrap();
+    git(&["add", "-A"]);
+    let note = noted().expect("a note");
+    let both = "test_b (tests/test_b.py), test_c (tests/test_b.py) no longer count.";
+    assert!(note.contains(both), "{note}");
+    // A requirement that nothing names any more is retired.
+    std::fs::remove_file(root.join(first)).unwrap();
+    git(&["add", "-A"]);
+    assert_eq!(noted(), None);
 }
