@@ -469,9 +469,10 @@ fn string_literals(text: &str) -> Vec<&str> {
 /// - `TODO`, `FIXME`, `TBD` or `XXX` written in capitals as a word;
 /// - a message that is only `todo`, `stub`, `placeholder` or `fixme`, or
 ///   starts with one followed by `:` (`"todo: wire up"`);
-/// - what [`super::says_unwritten`] knows (unless `generic` is false, for
+/// - what [`super::is_unwritten`] knows (unless `generic` is false, for
 ///   messages built by interpolation in abstract dispatch).
-pub(crate) fn is_placeholder_message(text: &str, generic: bool) -> bool {
+pub(crate) fn is_placeholder_message(n: Node<'_>, source: &str, generic: bool) -> bool {
+    let text = node_text(n, source);
     string_literals(text).into_iter().any(|lit| {
         let words = lit.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
         if words
@@ -487,7 +488,7 @@ pub(crate) fn is_placeholder_message(text: &str, generic: bool) -> bool {
                 return true;
             }
         }
-        generic && super::says_unwritten(&lower)
+        generic && super::is_unwritten(&lower, &|| super::is_whole_body(n))
     })
 }
 

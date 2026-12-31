@@ -202,8 +202,7 @@ fn walk<'t>(
         }
         "throw_statement" => {
             if !is_test_file
-                && (super::is_unwritten_failure(node, source)
-                    || is_bare_stub(node, &ctx.links, source))
+                && (super::is_unwritten_failure(node, source) || is_bare_stub(node, source))
             {
                 out.findings.push(make_finding(
                     FindingKind::PlaceholderImpl,
@@ -1066,40 +1065,17 @@ fn js_assertions_at<'t>(
     (count, true)
 }
 
-/// `throw new NotImplementedError()` as all that a function does. In a class
-/// that is there to be extended the method is left to those that do.
-fn is_bare_stub<'t>(throw: Node<'t>, links: &crate::walk::Links<'t>, source: &str) -> bool {
-    let made = throw
-        .named_child(0)
-        .filter(|n| n.kind() == "new_expression");
-    let class = made.and_then(|n| n.child_by_field_name("constructor"));
-    let class = class.map_or("", |c| node_text(c, source));
-    let given = made.and_then(|n| n.child_by_field_name("arguments"));
-    if !matches!(
-        class.rsplit('.').next(),
+/// `throw new NotImplementedError()` as all that a function does. That of a
+/// class may be left to those that extend it, in whatever file.
+fn is_bare_stub(throw: Node<'_>, source: &str) -> bool {
+    let thrown = node_text(throw, source).trim_start_matches("throw").trim();
+    let thrown = thrown.trim_end_matches(';').strip_suffix("()");
+    let class = thrown.and_then(|t| t.strip_prefix("new "));
+    let class = class.and_then(|c| c.rsplit('.').next()).map(str::trim);
+    matches!(
+        class,
         Some("NotImplementedError" | "NotImplementedException")
-    ) || given.is_some_and(|a| a.named_child_count() > 0)
-        || !super::is_whole_body(throw)
-    {
-        return false;
-    }
-    let mut cur = links.parent(throw);
-    while let Some(p) = cur {
-        if matches!(
-            p.kind(),
-            "class_declaration" | "abstract_class_declaration" | "class"
-        ) {
-            let name = p.child_by_field_name("name");
-            let name = name.map_or("", |n| node_text(n, source));
-            return p.kind() == "class_declaration"
-                && !["Abstract", "Base", "Interface"]
-                    .iter()
-                    .any(|w| name.contains(w))
-                && !source.contains(&format!("extends {name}"));
-        }
-        cur = links.parent(p);
-    }
-    true
+    ) && super::does_only(throw).is_some_and(|f| f.kind() != "method_definition")
 }
 
 /// What is said of an assertion that holds for a promise whatever it gives.

@@ -4019,77 +4019,98 @@ pub(crate) fn is_pure_repeat(operand: &str) -> bool {
 }
 
 /// How code says that it is not written yet: the one list for every language.
-const UNWRITTEN: [&str; 6] = [
-    "not implemented",
-    "unimplemented",
-    "not yet implemented",
-    "not currently implemented",
-    "not been implemented",
-    "to be implemented",
+/// What is not marked is said of one case as well (`mode b is not yet
+/// implemented`), so that it counts only as all that a function does.
+const UNWRITTEN: [(&str, bool); 6] = [
+    ("not implemented", true),
+    ("unimplemented", true),
+    ("not yet implemented", false),
+    ("not currently implemented", false),
+    ("not been implemented", false),
+    ("to be implemented", false),
 ];
 
-/// Whether `lower`, in lower case, has one of [`UNWRITTEN`]. What is `to be
-/// implemented by subclasses` is left to them.
-pub(crate) fn says_unwritten(lower: &str) -> bool {
+/// Whether `lower`, in lower case, has one of [`UNWRITTEN`]: of all, or of the
+/// marked ones. What is `to be implemented by subclasses` is left to them.
+pub(crate) fn says_unwritten(lower: &str, all: bool) -> bool {
     let left_to_others = |after: &str| after.starts_with(" by ") || after.starts_with(" in ");
-    let mut said = UNWRITTEN.iter().flat_map(|p| lower.match_indices(p));
+    let of = UNWRITTEN.iter().filter(|(_, marked)| all || *marked);
+    let mut said = of.flat_map(|(p, _)| lower.match_indices(p));
     said.any(|(at, p)| !left_to_others(&lower[at + p.len()..])) || says_implement_me(lower)
 }
 
 pub(crate) fn contains_placeholder_phrase(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
+    names_a_stub(&text.to_ascii_lowercase(), &|| true)
+}
+
+fn names_a_stub(lower: &str, whole: &dyn Fn() -> bool) -> bool {
     let words = ["todo", "stub", "placeholder"];
-    words.iter().any(|w| lower.contains(w)) || says_unwritten(&lower)
+    words.iter().any(|w| lower.contains(w)) || is_unwritten(lower, whole)
+}
+
+/// Whether `lower`, of a failure that is all that a function does if `whole`,
+/// says that the code around it is not written.
+pub(crate) fn is_unwritten(lower: &str, whole: &dyn Fn() -> bool) -> bool {
+    says_unwritten(lower, false) || says_unwritten(lower, true) && whole()
 }
 
 /// Whether `n`, a throw or a panic, says that the code around it is not
-/// written. `mode b is not yet implemented` under a condition refuses one case
-/// of code that is; as all that a function does it is a stub.
+/// written.
 pub(crate) fn is_unwritten_failure(n: Node<'_>, source: &str) -> bool {
-    let text = node_text(n, source);
-    let plain = [
-        "not implemented",
-        "unimplemented",
-        "todo",
-        "stub",
-        "placeholder",
-    ];
-    let lower = text.to_ascii_lowercase();
-    contains_placeholder_phrase(text)
-        && (plain.iter().any(|p| lower.contains(p))
-            || says_implement_me(&lower)
-            || is_whole_body(n))
+    let lower = node_text(n, source).to_ascii_lowercase();
+    names_a_stub(&lower, &|| is_whole_body(n))
 }
 
-/// Whether `n` is all that the function around it does.
-pub(crate) fn is_whole_body(n: Node<'_>) -> bool {
+fn is_whole_body(n: Node<'_>) -> bool {
+    does_only(n).is_some()
+}
+
+/// The function whose body is no more than `n`: a method too, or a closure that
+/// a variable names. One that is given to a call or stands in a table is a case.
+pub(crate) fn does_only(n: Node<'_>) -> Option<Node<'_>> {
     let mut n = n;
     while let Some(p) = n.parent() {
-        let others = named_children_but_comments(p).any(|c| c.id() != n.id());
-        match p.kind() {
+        let kind = p.kind();
+        let block = matches!(
+            kind,
             "expression_statement"
-            | "statement_list"
-            | "block"
-            | "statement_block"
-            | "constructor_body"
-                if !others => {}
-            _ => {
-                return p
-                    .child_by_field_name("body")
-                    .is_some_and(|b| b.id() == n.id())
-                    && !p.kind().contains("statement")
-                    && !p.kind().contains("loop")
-                    && p.kind() != "while_expression";
+                | "statement_list"
+                | "statements"
+                | "block"
+                | "statement_block"
+                | "constructor_body"
+                | "function_body"
+                | "body_statement"
+                | "arrow_expression_clause"
+        );
+        if block {
+            let mut of = (0..p.named_child_count()).filter_map(|i| p.named_child(i));
+            if of.any(|c| c.id() != n.id() && !c.kind().contains("comment")) {
+                return None;
             }
+        } else if matches!(
+            kind,
+            "arrow_function" | "function_expression" | "closure_expression" | "lambda_expression"
+        ) {
+            let named = ["variable_declarator", "let_declaration"];
+            return p.parent().filter(|v| named.contains(&v.kind()));
+        } else {
+            let is_named = match kind {
+                "method_definition" => p.parent().is_some_and(|o| o.kind() != "object"),
+                "method"
+                | "singleton_method"
+                | "function_item"
+                | "function_declaration"
+                | "local_function_statement"
+                | "method_declaration"
+                | "constructor_declaration" => true,
+                _ => false,
+            };
+            return is_named.then_some(p);
         }
         n = p;
     }
-    false
-}
-
-fn named_children_but_comments(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
-    let all = (0..n.named_child_count()).filter_map(move |i| n.named_child(i));
-    all.filter(|c| !c.kind().contains("comment"))
+    None
 }
 
 /// `implement me`, what GoLand writes into a stub, and not `implement
@@ -4128,19 +4149,11 @@ pub(crate) fn only_says_unwritten(body: Node<'_>, source: &str, makers: &[&str])
     };
     let before: String = before.chars().filter(|c| !c.is_whitespace()).collect();
     let said = said.to_lowercase();
+    let said = said.trim_matches(|c: char| !c.is_alphanumeric());
+    let said = said.trim_end_matches(" yet");
     makers.iter().any(|m| before.ends_with(m))
         && !after.contains('+')
-        && matches!(
-            said.trim_matches(|c: char| !c.is_alphanumeric()),
-            "not implemented"
-                | "not currently implemented"
-                | "to be implemented"
-                | "not yet implemented"
-                | "not implemented yet"
-                | "unimplemented"
-                | "implement me"
-                | "todo"
-        )
+        && (matches!(said, "implement me" | "todo") || UNWRITTEN.iter().any(|(p, _)| *p == said))
 }
 
 /// Classification of one assertion line for CP015.

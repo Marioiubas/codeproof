@@ -529,7 +529,7 @@ fn production_method<'t>(
                 // a placeholder.
                 if let Some((f, None)) = call_parts(n, source)
                     && matches!(f, "raise" | "fail")
-                    && is_unfinished_message(node_text(n, source))
+                    && is_unfinished_message(n, source)
                 {
                     out.findings.push(make_finding(
                         FindingKind::PlaceholderImpl,
@@ -581,10 +581,10 @@ fn production_method<'t>(
 /// A raise that says the work is unfinished (`TODO`, "not implemented
 /// yet"). `NotImplementedError` naming what is unsupported ("has not
 /// implemented a parser for #{format}") is a deliberate dispatch error.
-fn is_unfinished_message(text: &str) -> bool {
+fn is_unfinished_message(n: Node<'_>, source: &str) -> bool {
     // An interpolated message (`"#{kind} is not implemented by #{self.class}"`)
     // is an abstract method's dispatch error, not unfinished work.
-    common::is_placeholder_message(text, !text.contains("#{"))
+    common::is_placeholder_message(n, source, !node_text(n, source).contains("#{"))
 }
 
 /// Helpers this file defines: methods (other than `test_*`) whose body

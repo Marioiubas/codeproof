@@ -896,7 +896,7 @@ fn body_issues(body: Node<'_>, name: &str, source: &str, file: &str, out: &mut F
                 // `NotSupportedException` a deliberate refusal unless its
                 // message says otherwise.
                 if txt.contains("NotImplementedException")
-                    || common::is_placeholder_message(txt, true)
+                    || common::is_placeholder_message(n, source, true)
                 {
                     out.findings.push(make_finding(
                         FindingKind::PlaceholderImpl,
