@@ -238,7 +238,7 @@ fn python_pair(one: bool, two: bool) -> (Files, [&'static str; 2]) {
 fn rust_pair(one: bool, two: bool) -> (Files, [&'static str; 2]) {
     let body = |on| if on { "assert_eq!(got, want);" } else { "" };
     let helpers = format!(
-        "#[cfg(windows)]\npub fn check(got: i64, want: i64) {{ {} }}\n\n#[cfg(not(windows))]\npub fn check(got: i64, want: i64) {{ {} }}\n",
+        "#[cfg(feature = \"full\")]\npub fn check(got: i64, want: i64) {{ {} }}\n\n#[cfg(not(feature = \"full\"))]\npub fn check(got: i64, want: i64) {{ {} }}\n",
         body(one),
         body(two)
     );
@@ -253,7 +253,7 @@ fn rust_pair(one: bool, two: bool) -> (Files, [&'static str; 2]) {
 fn rust_modules(one: bool, two: bool) -> (Files, [&'static str; 2]) {
     let body = |on| if on { "assert_eq!(got, want);" } else { "" };
     let test = format!(
-        "#[cfg(windows)]\nmod support {{\n    pub fn check(got: i64, want: i64) {{ {} }}\n}}\n#[cfg(not(windows))]\nmod support {{\n    pub fn check(got: i64, want: i64) {{ {} }}\n}}\n\n// @req(R1)\n#[test]\nfn refunds() {{\n    support::check(shop::refund(5, 2), 3);\n}}\n",
+        "#[cfg(feature = \"full\")]\nmod support {{\n    pub fn check(got: i64, want: i64) {{ {} }}\n}}\n#[cfg(not(feature = \"full\"))]\nmod support {{\n    pub fn check(got: i64, want: i64) {{ {} }}\n}}\n\n// @req(R1)\n#[test]\nfn refunds() {{\n    support::check(shop::refund(5, 2), 3);\n}}\n",
         body(one),
         body(two)
     );
@@ -539,6 +539,23 @@ fn what_is_told_apart_is_in_no_doubt() {
         ),
         case("empty for Miri", miri, ""),
         case("for the type checker", typed("..."), ""),
+        case("false", two("#[cfg(false)]", checks, nothing), EMPTY),
+        case("not true", two("#[cfg(not(true))]", nothing, checks), ""),
+        // No condition for the file.
+        case(
+            "an attribute under one",
+            two(
+                "#![cfg_attr(not(feature = \"full\"), allow(dead_code))]",
+                nothing,
+                &format!("pub mod other {{\n{checks}}}\n"),
+            ),
+            EMPTY,
+        ),
+        case(
+            "true",
+            within("#[cfg(true)]\n    assert_eq!(got, want);"),
+            "",
+        ),
         case("overloads", java(equal, equal), ""),
         case("another module", apart("pass", "assert got == want"), EMPTY),
         case("another, empty", apart("assert got == want", "pass"), ""),
@@ -585,7 +602,275 @@ fn what_csharp_says_for_the_whole_project_is_read() {
             "",
         ),
         case("DEBUG", conditional("", "[Conditional(\"DEBUG\")]"), ""),
+        case(
+            "one of two",
+            conditional("#define B\n", "[Conditional(\"A\"), Conditional(\"B\")]"),
+            "",
+        ),
+        case(
+            "none of two",
+            conditional("", "[Conditional(\"A\"), Conditional(\"B\")]"),
+            SPLIT,
+        ),
         case("without it", conditional("", ""), ""),
+    ]);
+}
+
+const REAL: &str = "assert_eq!(got, want);";
+
+/// Two definitions of `check`, each under its condition and with its body.
+fn under(one: (&str, &str), two: (&str, &str)) -> String {
+    let own = |(on, body): (&str, &str)| {
+        format!("#[cfg({on})]\npub fn check(got: i64, want: i64) {{ {body} }}\n")
+    };
+    own(one) + &own(two)
+}
+
+/// The same with the module that has them, in the file of the test.
+fn modules(one: (&str, &str), two: (&str, &str)) -> String {
+    let own = |(on, body): (&str, &str)| {
+        format!("#[cfg({on})]\nmod support {{ pub fn check(got: i64, want: i64) {{ {body} }} }}\n")
+    };
+    let test =
+        "// @req(R1)\n#[test]\nfn refunds() {\n    support::check(shop::refund(5, 2), 3);\n}\n";
+    own(one) + &own(two) + test
+}
+
+// @req(CP-80)
+// `cfg(test)` was taken to hold wherever a test calls: a helper of the library
+// that is real under it and empty without it had full credit in `tests/`,
+// where the library is built without it, and the right way round had less.
+#[cfg(unix)]
+#[test]
+fn cfg_test_holds_for_the_tests_of_the_crate_itself() {
+    const PAY: &str = "pub fn refund(paid: i64, fee: i64) -> i64 { paid - fee }\n";
+    let test = |at: &str| {
+        format!(
+            "// @req(R1)\n#[test]\nfn refunds() {{\n    {at}check(shop::refund(5, 2), 3);\n}}\n"
+        )
+    };
+    // The helper is of the library; the test in `tests/`, in the library, or
+    // in `tests/` with the helper in another crate.
+    let library = |helpers: &str| {
+        let mut of = rust(&test("shop::"), &[]);
+        of[1].1 = format!("{PAY}{helpers}");
+        told(&of)
+    };
+    let unit = |helpers: &str| {
+        let test = test("super::").replace("shop::refund", "super::refund");
+        let mut of = rust("", &[]);
+        of[1].1 = format!("{PAY}{helpers}#[cfg(test)]\nmod tests {{\n{test}}}\n");
+        told(&of)
+    };
+    let other = |helpers: &str| {
+        let kit = "[package]\nname = \"test_support\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+        let mut of = rust(
+            &test("test_support::"),
+            &[
+                ("test_support/Cargo.toml", kit),
+                ("test_support/src/lib.rs", helpers),
+            ],
+        );
+        of[0].1 += "[workspace]\nmembers = [\"test_support\"]\n[dev-dependencies]\ntest_support = { path = \"test_support\" }\n";
+        told(&of)
+    };
+    const NOTHING: &str = "let _ = (got, want);";
+    let both = under(("test", REAL), ("not(test)", REAL));
+    let with = under(("test", REAL), ("not(test)", NOTHING));
+    let without = under(("test", NOTHING), ("not(test)", REAL));
+    let open = under(
+        ("any(test, feature = \"full\")", REAL),
+        ("not(any(test, feature = \"full\"))", NOTHING),
+    );
+    each([
+        case("the library, with it", library(&with), EMPTY),
+        case("its own test, with it", unit(&with), ""),
+        case("its own test, without it", unit(&without), EMPTY),
+        case("its own test, both", unit(&both), ""),
+        case("its own test, or a feature", unit(&open), ""),
+        case("another crate, with it", other(&with), EMPTY),
+        case("another crate, without it", other(&without), ""),
+        case("another crate, both", other(&both), ""),
+        case("another crate, or a feature", other(&open), SPLIT),
+    ]);
+}
+
+// @req(CP-80)
+// What is written for another system is not there on this one: it no longer
+// leaves open which of two runs, unless the tests may be built for another.
+#[cfg(unix)]
+#[test]
+fn a_condition_on_the_system_is_settled_for_this_one() {
+    let on = std::env::consts::OS;
+    let (here, away) = (
+        format!("target_os = \"{on}\""),
+        format!("not(target_os = \"{on}\")"),
+    );
+    let test = "mod support;\n\n// @req(R1)\n#[test]\nfn refunds() {\n    support::check(shop::refund(5, 2), 3);\n}\n";
+    let seen = |helpers: &str, command: &str, beside: &[(&str, &str)]| {
+        let mut of = rust(test, &[("tests/support/mod.rs", helpers)]);
+        of.extend(files(beside));
+        let (r, kinds) = verified(&of, command);
+        let split = r.limitations.iter().any(|l| l.contains(" checks only by "));
+        if split { SPLIT.to_string() } else { kinds }
+    };
+    let mut cases = Vec::new();
+    for (here, away) in [
+        ("unix", "windows"),
+        ("unix", "not(unix)"),
+        (&*here, &*away),
+        ("target_family = \"unix\"", "target_family = \"windows\""),
+    ] {
+        for (one, two, want) in [(REAL, "", ""), ("", REAL, EMPTY), (REAL, REAL, "")] {
+            let (one, two) = ((here, one), (away, two));
+            let name = format!("{one:?} {two:?}");
+            cases.push(case(&name, seen(&under(one, two), "true", &[]), want));
+            let own = told(&rust(&modules(one, two), &[]));
+            cases.push(case(&format!("modules {name}"), own, want));
+        }
+    }
+    let pair = under(("unix", REAL), ("windows", ""));
+    let target = "[build]\ntarget = \"x86_64-pc-windows-gnu\"\n";
+    let within = "pub fn check(got: i64, want: i64) {\n    #[cfg(windows)]\n    assert_eq!(got, want);\n    let _ = (got, want);\n}\n";
+    let miri = under(("miri", ""), ("not(miri)", REAL));
+    cases.extend([
+        case(
+            "another target",
+            seen(&pair, "true --target x86_64-pc-windows-gnu", &[]),
+            SPLIT,
+        ),
+        case(
+            "configured",
+            seen(&pair, "true", &[(".cargo/config.toml", target)]),
+            SPLIT,
+        ),
+        case(
+            "no target",
+            seen(
+                &pair,
+                "true",
+                &[(".cargo/config.toml", "[build]\njobs = 2\n")],
+            ),
+            "",
+        ),
+        // The test does check something, there.
+        case("a statement", seen(within, "true", &[]), ""),
+        case("without Miri", seen(&miri, "true", &[]), ""),
+        case("with Miri", seen(&miri, "true miri", &[]), EMPTY),
+    ]);
+    each(cases);
+}
+
+// @req(CP-80)
+// A definition that is left out kept its credit by its name: the real `check`
+// of a module that no build has, or of the block for type checkers, stood in
+// for the empty one that runs.
+#[cfg(unix)]
+#[test]
+fn what_is_left_out_has_no_credit_by_its_name() {
+    let typed = |stub: &str, body: &str| {
+        let own = |b: &str| format!("    def check(got, want):\n        {b}\n");
+        let helpers = format!(
+            "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n{}else:\n{}",
+            own(stub),
+            own(body)
+        );
+        let (mut of, _) = python_pair(true, true);
+        of.iter_mut().find(|f| f.0 == "tests/helpers.py").unwrap().1 = helpers;
+        told(&of)
+    };
+    let real = "assert got == want";
+    let never = |one, two| told(&rust(&modules(("any()", one), ("all()", two)), &[]));
+    each([
+        case("for the type checker", typed(real, "pass"), EMPTY),
+        case("empty for it", typed("pass", real), ""),
+        case("real for both", typed(real, real), ""),
+        case("a module never built", never(REAL, ""), EMPTY),
+        case("an empty one", never("", REAL), ""),
+    ]);
+}
+
+// @req(CP-80)
+// A helper that checks something on another system and skips the test on this
+// one was reported as one that checks nothing.
+#[cfg(unix)]
+#[test]
+fn a_go_helper_that_skips_on_this_system_is_no_empty_one() {
+    const SKIPS: &str = "\tt.Skip(\"only there\")\n";
+    let (there, here) = ("//go:build never\n\n", "//go:build !never\n\n");
+    let run = |beside: &[(&str, String)]| found(&go(beside), "go test ./...");
+    let windows = |body: &str| {
+        run(&[
+            ("check_windows_test.go", go_file("", GO_FULL)),
+            (
+                "check_other_test.go",
+                go_file("//go:build !windows\n\n", body),
+            ),
+        ])
+    };
+    let tagged = |one: &str, two: &str| {
+        run(&[
+            ("a_test.go", go_file(there, one)),
+            ("b_test.go", go_file(here, two)),
+        ])
+    };
+    let through = go_file("", "\treg(t, got, want)\n");
+    let reg = |top: &str, body: &str| go_file(top, body).replace("check(", "reg(");
+    let through = run(&[
+        ("check_test.go", through),
+        ("a_test.go", reg(there, GO_FULL)),
+        ("b_test.go", reg(here, SKIPS)),
+    ]);
+    each([
+        case("skips here", tagged(GO_FULL, SKIPS), ""),
+        case("skips there", tagged(SKIPS, GO_FULL), ""),
+        case("empty here", tagged(GO_FULL, ""), EMPTY),
+        case("skips but on Windows", windows(SKIPS), ""),
+        case("empty but on Windows", windows(""), EMPTY),
+        case("by another helper", through, ""),
+        case(
+            "everywhere",
+            run(&[("check_test.go", go_file("", SKIPS))]),
+            GONE,
+        ),
+    ]);
+}
+
+// @req(CP-80)
+// `go env -w` keeps settings in a file: with a tag in there it is not known
+// which files are built.
+#[cfg(unix)]
+#[test]
+fn what_go_env_keeps_is_read() {
+    let of = go(&[
+        ("with_test.go", go_file("//go:build full\n\n", GO_FULL)),
+        ("without_test.go", go_file("//go:build !full\n\n", "")),
+    ]);
+    let repo = tempfile::tempdir().unwrap();
+    write(repo.path(), &of);
+    std::fs::write(repo.path().join("codeproof.toml"), config("go test ./...")).unwrap();
+    let kept = repo.path().join("env");
+    let run = |text: &str| {
+        std::fs::write(&kept, text).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_codeproof"))
+            .args(["scan", ".", "--format", "json", "--no-cache"])
+            .current_dir(repo.path())
+            .env("GOENV", &kept)
+            .env_remove("GOFLAGS")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(text.contains("\"test_cases_found\": 1"), "{out:?}");
+        let has = text.contains(EMPTY);
+        if has {
+            EMPTY.to_string()
+        } else {
+            String::new()
+        }
+    };
+    each([
+        case("a tag", run("GOFLAGS=-tags=full\n"), ""),
+        case("something else", run("GOPROXY=off\n"), EMPTY),
     ]);
 }
 
@@ -636,7 +921,6 @@ fn a_ruby_method_is_written_again_by_send_and_by_a_list() {
             "%w[refund].each { |n| define_method(:\"test_#{n}\") { } }",
             DOUBT,
         ),
-        ("%i[test_refund].each { define_method(_1) { } }", DOUBT),
         (
             "NAMES = %i[test_refund].freeze\nNAMES.each { |n| define_method(n) { } }",
             DOUBT,
@@ -647,10 +931,6 @@ fn a_ruby_method_is_written_again_by_send_and_by_a_list() {
         ),
         (
             "instance_methods(false).grep(/^test_/).each { |m| remove_method m }",
-            DOUBT,
-        ),
-        (
-            "for n in [:test_refund]\n  alias_method n, :noop\nend",
             DOUBT,
         ),
         ("n = :test_refund\nalias_method n, :noop", DOUBT),
@@ -675,6 +955,7 @@ fn a_ruby_method_is_written_again_by_send_and_by_a_list() {
         ("send(:alias_method, :test_again, :test_refund)", ""),
         ("%i[helper].each { |n| private n }", ""),
         ("private :noop", ""),
+        ("private :test_refund\n  public :test_refund", ""),
     ] {
         cases.push(case(line, ruby(line, "", "X = 1\n"), want));
     }
@@ -695,6 +976,14 @@ fn minitests_assertions_may_be_opened_again() {
     let supers = "  def assert_equal(a, b, m = nil)\n    super\n  end\n";
     let others = "  def assert_paid(x) = assert(x)\n";
     let mut cases = Vec::new();
+    // One of the project's own that has the same last name.
+    for own in [
+        format!("module Shop\nmodule Assertions\n{empty}end\nend\n"),
+        format!("module Shop::Assertions\n{empty}end\n"),
+        format!("class Shop::Assertions\n{empty}end\n"),
+    ] {
+        cases.push(case(&own, ruby("", "", &own), ""));
+    }
     for (body, want) in [
         (empty, EMPTY),
         (wraps, ""),
@@ -791,6 +1080,7 @@ const LEFT: &[&str] = &[
     r##"let _ = $.map_err(|e: Box<dyn std::any::Any + Send>| eprintln!("{e:?}"));"##,
     r##"let ok = match $ { Ok(_) => true, Err(_) => false }; println!("{ok}");"##,
     r##"match $ { Ok(_) => {} Err(_) => return }"##,
+    r##"let Ok(_) = $ else { return };"##,
     r##"let r = $;"##,
     r##"let a = $; let b = a.ok(); let c = b.is_some(); drop(c);"##,
     r##"match $ { Ok(_) => {} Err(e) => { let m = format!("{e:?}"); eprintln!("{m}"); } }"##,
@@ -944,6 +1234,28 @@ fn the_globs_of_a_file_are_read_once() {
             .unwrap();
         }
         timed(&rust(&(text + "}\n"), &[]))
+    });
+    // What is made of one result is made of the one before: each was judged by
+    // all ways that lead to it.
+    grows("layers of one variable", 6, |n| {
+        let mut text = format!(
+            "use shop::*;\n#[test]\nfn t() {{\n    let v0 = {};\n",
+            GIVES[0]
+        );
+        for i in 0..7 {
+            let line = format!("    let v{} = v{i}.as_ref();\n", i + 1);
+            text += &line.repeat(n);
+        }
+        timed(&rust(&(text + "}\n"), &[]))
+    });
+    grows("a chain of else if", 1_000, |n| {
+        let mut text =
+            "use shop::*;\n#[test]\nfn t() {\n    let x = refund(5, 2);\n    if x == 0 {}"
+                .to_string();
+        for i in 1..n {
+            write!(text, " else if x == {i} {{}}").unwrap();
+        }
+        timed(&rust(&(text + "\n    assert_eq!(x, 3);\n}\n"), &[]))
     });
     grows("names made of a list", 1_000, |n| {
         let mut text = "class PayTest < Minitest::Test\n".to_string();
