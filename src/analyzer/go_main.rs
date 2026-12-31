@@ -2,11 +2,11 @@
 //! with 0, whether or not a test ran or failed. Read from the statements that
 //! run (a `m.Run()` below a `return`, or in a comment, is none).
 //!
-//! The rule: when a test failed, `m.Run()` gives 1. Of the branches those are
-//! read that this takes, and the first end that is certain to come decides:
-//! with 0, no test of the package can fail. What may come before it leaves
-//! that open: an end under a condition which is not known, and a function
-//! which is not read and is given the result, or only runs because of it.
+//! The rule: no test can fail where the body ends with `os.Exit(0)` and
+//! nothing has the result of `m.Run()`, or only a condition whose branches do
+//! no more than to print. `os.Exit` of the result, or of a number but 0, is
+//! fine, and so is 0 behind `if code != 0 { os.Exit(code) }`. Every other
+//! `os.Exit` after the tests leaves it open, and is only remarked.
 
 use super::node_text;
 use crate::walk::{Visit, preorder};
@@ -43,234 +43,94 @@ pub(super) fn functions<'t>(file: Node<'t>, source: &str) -> Functions<'t> {
 }
 
 pub(super) fn judge(main: Node<'_>, source: &str, all: &Functions<'_>) -> Main {
-    let is_main = main
-        .child_by_field_name("parameters")
-        .is_some_and(|p| node_text(p, source).contains("testing.M"));
-    let m = parameter(main, 0, source).filter(|_| is_main);
-    let live = m.and_then(|_| Live::of(main, source, m, None));
-    let (Some(m), Some(live)) = (m, live) else {
-        return Main::Fine;
+    let params = main.child_by_field_name("parameters");
+    let is_main = params.is_some_and(|p| node_text(p, source).contains("testing.M"));
+    let made = is_main.then(|| of_main(main, source, all)).flatten();
+    made.unwrap_or(Main::Fine)
+}
+
+fn of_main(main: Node<'_>, source: &str, all: &Functions<'_>) -> Option<Main> {
+    let m = parameter(main, 0, source)?;
+    let live = Live::of(main, source, m)?;
+    if !live.uses(m) {
+        return Some(Main::Useless(NEVER_RUNS));
+    }
+    // Handed on (`os.Exit(run(m))`), it is run there, if it is.
+    let (mut handed, mut unread) = (Vec::new(), false);
+    for c in &live.calls {
+        let Some(at) = argument(*c, m, source) else {
+            continue;
+        };
+        let f = c
+            .child_by_field_name("function")
+            .and_then(|f| all.get(node_text(f, source)).copied());
+        let reads = |f| {
+            parameter(f, at, source)
+                .is_some_and(|p| Live::of(f, source, p).is_none_or(|l| l.uses(p)))
+        };
+        if f.is_none_or(reads) {
+            handed.push((*c, f));
+        } else {
+            unread = true;
+        }
+    }
+    let runs: Vec<Node<'_>> = live
+        .calls
+        .iter()
+        .copied()
+        .filter(|c| is_run(*c, m, source))
+        .collect();
+    // What names `m` in no call that is read here may still run it.
+    if runs.is_empty() && handed.is_empty() {
+        return unread.then_some(Main::Useless(NEVER_RUNS));
+    }
+    let exits_0 = live.last_exit.is_some_and(|e| gives(e, source) == "0");
+    // A helper that ends the process itself has the last word.
+    let ends_it = handed.iter().any(|(_, f)| {
+        f.is_none_or(|f| {
+            Live::of(f, source, "").is_some_and(|l| {
+                l.calls
+                    .iter()
+                    .filter_map(|c| c.child_by_field_name("function"))
+                    .any(|c| ends_process(node_text(c, source)))
+            })
+        })
+    });
+    let all_runs = || runs.iter().chain(handed.iter().map(|(c, _)| c));
+    let dropped = |c: &Node<'_>| live.drops_result(*c);
+    if exits_0 && !ends_it && (all_runs().all(dropped) || live.only_tells) {
+        return Some(Main::Useless(DROPS));
+    }
+    let from = all_runs().map(|c| c.end_byte()).min()?;
+    let is_fine = |e: &Node<'_>, deferred: bool| {
+        let args = e.child_by_field_name("arguments");
+        let given = args.and_then(|a| a.named_child(0));
+        let code = gives(*e, source);
+        is_number(code)
+            || code == "0" && live.is_guarded && !deferred
+            || live.results.contains(code) && !live.is_remade
+            || given.is_some_and(|g| all_runs().any(|r| r.id() == g.id()))
     };
-    let mut fates = Fates {
-        source,
-        all,
-        known: HashMap::new(),
-        depth: 0,
+    // `os.Exit(m.Run())` ends behind it.
+    let open = |(e, deferred): &(Node<'_>, bool)| {
+        (*deferred || e.end_byte() > from) && !is_fine(e, *deferred)
     };
-    let (mut from, mut unread) = (None, false);
-    for step in live.steps_of(None) {
-        let handed = argument(step.node, source, |a| a == m);
-        let runs = match (fates.callee(&live, step), handed) {
-            // Handed on (`os.Exit(run(m))`), it is run there, if it is.
-            (Some(Callee::Function(f)), Some(at)) => {
-                let reads = fates.of_function(f, Some(at), None).reads_m;
-                unread |= !reads;
-                reads
-            }
-            (Some(Callee::Closure(name)), _) => fates.of_closure(&live, name).reads_m,
-            _ => handed.is_some() || is_run(step.node, m, source),
-        };
-        if runs {
-            from = from.or(Some(step.node.start_byte()));
-        }
-    }
-    let Some(from) = from else {
-        // What names `m` in no call that is read here may still run it.
-        return match unread || !live.uses(m) {
-            true => Main::Useless(NEVER_RUNS),
-            false => Main::Fine,
-        };
-    };
-    let fate = fates.of(&live, None, Some(from));
-    match fate.sure {
-        Some(End::Passes) if !fate.may_fail => Main::Useless(DROPS),
-        Some(End::Passes) => Main::Unsure,
-        // `m` keeps the result.
-        _ if fate.may_pass => Main::Unsure,
-        _ => Main::Fine,
-    }
+    Some(match live.exits.iter().any(open) {
+        true => Main::Unsure,
+        false => Main::Fine,
+    })
 }
 
-/// How a process ends.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum End {
-    Passes,
-    Fails,
+/// Whether this is written as a number that is not 0.
+fn is_number(code: &str) -> bool {
+    code.parse::<i64>().is_ok_and(|n| n != 0)
 }
 
-/// What some statements make of a failure.
-#[derive(Debug, Clone, Copy, Default)]
-struct Fate {
-    sure: Option<End>,
-    may_pass: bool,
-    may_fail: bool,
-    reads_m: bool,
-}
-
-enum Callee<'t, 's> {
-    Function(Node<'t>),
-    Closure(&'s str),
-}
-
-/// A function, and which of its parameters are `m` and its result; and the
-/// name of a closure in it.
-type Asked<'s> = (usize, Option<usize>, Option<usize>, &'s str);
-
-/// What the functions of a file make of it, each read once.
-struct Fates<'a, 't, 's> {
-    source: &'s str,
-    all: &'a Functions<'t>,
-    known: HashMap<Asked<'s>, Fate>,
-    depth: usize,
-}
-
-/// How far calls in calls are followed.
-const DEEPEST: usize = 32;
-
-impl<'t, 's> Fates<'_, 't, 's> {
-    fn callee(&self, live: &Live<'t, 's>, step: &Step<'t, 's>) -> Option<Callee<'t, 's>> {
-        let name = node_text(step.node.child_by_field_name("function")?, self.source);
-        match live.closures.contains(name) {
-            true => Some(Callee::Closure(name)),
-            false => self.all.get(name).copied().map(Callee::Function),
-        }
-    }
-
-    fn of_function(&mut self, f: Node<'t>, m: Option<usize>, result: Option<usize>) -> Fate {
-        let key = (f.id(), m, result, "");
-        if let Some(known) = self.known.get(&key) {
-            return *known;
-        }
-        // One that calls itself adds nothing.
-        self.known.insert(key, Fate::default());
-        self.depth += 1;
-        let name = |at: Option<usize>| at.and_then(|at| parameter(f, at, self.source));
-        let live = Live::of(f, self.source, name(m), name(result));
-        let fate = match live.filter(|_| self.depth < DEEPEST) {
-            Some(live) => Fate {
-                reads_m: name(m).is_some_and(|m| live.uses(m)),
-                ..self.of(&live, None, None)
-            },
-            // Its body is elsewhere, or too deep.
-            None => Fate {
-                may_fail: true,
-                reads_m: true,
-                ..Fate::default()
-            },
-        };
-        self.depth -= 1;
-        self.known.insert(key, fate);
-        fate
-    }
-
-    fn of_closure(&mut self, live: &Live<'t, 's>, name: &'s str) -> Fate {
-        let key = (live.id, None, None, name);
-        if let Some(known) = self.known.get(&key) {
-            return *known;
-        }
-        self.known.insert(key, Fate::default());
-        let runs = |s: &Step<'t, 's>| {
-            let given = |m| argument(s.node, self.source, |a| a == m).is_some();
-            let m = live.m;
-            m.is_some_and(|m| is_run(s.node, m, self.source) || given(m))
-        };
-        let reads_m = live.steps_of(Some(name)).iter().any(runs);
-        let fate = Fate {
-            reads_m,
-            ..self.of(live, Some(name), None)
-        };
-        self.known.insert(key, fate);
-        fate
-    }
-
-    /// `from`: where a `TestMain` runs the tests.
-    fn of(&mut self, live: &Live<'t, 's>, closure: Option<&'s str>, from: Option<usize>) -> Fate {
-        let mut out = Fate::default();
-        // The variables that hold 0, and whether that is certain.
-        let mut zeros: HashMap<&'s str, bool> = HashMap::new();
-        let steps = live.steps_of(closure);
-        let (last, first): (Vec<_>, Vec<_>) = steps.iter().partition(|s| s.place.deferred);
-        let mut left = false;
-        for step in first.into_iter().chain(last) {
-            let Place {
-                maybe, deferred, ..
-            } = step.place;
-            let sure = maybe.is_none_or(|(a, b)| from.is_some_and(|f| (a..b).contains(&f)));
-            if let Some((name, zero)) = step.sets {
-                let sure = sure && !live.set_by_closures.contains(name);
-                if zero {
-                    zeros.insert(name, sure);
-                } else if sure {
-                    zeros.remove(name);
-                } else if let Some(z) = zeros.get_mut(name) {
-                    *z = false;
-                }
-                continue;
-            }
-            if !deferred && (left || from.is_some_and(|f| step.node.end_byte() <= f)) {
-                continue;
-            }
-            // What is deferred runs, and then `m` has the last word.
-            if step.node.kind() == "return_statement" {
-                left |= sure;
-                out.may_fail |= !sure && from.is_some();
-                continue;
-            }
-            let made = self.of_step(live, step, &zeros);
-            out.may_pass |= made.may_pass || !sure && made.sure == Some(End::Passes);
-            out.may_fail |= made.may_fail || !sure && made.sure == Some(End::Fails);
-            if sure && made.sure.is_some() {
-                out.sure = made.sure;
-                break;
-            }
-        }
-        out
-    }
-
-    fn of_step(
-        &mut self,
-        live: &Live<'t, 's>,
-        step: &Step<'t, 's>,
-        zeros: &HashMap<&'s str, bool>,
-    ) -> Fate {
-        let ends = |end| Fate {
-            sure: Some(end),
-            ..Fate::default()
-        };
-        let Some(f) = step.node.child_by_field_name("function") else {
-            return Fate::default();
-        };
-        let name = node_text(f, self.source);
-        if matches!(name, "os.Exit" | "syscall.Exit") {
-            let code = step.node.child_by_field_name("arguments");
-            let code = code.map_or("", |a| node_text(a, self.source));
-            let code = code.trim_matches(|c: char| c.is_whitespace() || "()".contains(c));
-            let product = code.split('*').any(|f| f.trim() == "0");
-            return match zeros.get(code) {
-                _ if product => ends(End::Passes),
-                Some(true) => ends(End::Passes),
-                Some(false) => Fate {
-                    may_pass: true,
-                    ..Fate::default()
-                },
-                None => ends(End::Fails),
-            };
-        }
-        if ends_process(name) {
-            return ends(End::Fails);
-        }
-        let result = argument_node(step.node, |a| live.is_result(a, self.source));
-        let m = argument(step.node, self.source, |a| Some(a) == live.m);
-        match self.callee(live, step) {
-            Some(Callee::Function(f)) => self.of_function(f, m, result),
-            Some(Callee::Closure(name)) => self.of_closure(live, name),
-            None => Fate {
-                may_fail: m.is_some()
-                    || !is_harmless(name) && (result.is_some() || step.place.because),
-                ..Fate::default()
-            },
-        }
-    }
+/// What an `os.Exit` is given.
+fn gives<'s>(exit: Node<'_>, source: &'s str) -> &'s str {
+    let args = exit.child_by_field_name("arguments");
+    let args = args.map_or("", |a| node_text(a, source));
+    args.trim_matches(|c: char| c.is_whitespace() || "()".contains(c))
 }
 
 /// `m.Run()`.
@@ -282,19 +142,13 @@ fn is_run(call: Node<'_>, m: &str, source: &str) -> bool {
             .is_some_and(|a| a.named_child_count() == 0)
 }
 
-/// Which argument of `call` it is that `is` so.
-fn argument_node(call: Node<'_>, is: impl Fn(Node<'_>) -> bool) -> Option<usize> {
+/// Which argument of `call` is `name` itself.
+fn argument(call: Node<'_>, name: &str, source: &str) -> Option<usize> {
     let args = call.child_by_field_name("arguments")?;
     let mut w = args.walk();
     args.named_children(&mut w)
         .filter(|a| a.kind() != "comment")
-        .position(is)
-}
-
-fn argument(call: Node<'_>, source: &str, is: impl Fn(&str) -> bool) -> Option<usize> {
-    argument_node(call, |a| {
-        a.kind() == "identifier" && is(node_text(a, source))
-    })
+        .position(|a| node_text(a, source) == name)
 }
 
 fn ends_process(callee: &str) -> bool {
@@ -304,17 +158,7 @@ fn ends_process(callee: &str) -> bool {
     ) || callee
         .rsplit('.')
         .next()
-        .is_some_and(|f| f.starts_with("Fatal") || f.starts_with("Panic"))
-}
-
-/// Whether what is not read ends no process: a print, a package of Go.
-fn is_harmless(callee: &str) -> bool {
-    let package = callee.split_once('.').map_or("", |(p, _)| p);
-    matches!(callee, "print" | "println" | "recover")
-        || matches!(
-            package,
-            "fmt" | "log" | "os" | "strconv" | "strings" | "time" | "errors"
-        )
+        .is_some_and(|f| f.starts_with("Fatal"))
 }
 
 /// The name of the parameter at `at`, unless it is `_`.
@@ -331,174 +175,230 @@ fn parameter<'s>(func: Node<'_>, at: usize, source: &'s str) -> Option<&'s str> 
     names.get(at).copied().filter(|n| *n != "_")
 }
 
-/// Where a statement stands, when a test failed.
-#[derive(Debug, Clone, Copy, Default)]
-struct Place {
-    /// The innermost part around it that may not run.
-    maybe: Option<(usize, usize)>,
-    /// It runs because of the failure.
-    because: bool,
-    deferred: bool,
-}
-
-/// What becomes of a part of the source.
-#[derive(Clone, Copy)]
-enum Part {
-    Dead,
-    Maybe,
-    Because,
-    Deferred,
-}
-
-/// A call, a `return`, or what a variable is given.
-struct Step<'t, 's> {
-    node: Node<'t>,
-    sets: Option<(&'s str, bool)>,
-    place: Place,
-}
-
-/// What of a function's body runs when a test failed.
+/// What of a function's body runs.
 struct Live<'t, 's> {
-    id: usize,
-    m: Option<&'s str>,
-    /// By the variable that holds the function they are in, in the order in
-    /// which they end.
-    steps: HashMap<Option<&'s str>, Vec<Step<'t, 's>>>,
-    /// The names that something reads, but for `_ = name`.
+    m: &'s str,
+    calls: Vec<Node<'t>>,
+    /// The names read by something other than `_ = name` or a print.
     names: HashSet<&'s str>,
-    /// The variables that hold the result of `m.Run()`, and functions.
+    /// Calls that stand as statements, or are assigned to `_`.
+    bare: HashSet<usize>,
+    /// Calls whose result a variable is given: the call, and its name.
+    bound: Vec<(usize, &'s str)>,
+    given: HashSet<usize>,
+    /// The variables that get the result of `m.Run()`, or of what gets `m`,
+    /// and whether one gets something else after that.
     results: HashSet<&'s str>,
-    closures: HashSet<&'s str>,
-    set_by_closures: HashSet<&'s str>,
+    is_remade: bool,
+    /// Each `os.Exit`, and whether it is deferred.
+    exits: Vec<(Node<'t>, bool)>,
+    /// Whether the result only decides what is printed.
+    only_tells: bool,
+    /// Whether a branch on nothing but the result ends or leaves.
+    is_guarded: bool,
+    /// The `os.Exit` the body ends with, deferred or not.
+    last_exit: Option<Node<'t>>,
 }
 
 impl<'t, 's> Live<'t, 's> {
-    fn of(
-        func: Node<'t>,
-        source: &'s str,
-        m: Option<&'s str>,
-        result: Option<&'s str>,
-    ) -> Option<Self> {
+    fn of(func: Node<'t>, source: &'s str, m: &'s str) -> Option<Self> {
         let body = func.child_by_field_name("body")?;
         let mut live = Self {
-            id: func.id(),
             m,
-            steps: HashMap::new(),
+            calls: Vec::new(),
             names: HashSet::new(),
-            results: result.into_iter().collect(),
-            closures: HashSet::new(),
-            set_by_closures: HashSet::new(),
+            bare: HashSet::new(),
+            bound: Vec::new(),
+            given: HashSet::new(),
+            results: HashSet::new(),
+            is_remade: false,
+            exits: Vec::new(),
+            only_tells: true,
+            is_guarded: false,
+            last_exit: None,
         };
         // A closure only runs where something uses its name.
         let mut closures: Vec<(&'s str, Node<'t>)> = Vec::new();
-        live.read(body, source, None, &mut closures);
-        while let Some(i) = closures.iter().position(|(name, _)| live.uses(name)) {
-            let (name, of) = closures.swap_remove(i);
-            live.closures.insert(name);
-            live.read(of, source, Some(name), &mut closures);
+        let mut open = vec![body];
+        while let Some(n) = open.pop() {
+            live.read(n, source, &mut open, &mut closures);
+            if open.is_empty()
+                && let Some(i) = closures.iter().position(|(name, _)| live.uses(name))
+            {
+                open.push(closures.swap_remove(i).1);
+            }
         }
-        for (closure, steps) in &mut live.steps {
-            steps.sort_by_key(|s| s.node.end_byte());
-            let set = steps.iter().filter_map(|s| s.sets);
-            let set = set.filter(|_| closure.is_some());
-            live.set_by_closures.extend(set.map(|(name, _)| name));
+        for s in statements(body) {
+            let call = match s.kind() {
+                "expression_statement" | "defer_statement" => s.named_child(0),
+                "return_statement" => break,
+                _ => None,
+            };
+            let exit = call.filter(|c| {
+                c.kind() == "call_expression"
+                    && c.child_by_field_name("function")
+                        .is_some_and(|f| node_text(f, source) == "os.Exit")
+            });
+            if exit.is_some() {
+                live.last_exit = exit;
+                if s.kind() == "expression_statement" {
+                    break;
+                }
+            }
         }
         Some(live)
     }
 
-    /// Reads what runs under `root`.
+    /// Reads what runs under `root`. What a binding or a print is given is
+    /// put in `open`, to be read by itself.
     fn read(
         &mut self,
         root: Node<'t>,
         source: &'s str,
-        closure: Option<&'s str>,
+        open: &mut Vec<Node<'t>>,
         closures: &mut Vec<(&'s str, Node<'t>)>,
     ) {
-        let mut parts: HashMap<usize, Part> = HashMap::new();
-        // What is around, the innermost last, and where each ends.
-        let mut around: Vec<(usize, Place)> = Vec::new();
+        // What a block holds below the statement that leaves it; the
+        // innermost last.
+        let mut dead_from: Vec<(usize, usize)> = Vec::new();
+        let mut branches: Vec<Branch> = Vec::new();
+        let decides = |branches: &mut Vec<Branch>, head: bool| {
+            if let Some(b) = branches.last_mut().filter(|_| head) {
+                b.on_result = true;
+            }
+        };
+        // Where a loop or a function in it ends, a function, and a `defer`.
+        let (mut apart, mut inner, mut deferred) = (0, 0, 0);
         preorder(root, |n, _| {
-            while around.last().is_some_and(|(end, _)| *end <= n.start_byte()) {
-                around.pop();
+            let at = n.start_byte();
+            while branches.last().is_some_and(|b| b.end <= at) {
+                branches.pop();
             }
-            let mut place = around.last().map_or_else(Place::default, |(_, p)| *p);
-            if let Some(part) = parts.get(&n.id()) {
-                match part {
-                    Part::Dead => return Visit::Skip,
-                    Part::Maybe => place.maybe = Some((n.start_byte(), n.end_byte())),
-                    Part::Because => place.because = true,
-                    Part::Deferred => place.deferred = true,
+            while dead_from
+                .last()
+                .is_some_and(|(_, end)| *end <= n.start_byte())
+            {
+                dead_from.pop();
+            }
+            if dead_from
+                .last()
+                .is_some_and(|(from, _)| n.start_byte() >= *from)
+            {
+                return Visit::Skip;
+            }
+            // In what decides on a branch, or in one that the result decides.
+            let head = branches.last().is_some_and(|b| at < b.head);
+            let because = branches.iter().rev().find(|b| b.on_result && at >= b.head);
+            if because.is_some() && !self.is_quiet(n, source) {
+                self.only_tells = false;
+                self.is_guarded |= because.is_some_and(|b| b.is_plain)
+                    && at >= inner
+                    && (n.kind() == "return_statement"
+                        || n.kind() == "call_expression"
+                            && n.child_by_field_name("function")
+                                .is_some_and(|f| ends_process(node_text(f, source))));
+            }
+            match n.kind() {
+                "func_literal" => (apart, inner) = (apart.max(n.end_byte()), n.end_byte()),
+                "for_statement" => apart = apart.max(n.end_byte()),
+                "defer_statement" => deferred = n.end_byte(),
+                "unary_expression" if node_text(n, source).starts_with('&') => {
+                    self.only_tells = false;
                 }
-                around.push((n.end_byte(), place));
+                "expression_case" => {
+                    if let (Some(b), Some(v)) =
+                        (branches.last_mut(), n.child_by_field_name("value"))
+                    {
+                        b.head = v.end_byte();
+                    }
+                }
+                _ => {}
             }
-            let mut step = |node, sets| {
-                let steps = self.steps.entry(closure).or_default();
-                steps.push(Step { node, sets, place });
-            };
+            if matches!(n.kind(), "if_statement" | "expression_switch_statement") {
+                let mut w = n.walk();
+                let body = n.child_by_field_name("consequence").or_else(|| {
+                    n.named_children(&mut w)
+                        .find(|c| c.kind().ends_with("_case"))
+                });
+                let head = body.map_or(n.end_byte(), |b| b.start_byte());
+                let text = &source[at..head];
+                branches.push(Branch {
+                    head,
+                    end: n.end_byte(),
+                    on_result: false,
+                    is_plain: !["&&", "||", "== 0"].iter().any(|s| text.contains(s)),
+                });
+            }
             match n.kind() {
                 "comment" => return Visit::Skip,
                 "block" | "statement_list" | "expression_case" | "default_case" => {
                     let all = statements(n);
                     // A label is jumped to from anywhere.
                     if !all.iter().any(|s| s.kind() == "labeled_statement")
-                        && let Some(i) = all.iter().position(|s| leaves_block(*s, source))
+                        && let Some(s) = all.iter().find(|s| leaves_block(**s, source))
                     {
-                        parts.extend(all[i + 1..].iter().map(|s| (s.id(), Part::Dead)));
+                        dead_from.push((s.end_byte(), n.end_byte()));
                     }
                 }
                 "if_statement" => {
-                    let is = self.branch(n, source);
-                    let ways = [("consequence", true), ("alternative", false)];
-                    for (way, taken) in ways {
-                        let part = match is {
-                            None => Part::Maybe,
-                            Some(is) if is == taken => Part::Because,
-                            Some(_) => Part::Dead,
-                        };
-                        parts.extend(n.child_by_field_name(way).map(|w| (w.id(), part)));
+                    // It is 1 if a test failed: `if code > 1` is not for that.
+                    let plain = n.child_by_field_name("initializer").is_none();
+                    let never = n.child_by_field_name("condition").is_some_and(|c| {
+                        let c = node_text(c, source);
+                        c == "false" || plain && self.is_past_a_failure(c)
+                    });
+                    if never && n.child_by_field_name("alternative").is_none() {
+                        return Visit::Skip;
                     }
                 }
-                "expression_switch_statement" => {
-                    self.begin(n, source);
-                    self.switch(n, source, &mut parts);
+                "expression_statement" => {
+                    self.bare.extend(n.named_child(0).map(|c| c.id()));
                 }
-                "for_statement" => {
-                    parts.extend(n.child_by_field_name("body").map(|b| (b.id(), Part::Maybe)));
-                }
-                "type_case" | "communication_case" => {
-                    place.maybe = Some((n.start_byte(), n.end_byte()));
-                    around.push((n.end_byte(), place));
-                }
-                "defer_statement" => {
-                    parts.extend(n.named_child(0).map(|c| (c.id(), Part::Deferred)));
-                }
-                "return_statement" | "call_expression" => step(n, None),
                 "short_var_declaration" | "assignment_statement" | "var_spec" => {
-                    let (names, value) = binding(n);
-                    let text = |n: Node<'t>| node_text(n, source);
-                    for (i, name) in names.iter().enumerate() {
-                        if name.kind() == "identifier" && text(*name) != "_" {
-                            // `var code int` is 0.
-                            let zero = value.map_or(n.kind() == "var_spec", |v| text(v) == "0");
-                            let zero = zero && i == 0;
-                            step(n, Some((text(*name), zero)));
-                            parts.insert(name.id(), Part::Dead);
-                        }
+                    let (told, by) = (self.results.len(), at >= apart);
+                    let next = self.read_binding(n, source, open, closures);
+                    self.only_tells &= by || self.results.len() == told;
+                    return next;
+                }
+                "inc_statement" | "dec_statement" => {
+                    let of = n.named_child(0).map(|c| node_text(c, source));
+                    self.is_remade |= of.is_some_and(|name| self.results.contains(name));
+                }
+                "call_expression" => {
+                    self.calls.push(n);
+                    if is_exit(n, source) {
+                        self.exits.push((n, at < deferred));
                     }
-                    match (names.first().map(|n| text(*n)), value) {
-                        (Some("_"), Some(v)) if v.kind() == "identifier" => {
-                            parts.insert(v.id(), Part::Dead);
+                    let known = self.bare.contains(&n.id()) || self.given.contains(&n.id());
+                    if !known && self.is_result(n, source) {
+                        self.only_tells &= head && at >= apart;
+                        decides(&mut branches, head);
+                    }
+                    let prints = n
+                        .child_by_field_name("function")
+                        .is_some_and(|f| is_print(node_text(f, source)));
+                    if prints && let Some(args) = n.child_by_field_name("arguments") {
+                        // `println(m.Run())` runs them, and drops what they
+                        // return.
+                        let mut w = args.walk();
+                        for a in args.named_children(&mut w) {
+                            if a.kind() == "call_expression" {
+                                self.bare.insert(a.id());
+                            }
+                            if a.kind() != "identifier" {
+                                open.push(a);
+                            }
                         }
-                        (Some(name), Some(v)) if v.kind() == "func_literal" => {
-                            parts.insert(v.id(), Part::Dead);
-                            closures.push((name, v));
-                        }
-                        (Some(name), Some(v)) => self.give(name, v, source),
-                        _ => {}
+                        return Visit::Skip;
                     }
                 }
                 "identifier" => {
-                    self.names.insert(node_text(n, source));
+                    let name = node_text(n, source);
+                    self.names.insert(name);
+                    if self.results.contains(name) {
+                        self.only_tells &= head;
+                        decides(&mut branches, head);
+                    }
                 }
                 _ => {}
             }
@@ -506,137 +406,135 @@ impl<'t, 's> Live<'t, 's> {
         });
     }
 
-    /// Whether `n` is what `m.Run()` gave, or a function that got `m`.
-    fn is_result(&self, n: Node<'_>, source: &str) -> bool {
-        match n.kind() {
-            "identifier" => self.results.contains(node_text(n, source)),
-            "call_expression" => self
-                .m
-                .is_some_and(|m| is_run(n, m, source) || argument(n, source, |a| a == m).is_some()),
-            _ => false,
-        }
-    }
-
-    /// Whether a failure takes the first branch of an `if`, where that is
-    /// known.
-    fn branch(&mut self, n: Node<'t>, source: &'s str) -> Option<bool> {
-        self.begin(n, source);
-        self.holds(n.child_by_field_name("condition")?, source)
-    }
-
-    /// `if code := m.Run(); code != 0`.
-    fn begin(&mut self, n: Node<'t>, source: &'s str) {
-        let before = n.child_by_field_name("initializer").map(binding);
-        if let Some((names, Some(value))) = before {
-            let name = names.first().map_or("", |n| node_text(*n, source));
-            self.give(name, value, source);
-        }
-    }
-
-    /// Notes what `name` holds from here on.
-    fn give(&mut self, name: &'s str, value: Node<'t>, source: &'s str) {
-        if self.is_result(value, source) {
-            self.results.insert(name);
-        } else if value.kind() == "call_expression" {
-            self.results.remove(name);
-        }
-    }
-
-    /// Whether a condition holds when `m.Run()` gave 1. It is 1 if a test
-    /// failed: `if code > 1` is not for that.
-    fn holds(&self, mut n: Node<'_>, source: &str) -> Option<bool> {
-        while n.kind() == "parenthesized_expression" {
-            n = n.named_child(0)?;
-        }
-        if matches!(n.kind(), "true" | "false") {
-            return Some(n.kind() == "true");
-        }
-        let side = |name| n.child_by_field_name(name);
-        let (left, right) = (side("left")?, side("right")?);
-        let value = |n: Node<'_>| match self.is_result(n, source) {
-            true => Some(1),
-            false => node_text(n, source).parse::<i64>().ok(),
+    /// `code > 1`, `1 < code`, `code >= 2` or `code == 2` of the result of
+    /// `m.Run()`.
+    fn is_past_a_failure(&self, condition: &str) -> bool {
+        let condition = condition.trim_matches(['(', ')']);
+        let turned = condition
+            .split_once('<')
+            .map(|(n, name)| format!("{name}>{n}"));
+        let condition = turned.as_deref().unwrap_or(condition);
+        let at = condition.find(['>', '=']).unwrap_or(0);
+        let (name, rest) = condition.split_at(at);
+        let digits = rest.trim_start_matches(['>', '=']);
+        let least = match &rest[..rest.len() - digits.len()] {
+            ">" => 1,
+            ">=" | "==" => 2,
+            _ => return false,
         };
-        if !self.is_result(left, source) && !self.is_result(right, source) {
-            return None;
-        }
-        let (a, b) = (value(left)?, value(right)?);
-        match node_text(side("operator")?, source) {
-            "==" => Some(a == b),
-            "!=" => Some(a != b),
-            "<" => Some(a < b),
-            "<=" => Some(a <= b),
-            ">" => Some(a > b),
-            ">=" => Some(a >= b),
-            _ => None,
-        }
+        self.results.contains(name.trim()) && digits.trim().parse::<u32>().is_ok_and(|n| n >= least)
     }
 
-    /// The cases of a `switch` that a failure takes.
-    fn switch(&self, n: Node<'t>, source: &str, parts: &mut HashMap<usize, Part>) {
-        let of = n.child_by_field_name("value");
-        let mut w = n.walk();
-        let cases: Vec<Node<'t>> = n.named_children(&mut w).collect();
-        let mut open = Part::Because;
-        let mut default = None;
-        for case in cases {
-            if case.kind() == "default_case" {
-                default = Some(case);
+    /// `code := m.Run()`, `_ = code`, `run := func() { … }`.
+    fn read_binding(
+        &mut self,
+        n: Node<'t>,
+        source: &'s str,
+        open: &mut Vec<Node<'t>>,
+        closures: &mut Vec<(&'s str, Node<'t>)>,
+    ) -> Visit {
+        let left = n
+            .child_by_field_name("left")
+            .or(n.child_by_field_name("name"));
+        let right = n
+            .child_by_field_name("right")
+            .or(n.child_by_field_name("value"));
+        let (Some(left), Some(right)) = (left, right) else {
+            return Visit::Descend;
+        };
+        let name = node_text(left, source).trim();
+        let value = match right.kind() {
+            "expression_list" if right.named_child_count() == 1 => right.named_child(0),
+            _ => Some(right),
+        };
+        if let Some(value) = value {
+            let names = || name.split(',').map(str::trim);
+            let fails = is_number(node_text(value, source));
+            if self.is_result(value, source) {
+                self.results.extend(names().filter(|n| *n != "_"));
+            } else if !fails {
+                self.is_remade |= names().any(|n| self.results.contains(n));
             }
-            let Some(labels) = case.child_by_field_name("value") else {
-                continue;
-            };
-            if case.kind() != "expression_case" {
-                continue;
-            }
-            let mut w = labels.walk();
-            let is = |l: Node<'_>| match of {
-                Some(of) if self.is_result(of, source) => {
-                    node_text(l, source).parse::<i64>().ok().map(|n| n == 1)
+        }
+        let plain = name.chars().all(|c| c.is_alphanumeric() || c == '_');
+        let Some(value) = value.filter(|_| plain) else {
+            return Visit::Descend;
+        };
+        match value.kind() {
+            "func_literal" if name != "_" => closures.push((name, value)),
+            "identifier" if name == "_" => {}
+            _ => {
+                if value.kind() == "call_expression" {
+                    if name == "_" {
+                        self.bare.insert(value.id());
+                    } else {
+                        self.bound.push((value.id(), name));
+                        self.given.insert(value.id());
+                    }
                 }
-                Some(_) => None,
-                None => self.holds(l, source),
-            };
-            let all: Vec<Option<bool>> = labels.named_children(&mut w).map(is).collect();
-            let part = if all.contains(&Some(true)) {
-                std::mem::replace(&mut open, Part::Dead)
-            } else if all.contains(&None) && !matches!(open, Part::Dead) {
-                open = Part::Maybe;
-                Part::Maybe
-            } else {
-                Part::Dead
-            };
-            parts.insert(case.id(), part);
+                open.push(value);
+            }
         }
-        parts.extend(default.map(|d| (d.id(), open)));
+        Visit::Skip
     }
 
-    fn steps_of(&self, closure: Option<&'s str>) -> &[Step<'t, 's>] {
-        self.steps.get(&closure).map_or(&[], Vec::as_slice)
+    /// Whether `n` gives the result: `m.Run()`, or `run(m)`.
+    fn is_result(&self, n: Node<'_>, source: &str) -> bool {
+        n.kind() == "call_expression"
+            && (is_run(n, self.m, source) || argument(n, self.m, source).is_some())
+    }
+
+    /// Whether nothing is done at `n` itself but to print.
+    fn is_quiet(&self, n: Node<'_>, source: &str) -> bool {
+        let kind = n.kind();
+        if kind != "call_expression" {
+            let does = ["_statement", "_declaration", "func_literal"];
+            let quiet = [
+                "expression_statement",
+                "if_statement",
+                "expression_switch_statement",
+            ];
+            return quiet.contains(&kind) || !does.iter().any(|d| kind.ends_with(d));
+        }
+        let callee = n
+            .child_by_field_name("function")
+            .map_or("", |f| node_text(f, source));
+        let package = callee.split_once('.').map_or("", |(p, _)| p);
+        if is_exit(n, source) {
+            return gives(n, source) == "0";
+        }
+        is_print(callee)
+            || !ends_process(callee) && matches!(package, "fmt" | "log" | "os" | "strings" | "time")
     }
 
     fn uses(&self, name: &str) -> bool {
         self.names.contains(name)
     }
+
+    fn drops_result(&self, call: Node<'_>) -> bool {
+        self.bare.contains(&call.id())
+            || self
+                .bound
+                .iter()
+                .any(|(c, name)| *c == call.id() && !self.uses(name))
+    }
 }
 
-/// The names that a declaration or an assignment gives a value, and the value
-/// when there is one.
-fn binding(n: Node<'_>) -> (Vec<Node<'_>>, Option<Node<'_>>) {
-    let field = |name| n.child_by_field_name(name);
-    let mut w = n.walk();
-    let names = match field("left") {
-        Some(left) if left.kind() == "expression_list" => left.named_children(&mut w).collect(),
-        Some(left) => vec![left],
-        None => n.children_by_field_name("name", &mut w).collect(),
-    };
-    let plain = field("operator").is_none_or(|o| matches!(o.kind(), "=" | ":="));
-    let value = field("right").or(field("value"));
-    let value = value.and_then(|v| match v.kind() {
-        "expression_list" => v.named_child(0).filter(|_| v.named_child_count() == 1),
-        _ => Some(v),
-    });
-    (names, value.filter(|_| plain))
+/// An `if` or a `switch`.
+struct Branch {
+    /// Where what decides on it ends, and all of it.
+    head: usize,
+    end: usize,
+    /// Whether the result of the tests decides, and nothing beside it, on
+    /// what a failure does.
+    on_result: bool,
+    is_plain: bool,
+}
+
+/// `os.Exit(…)`, by whatever name of the package.
+fn is_exit(call: Node<'_>, source: &str) -> bool {
+    let callee = call.child_by_field_name("function");
+    callee.is_some_and(|f| node_text(f, source).ends_with(".Exit"))
 }
 
 /// The statements of a block, in the grammars that wrap them in a list too.
@@ -663,4 +561,11 @@ fn leaves_block(s: Node<'_>, source: &str) -> bool {
             .is_some_and(|f| ends_process(node_text(f, source))),
         _ => false,
     }
+}
+
+fn is_print(callee: &str) -> bool {
+    matches!(callee, "print" | "println")
+        || callee.starts_with("fmt.Print")
+        || callee.starts_with("log.Print")
+        || callee.starts_with("fmt.Fprint")
 }
