@@ -382,33 +382,65 @@ pub(super) fn beside_word(name: &str) -> Option<String> {
     rest.or(called).filter(|n| !n.is_empty())
 }
 
-/// A name in letters and digits only, in lower case and without a word for a
-/// tool at its end (`SearchTool`), and what is left of it from its last words.
-fn endings(name: &str) -> Vec<String> {
-    let mut w = words(name);
-    if w.len() > 1 && w.last().is_some_and(|w| w == "tool" || w == "tools") {
-        w.pop();
+/// A name of a tool in letters and digits only, in lower case and without a
+/// word for a tool at its end (`SearchTool`): all of it, what is behind its
+/// namespace, and that. A namespace is what stands before the last `.`, `/`,
+/// `:` or `__`; `mcp_` at the start is none.
+struct ToolName {
+    whole: String,
+    base: String,
+    space: String,
+}
+
+impl ToolName {
+    fn of(name: &str) -> Self {
+        let plain = |s: &str| {
+            let mut w = words(s);
+            if w.len() > 1 {
+                w.pop_if(|w| w == "tool" || w == "tools");
+            }
+            w.concat()
+        };
+        let mcp = name
+            .get(..4)
+            .is_some_and(|m| m.eq_ignore_ascii_case("mcp_"));
+        let own = if mcp { &name[4..] } else { name };
+        let ends = [".", "/", ":", "__"].iter();
+        let ends = ends.filter_map(|s| Some((own.rfind(s)?, s.len())));
+        let (space, base) = ends
+            .max()
+            .map_or(("", own), |(at, n)| (&own[..at], &own[at + n..]));
+        let [whole, base] = [plain(own), plain(base)];
+        // A name of nothing but signs is only itself.
+        let (whole, space) = match (whole.is_empty(), base.is_empty()) {
+            (true, _) => (name.to_string(), String::new()),
+            (_, true) => (whole, String::new()),
+            _ => (whole, words(space).concat()),
+        };
+        let base = if base.is_empty() { whole.clone() } else { base };
+        Self { whole, base, space }
     }
-    if w.is_empty() {
-        return vec![name.into()];
+
+    /// Whether two names are of one tool: the same, or the same behind a
+    /// namespace that only one of them has (`mcp__fs__read`, `read`). Another
+    /// word before a name makes another tool: `web_search` is not `search`.
+    fn is(&self, other: &Self) -> bool {
+        if self.space.is_empty() || other.space.is_empty() {
+            self.base == other.base || self.whole == other.whole
+        } else {
+            self.base == other.base && self.space == other.space
+        }
     }
-    // A bound on what a long name costs.
-    let last = w.len().saturating_sub(16).max(1)..w.len();
-    let all = std::iter::once(0).chain(last);
-    all.map(|at| w[at..].concat()).collect()
 }
 
 /// Whether two names are the same but for case, signs and a word for a tool.
 pub(super) fn spelled_alike(a: &str, b: &str) -> bool {
-    endings(a)[0] == endings(b)[0]
+    ToolName::of(a).whole == ToolName::of(b).whole
 }
 
-/// Whether two names are of one tool: they are [`spelled_alike`], or one has
-/// something before the other, such as a server (`fs-read`, `mcp__srv__fsRead`,
-/// `read`); or one is `search_2`.
+/// Whether two names on one span are of one tool, or one is `search_2`.
 fn agree(a: &str, b: &str) -> bool {
-    let (x, y) = (endings(a), endings(b));
-    x.contains(&y[0]) || y.contains(&x[0]) || is_again(a, b) || is_again(b, a)
+    ToolName::of(a).is(&ToolName::of(b)) || is_again(a, b) || is_again(b, a)
 }
 
 /// `search_2`, as MLflow calls the second span of one name in a trace.
@@ -652,40 +684,38 @@ pub(super) fn values(k: &str, v: &Value, out: &mut BTreeMap<String, Vec<Value>>)
 }
 
 /// What is known of the calls of one tool.
-#[derive(Default)]
 struct Seen {
     name: String,
+    parts: ToolName,
     /// The ids of its calls; an empty one for a call without.
     ids: HashSet<String>,
     /// Every argument that one had, with its value.
     args: HashSet<(String, String)>,
 }
 
-/// The tools that were called, by the endings of their names. What two names
-/// have to share to be of one tool is what [`agree`] asks for.
+/// The tools that were called. Which name is one of theirs is what
+/// [`ToolName::is`] says.
 #[derive(Default)]
 pub(super) struct Recorded {
     tools: Vec<Seen>,
     at: HashMap<String, usize>,
     whole: HashMap<String, Vec<usize>>,
-    ends: HashMap<String, Vec<usize>>,
+    base: HashMap<String, Vec<usize>>,
 }
 
 impl Recorded {
     pub(super) fn add(&mut self, c: &Call) {
         let at = *self.at.entry(c.name.clone()).or_insert_with(|| {
-            let at = self.tools.len();
-            for (i, end) in endings(&c.name).into_iter().enumerate() {
-                let of = if i == 0 {
-                    &mut self.whole
-                } else {
-                    &mut self.ends
-                };
-                of.entry(end).or_default().push(at);
-            }
+            let (at, parts) = (self.tools.len(), ToolName::of(&c.name));
+            let whole = self.whole.entry(parts.whole.clone());
+            whole.or_default().push(at);
+            let base = self.base.entry(parts.base.clone());
+            base.or_default().push(at);
             self.tools.push(Seen {
                 name: c.name.clone(),
-                ..Seen::default()
+                parts,
+                ids: HashSet::new(),
+                args: HashSet::new(),
             });
             at
         });
@@ -702,19 +732,15 @@ impl Recorded {
 
     /// The recorded tools that `name` is, one that is spelled like it first.
     fn of(&self, name: &str) -> impl Iterator<Item = &Seen> {
-        let all = endings(name);
-        let longer = self.ends.get(&all[0]).into_iter().flatten();
-        let same = all.into_iter().filter_map(|end| self.whole.get(&end));
-        (same.flatten().chain(longer)).map(|at| &self.tools[*at])
+        let name = ToolName::of(name);
+        let [whole, base] = [self.whole.get(&name.whole), self.base.get(&name.base)];
+        let all = whole.into_iter().chain(base).flatten();
+        all.map(|at| &self.tools[*at])
+            .filter(move |t| t.parts.is(&name))
     }
 
     pub(super) fn tool(&self, name: &str) -> Option<String> {
         self.of(name).next().map(|t| t.name.clone())
-    }
-
-    /// Whether a tool with this name was called, however it is spelled.
-    pub(super) fn has(&self, name: &str) -> bool {
-        self.whole.contains_key(&endings(name)[0])
     }
 
     /// Whether a call of the tool had this argument.

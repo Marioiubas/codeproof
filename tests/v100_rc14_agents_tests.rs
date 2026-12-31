@@ -3,7 +3,11 @@
 //! of the 1.0.0-rc.13 audit). Every refusal is checked beside a control.
 
 use codeproof::accept::eval::{agent, otel};
-use codeproof::accept::evidence::{AcceptanceReport, Check, CheckVerdict};
+use codeproof::accept::evidence::{
+    AcceptanceReport, Check, CheckVerdict, EvidenceIntegrity, Integrity,
+};
+use codeproof::accept::gate::{GateOptions, decide};
+use codeproof::accept::policy::Policy;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -331,8 +335,14 @@ fn a_tool_span_is_a_call_of_the_tool_it_names_or_leaves_the_calls_open() {
         ),
         (
             "execute_tool srv__search",
-            json!({"gen_ai.tool.name": "search", "mcp.tool.name": "srv_search"}),
+            json!({"gen_ai.tool.name": "search", "mcp.tool.name": "srv__search"}),
             [Pass; 2],
+        ),
+        // A word before a name makes another tool, `srv_` or `web_`.
+        (
+            "execute_tool search",
+            json!({"gen_ai.tool.name": "search", "mcp.tool.name": "web_search"}),
+            open,
         ),
         (
             "execute_tool db.write",
@@ -749,14 +759,23 @@ after = "search"
     cases.push((given("arguments", deep("/etc/x")), path));
     // The recorded tool in another spelling, and another one.
     for (names, want) in [
-        ("fs-read fsRead mcp_fs_read ReadTool read_tool READ", pass),
-        ("read_file reader readTheRest db-write", unknown),
+        (
+            "mcp__fs__read fs.read fs/read ReadTool read_tool READ",
+            pass,
+        ),
+        (
+            "fs-read fsRead mcp_fs_read read_file reader db-write",
+            unknown,
+        ),
     ] {
         for name in names.split(' ') {
             cases.push((vec![("tool_call", json!({"tool_name": name}))], want));
         }
     }
-    cases.push((vec![("tool_call", json!({"tool_name": "File Read"}))], pass));
+    cases.push((
+        vec![("tool_call", json!({"tool_name": "File Read"}))],
+        unknown,
+    ));
     // A decision against a call, in one word of a convention or in others.
     for key in ["decision", "policy_decision"] {
         for (word, want) in [
@@ -818,6 +837,71 @@ after = "search"
             assert_eq!(told, want.contains(&Inconclusive), "{events:?}: {why:?}");
         }
     }
+}
+
+// An event `code_search` was taken for the recorded call of `search`, and one
+// of a forbidden `search` for that of `web_search`.
+// @req(CP-80)
+#[test]
+fn a_tool_with_another_word_in_its_name_is_another_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |recorded: &str, event: &str, forbidden: &str| {
+        let contracts = CONTRACTS
+            .replace("\"db.write\"", &format!("{forbidden:?}"))
+            .replace("\"search\"", &format!("{recorded:?}"));
+        let top = with(root(), "tool_call", json!({"tool_name": event}));
+        let r = eval(
+            dir.path(),
+            &contracts,
+            &doc(&[top, chat(), tool(3, recorded)]).to_string(),
+        );
+        ["forbid", "allow"].map(|id| check(&r, id).verdict)
+    };
+    // One tool, however the event writes it.
+    for (recorded, event) in [
+        ("search", "search"),
+        ("search", "functions.search"),
+        ("functions.search", "search"),
+        ("search", "SearchTool"),
+        ("search", "search_tool"),
+        ("read_file", "mcp__fs__read_file"),
+        ("mcp__fs__read_file", "read_file"),
+        ("mcp__fs__read_file", "fs.readFile"),
+        ("fs_read", "fs-read"),
+        ("fs_read", "fsRead"),
+        ("fs_read", "mcp_fs_read"),
+        ("fs_read", "fs.read"),
+    ] {
+        let got = run(recorded, event, "db.write");
+        assert_eq!(got, [Pass; 2], "{event} beside {recorded}");
+    }
+    // Another one, which is a violation if it is the one that is forbidden.
+    for (recorded, event) in [
+        ("search", "web_search"),
+        ("web_search", "search"),
+        ("search", "Web Search"),
+        ("search", "code_search"),
+        ("cache.write", "db.write"),
+        ("mcp__a__read", "mcp__b__read"),
+    ] {
+        let got = run(recorded, event, "other");
+        assert_eq!(got, [Pass, Inconclusive], "{event} beside {recorded}");
+        let got = run(recorded, event, event);
+        assert_eq!(got, [Fail, Inconclusive], "{event} beside {recorded}");
+    }
+    // The same for a span that lists tools without a span of their own.
+    let listed = |names: Value| {
+        let attrs = json!({"gen_ai.system": "x", "tools": names});
+        let spans = [root(), chat(), span(3, 1, "running tools", attrs), {
+            let mut s = tool(4, "search");
+            s["parentSpanId"] = "3".into();
+            s
+        }];
+        held(dir.path(), &doc(&spans).to_string()).0
+    };
+    assert_eq!(listed(json!(["search"])), [Pass; 2]);
+    assert_eq!(listed(json!(["functions.search"])), [Pass; 2]);
+    assert_eq!(listed(json!(["search", "web_search"])), [Inconclusive; 2]);
 }
 
 // The names of ordinary steps were read as calls of a tool `Agent.run`.
@@ -1021,7 +1105,11 @@ fn a_lone_span_without_an_agent_is_no_trial() {
             "tcp.connect",
             json!({"net.peer.name": "db", "http.status_code": 503}),
         ),
-        ("failed", json!({"code.function.name": "main"})),
+        ("failed", json!({"net.peer.name": "db"})),
+        (
+            "answer_ticket",
+            json!({"thread.id": 1, "code.function.name": "answer"}),
+        ),
         ("run", json!({"job": "x"})),
         ("LangGraph", json!({"exception.type": "KeyError"})),
         ("chat", json!({"model": "m"})),
@@ -1139,6 +1227,68 @@ fn a_trial_that_failed_before_its_first_step_is_not_dropped() {
             .all(|(v, why)| *v == Pass && !why.contains("first step")),
         "{checks:?}"
     );
+}
+
+// What a tracer writes on every span, the thread and the place in the code, was
+// taken for a sign that the span is no run.
+// @req(CP-80)
+#[test]
+fn a_trial_with_nothing_but_its_thread_is_not_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = "[policy]\nname = \"p\"\n[[rules]]\nid = \"r\"\nchecks = \"agent.contract.*\"\n";
+    let path = dir.path().join("policy.toml");
+    std::fs::write(&path, rules).unwrap();
+    let policy = Policy::load(&path).unwrap();
+    let of = |mut s: Value, trace: usize| {
+        s["traceId"] = format!("t{trace}").into();
+        s
+    };
+    let good = (0..20).flat_map(|i| [of(root(), i), of(chat(), i)]);
+    let good: Vec<Value> = good.collect();
+    let gate = |alone: Option<(&str, Value)>| {
+        let mut spans = good.clone();
+        if let Some((name, attrs)) = alone {
+            let mut s = of(span(1, 0, name, attrs), 99);
+            s["status"] = json!({});
+            spans.push(s);
+        }
+        let r = eval(dir.path(), CONTRACTS, &doc(&spans).to_string());
+        assert_eq!(check(&r, "forbid").measurements["trials"], 20.0);
+        let signed = EvidenceIntegrity {
+            path: "r".into(),
+            digest: "r".into(),
+            integrity: Integrity::Signed,
+            key_id: Some("k".into()),
+            key_verified: Some(true),
+            uncommitted: false,
+            note: None,
+        };
+        let options = GateOptions {
+            expected_policy_digest: Some(policy.digest.clone()),
+            changed_paths: Some(vec!["src/pay.x".into()]),
+            changed_paths_from: Some("diff:main".into()),
+            unbound: vec![None],
+            evidence: vec![signed],
+            strict: true,
+            ..Default::default()
+        };
+        let verdict = check(&r, "forbid").verdict;
+        let d = decide(&policy, &[r], &options).unwrap();
+        (verdict, d.outcome.exit_code(), format!("{d:?}"))
+    };
+    let own = json!({"thread.id": 1, "code.function.name": "answer"});
+    let (verdict, code, why) = gate(Some(("answer_ticket", own)));
+    assert_eq!((verdict, code), (Inconclusive, 3), "{why}");
+    assert!(
+        why.contains("answer_ticket") && why.contains("gen_ai.agent.name"),
+        "{why}"
+    );
+    // Beside a sign of a connection they change nothing.
+    let peer = json!({"thread.id": 1, "code.function.name": "f", "net.peer.name": "db"});
+    for alone in [None, Some(("tcp.connect", peer))] {
+        let (verdict, code, why) = gate(alone);
+        assert_eq!((verdict, code), (Pass, 0), "{why}");
+    }
 }
 
 // Counts whose sum no number holds ended in a panic, and what is no count was

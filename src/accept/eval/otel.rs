@@ -676,7 +676,10 @@ fn unknown_call(sp: &Span, recorded: &Recorded, over: &HashSet<&str>) -> Option<
     if let Some(Value::Array(tools)) = sp.attrs.get("tools")
         && sp.name.starts_with("running")
     {
-        let missing = tools.iter().map(text_of).find(|t| !recorded.has(t))?;
+        let missing = tools
+            .iter()
+            .map(text_of)
+            .find(|t| recorded.tool(t).is_none())?;
         return Some(format!(
             "span {:?} lists {missing}, which has no span of its own",
             sp.name
@@ -697,7 +700,7 @@ fn unknown_call(sp: &Span, recorded: &Recorded, over: &HashSet<&str>) -> Option<
     }
     let by_name = read::call_in_name(&sp.name);
     let mut names = read::unknown_tools(sp);
-    names.retain(|(_, n)| !recorded.has(n));
+    names.retain(|(_, n)| recorded.tool(n).is_none());
     let key = names.pop().map(|(k, n)| (format!("`{k}`"), n));
     // A step of the program may be called `call_tools`, or `ToolCall.plan`.
     let step = read::has_kind(sp);
@@ -705,7 +708,8 @@ fn unknown_call(sp: &Span, recorded: &Recorded, over: &HashSet<&str>) -> Option<
         let before = sp.name.strip_suffix(n.as_str()).unwrap_or_default();
         by_name.is_some() && before.ends_with([':', ' '])
     };
-    let own = read::beside_word(&sp.name).filter(|n| !recorded.has(n) && (!step || apart(n)));
+    let own =
+        read::beside_word(&sp.name).filter(|n| recorded.tool(n).is_none() && (!step || apart(n)));
     if let Some((place, name)) = key.or(own.map(|n| ("its name".into(), n))) {
         return Some(format!(
             "span {:?} names the tool {name} in {place}, which this importer does not know",
@@ -779,16 +783,17 @@ fn told(group: &[Span], said: &[Read], loose: bool, recorded: &Recorded) -> Told
 }
 
 /// Whether a span is a request or a query that did not fail, or says nothing
-/// but how a connection or a thread was: no run, as far as it says.
+/// but how a connection was: no run, as far as it says.
 fn is_request(sp: &Span) -> bool {
-    const PLACE: &str = "net. network. tls. peer. server. client. thread. code. dns.";
+    const PLACE: &str = "net. network. tls. peer. server. client. dns.";
+    // Any program says so where it runs, a run that failed at once too.
+    const ANY: &str = "thread. code.";
     let of = |k: &String| begins(k, ANOTHER) && !k.starts_with("exception.");
     let failed = |(k, v): (&String, &Value)| {
         k.ends_with("status_code") && text_of(v).parse::<u32>().is_ok_and(|n| n >= 500)
     };
-    // Any program may say where it runs, and that it failed there.
     let place = |k: &String| of(k) || begins(k, PLACE);
-    let only = !sp.attrs.is_empty() && sp.attrs.keys().all(place);
+    let only = sp.attrs.keys().any(place) && sp.attrs.keys().all(|k| place(k) || begins(k, ANY));
     let only = only && !sp.events.iter().any(|e| e.name == "exception");
     (only || sp.attrs.keys().any(of)) && sp.status_code != 2 && !sp.attrs.iter().any(failed)
 }
