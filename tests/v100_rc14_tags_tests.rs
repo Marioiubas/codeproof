@@ -926,6 +926,87 @@ fn a_ruby_method_is_written_again_by_send_and_by_a_list() {
     each(cases);
 }
 
+// `del Base` behind the classes that extend it is the usual way to keep a base
+// from running by itself; since 1.0.0-rc.13 its tests were in doubt.
+// @req(CP-80)
+#[test]
+fn a_base_class_that_is_deleted_leaves_its_tests_to_the_class_that_extends_it() {
+    let base = "class Base(unittest.TestCase):\n    n = 5\n\n    # @req(R1)\n    def test_refund(self):\n        self.assertEqual(refund(self.n, 3), self.n - 3)\n\n";
+    let small = "class TestSmall(Base):\n    n = 4\n\n";
+    let own = |body: &str| format!("class TestSmall(Base):\n    {body}\n\n");
+    // The empty one is told by itself.
+    let both = format!("{EMPTY} {DOUBT}");
+    let cases = [
+        ("kept", format!("{small}del Base\n"), ""),
+        ("no_del", small.to_string(), ""),
+        (
+            "two",
+            format!("{small}class TestBig(Base):\n    n = 9\n\ndel Base\n"),
+            "",
+        ),
+        (
+            "with_a_setup",
+            format!("{}del Base\n", own("def setUp(self):\n        self.n = 7")),
+            "",
+        ),
+        ("nobody", "del Base\n".to_string(), GONE),
+        ("before", format!("Kept = Base\ndel Base\n{small}"), DOUBT),
+        ("both", format!("{small}del Base, TestSmall\n"), DOUBT),
+        ("later", format!("{small}del Base\ndel TestSmall\n"), DOUBT),
+        (
+            "again",
+            format!("{small}del Base\nTestSmall = None\n"),
+            DOUBT,
+        ),
+        (
+            "maybe",
+            format!("if DB:\n    class TestSmall(Base):\n        pass\n\ndel Base\n"),
+            DOUBT,
+        ),
+        (
+            "overridden",
+            format!("{}del Base\n", own("def test_refund(self):\n        pass")),
+            &both,
+        ),
+        (
+            "overridden_by_name",
+            format!("{}del Base\n", own("test_refund = None")),
+            DOUBT,
+        ),
+        (
+            "overridden_from_without",
+            format!("{small}TestSmall.test_refund = None\ndel Base\n"),
+            DOUBT,
+        ),
+        (
+            "with_another",
+            format!(
+                "class Quiet:\n    def test_refund(self):\n        pass\n\nclass TestSmall(Quiet, Base):\n    pass\n\ndel Base\n"
+            ),
+            DOUBT,
+        ),
+        (
+            "not_a_test",
+            format!("{}del Base\n", own("__test__ = False")),
+            DOUBT,
+        ),
+        (
+            "written_elsewhere",
+            format!("{small}del Base\nglobals()['TestSmall'] = None\n"),
+            DOUBT,
+        ),
+    ];
+    each(cases.map(|(name, tail, want)| {
+        let test =
+            format!("import unittest\nfrom shop.pay import refund\nDB = False\n\n{base}{tail}");
+        let files = files(&[
+            ("shop/pay.py", "def refund(a, b):\n    return a - b\n"),
+            ("tests/test_pay.py", &test),
+        ]);
+        case(name, told(&files), want)
+    }));
+}
+
 // @req(CP-80)
 // The project may open the module of Minitest's assertions again, as it may
 // its class: an `assert_equal` that is written there is the one that runs.

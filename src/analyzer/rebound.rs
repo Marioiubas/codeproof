@@ -9,6 +9,8 @@
 //! test, as it is under a decorator, unless this file has the function and it
 //! does not plainly call what it is given.
 //!
+//! `del Base` behind a class that extends `Base` leaves the tests to that one.
+//!
 //! What may give the name another meaning is a doubt: a binding under a
 //! condition or in a loop, the old value kept somewhere. A file that writes
 //! names by any other way than a plain statement (a star import, `exec`,
@@ -81,6 +83,8 @@ struct Bind<'s> {
     def: Option<bool>,
     /// The scope that a class opens.
     class: Option<usize>,
+    /// It only takes the name away.
+    del: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -359,6 +363,7 @@ impl<'s> Reading<'s> {
                 made_of_it: named_there && !drops
                     || value.is_some_and(|v| v != t && short(v, source) == Some(text)),
                 doubt: !plain || drops,
+                del: by.kind() == "delete_statement",
                 ..Bind::default()
             });
         }
@@ -406,6 +411,7 @@ impl<'s> Reading<'s> {
             doubt: drops,
             def: Some(plain),
             class,
+            del: false,
         });
         class
     }
@@ -670,6 +676,48 @@ impl<'s> Reading<'s> {
         }
     }
 
+    /// The classes of tests that go on without their name (`del Base`), and
+    /// where the class is that runs all their tests: it extends nothing else,
+    /// writes none of these names itself, and nothing touches its name.
+    fn heirs(&self) -> HashMap<Span, usize> {
+        let mut out = HashMap::new();
+        if self.ruby || !self.binds.iter().any(|b| b.del) {
+            return out;
+        }
+        let text = |s: Span| self.source.get(s.0..s.1).unwrap_or("");
+        let mut times: HashMap<&str, usize> = HashMap::new();
+        let mut within: HashMap<usize, HashSet<&str>> = HashMap::new();
+        for b in &self.binds {
+            if b.name.starts_with("test") {
+                within.entry(b.scope).or_default().insert(b.name);
+            }
+            *times.entry(b.name).or_default() += usize::from(b.scope == 0);
+        }
+        let classes = || self.binds.iter().filter(|b| b.scope == 0 && b.block == 0);
+        let mut bases: HashMap<&str, &Bind<'_>> = HashMap::new();
+        for b in classes() {
+            let Some(own) = b.class else { continue };
+            let of = text(b.value).split_once('(').map(|(_, of)| of);
+            let of = of.and_then(|of| bases.get(of.trim_end_matches(')').trim()));
+            if let Some(base) = of
+                && times[b.name] == 1
+                && b.value.0 == b.at.0
+                && (b.name.starts_with("Test") || text(base.value).contains("TestCase"))
+                && ![base.at, b.at]
+                    .iter()
+                    .any(|s| text(*s).contains("__test__"))
+            {
+                let names = |scope: Option<usize>| scope.and_then(|s| within.get(&s));
+                let shared = names(base.class).zip(names(Some(own)));
+                if shared.is_none_or(|(a, b)| a.is_disjoint(b)) {
+                    out.entry(base.at).or_insert(b.at.0);
+                }
+            }
+            bases.insert(b.name, b);
+        }
+        out
+    }
+
     /// Goes through what was read, in the order of the file.
     fn settle(self) -> Rebound {
         let mut out = Rebound::default();
@@ -680,6 +728,7 @@ impl<'s> Reading<'s> {
                 at.get(first).is_some_and(|&p| p < to)
             })
         };
+        let heirs = self.heirs();
         // What is in doubt, whatever comes after it, and by which line.
         let mut later = Vec::new();
         for b in &self.binds {
@@ -705,6 +754,9 @@ impl<'s> Reading<'s> {
                     return true;
                 }
                 if b.made_of_it || is_def && (runs == Some(false) || d.def == Some(false)) {
+                    return true;
+                }
+                if b.del && b.block == d.block && heirs.get(&d.at).is_some_and(|at| *at < b.at.0) {
                     return true;
                 }
                 let sure = runs == Some(true)
