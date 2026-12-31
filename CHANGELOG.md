@@ -57,6 +57,7 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - The name of a contract could forge a line in the output of `doctor`.
 - `mocha --dry-run=false` was taken for a dry run.
 - A sentence in the entry for rc.13, on remediations that are about models only.
+- **Install instructions:** the README, the documentation and the examples for the GitHub Action, GitLab and pre-commit named v0.39.0, which was never released. They name v1.0.0-rc.14.
 
 ### Known limits
 - **A results file** that a test writes itself is believed where the runner is alone in the command and prints no sum (as in rc.13).

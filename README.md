@@ -27,7 +27,7 @@ curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/inst
 
 The installer picks the archive for your platform, verifies it against the release's
 `SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
-`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.39.0`.
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v1.0.0-rc.14`.
 
 Release archives are published for:
 
@@ -44,7 +44,7 @@ To verify one by hand:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS.txt
-gh attestation verify codeproof-v0.39.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
+gh attestation verify codeproof-v1.0.0-rc.14-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
 From v0.39.0 on, releases also carry a cosign signature of `SHA256SUMS.txt`, a CycloneDX SBOM per archive and a reproducible-build check; see [docs/RELEASE_VERIFICATION.md](docs/RELEASE_VERIFICATION.md).
@@ -55,10 +55,12 @@ From v0.39.0 on, releases also carry a cosign signature of `SHA256SUMS.txt`, a C
 cargo install --locked codeproof
 ```
 
+The version there can be older than the newest release. The crates.io badge at the top shows which one it is.
+
 ### From source
 
 ```bash
-cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.39.0
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v1.0.0-rc.14
 ```
 
 or from a checkout:
@@ -320,7 +322,7 @@ codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 ### GitHub Action
 
 ```yaml
-- uses: Marioiubas/codeproof@v0.39.0
+- uses: Marioiubas/codeproof@v1.0.0-rc.14
   with:
     mode: scan          # or verify (runs the repository's tests; trusted PRs only)
     fail-on: fail       # fail | inconclusive | never
