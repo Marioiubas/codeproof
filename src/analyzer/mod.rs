@@ -16,6 +16,7 @@ pub(crate) mod idle;
 pub(crate) mod inert;
 pub mod java;
 mod jest;
+pub(crate) mod js_promises;
 pub mod js_ts;
 pub mod kotlin;
 pub(crate) mod parked;
@@ -2016,6 +2017,7 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         unread_handlers: Vec::new(),
         rebound: Vec::new(),
         split_checks: Vec::new(),
+        given: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
         unread_checks: Vec::new(),
@@ -2094,6 +2096,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         unread_handlers: Vec::new(),
         rebound: Vec::new(),
         split_checks: Vec::new(),
+        given: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
         unread_checks: Vec::new(),
@@ -2796,6 +2799,7 @@ impl PackageIndex {
             out.production.extend(b.production.iter().cloned());
             out.of_tests.extend(b.of_tests.iter().cloned());
             out.crates.extend(b.crates.iter().cloned());
+            out.coroutines.extend(b.coroutines.iter().cloned());
         }
         out.indexed = true;
         out.setup = self.setup.of(file);
@@ -3131,7 +3135,8 @@ fn analyze_whole(
 
     let root = tree.root_node();
     use crate::dataflow::helpers;
-    let around = stored::COUNTED.take();
+    let (around, given) = (stored::COUNTED.take(), stored::TOLD.take());
+    let storing = stored::STORING.take();
     // Read once for the syntax rules and the data flow.
     match language {
         Language::Rust => {
@@ -3216,6 +3221,9 @@ fn analyze_whole(
     let splits = package.map_or(&[][..], |p| &p.splits);
     doubt_stored(stored::COUNTED.replace(around), splits, &mut analysis);
     stored::doubt_callers(root, source, language, &mut analysis);
+    let told = stored::TOLD.replace(given);
+    stored::STORING.set(storing);
+    analysis.given = told.into_iter().collect();
     // What was read is still reported; what was lost makes the file partial.
     analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests)
         .or_else(|| {
@@ -4114,14 +4122,117 @@ pub(crate) fn is_pure_repeat(operand: &str) -> bool {
     !op.is_empty() && !op.contains('(')
 }
 
+/// How code says that it is not written yet: the one list for every language.
+const UNWRITTEN: [&str; 6] = [
+    "not implemented",
+    "unimplemented",
+    "not yet implemented",
+    "to be implemented",
+    "not currently implemented",
+    "not been implemented",
+];
+
 pub(crate) fn contains_placeholder_phrase(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.contains("not implemented")
-        || lower.contains("unimplemented")
-        || lower.contains("todo")
-        || lower.contains("stub")
-        || lower.contains("placeholder")
-        || says_implement_me(&lower)
+    says_stub(&lower) || is_unwritten(&lower, 2, || true)
+}
+
+fn says_stub(lower: &str) -> bool {
+    let words = ["todo", "stub", "placeholder"];
+    words.iter().any(|w| lower.contains(w))
+}
+
+/// Whether `lower`, in lower case, says that the code around it is not written:
+/// by one of the `first` of [`UNWRITTEN`] wherever it stands. The others are
+/// said of one case as well (`mode b is not yet implemented`), so that they
+/// count only if that is the `whole` of a function; and what is `to be
+/// implemented by subclasses` is [left to them](is_for_subclasses).
+pub(crate) fn is_unwritten(lower: &str, first: usize, whole: impl Fn() -> bool) -> bool {
+    let (first, others) = UNWRITTEN.split_at(first);
+    let said = |p: &&str| {
+        let mut at = lower
+            .match_indices(*p)
+            .map(|(at, _)| &lower[at + p.len()..]);
+        at.any(|after| !is_for_subclasses(after))
+    };
+    first.iter().any(|p| lower.contains(p))
+        || says_implement_me(lower)
+        || others.iter().any(said) && whole()
+}
+
+/// Whether `after`, in lower case, goes on with `by subclasses`, `in the derived
+/// class` or the like.
+fn is_for_subclasses(after: &str) -> bool {
+    let mut words = after.split_whitespace();
+    if !after.starts_with(' ') || !matches!(words.next(), Some("by" | "in")) {
+        return false;
+    }
+    let mut kind = false;
+    for w in words {
+        match w {
+            "a" | "an" | "the" | "each" | "every" | "any" | "all" | "its" => {}
+            "child" | "derived" | "inheriting" | "concrete" | "extending" => kind = true,
+            _ => {
+                let of = ["subclass", "sub-class"].iter().any(|s| w.starts_with(s));
+                return of || kind && w.starts_with("class");
+            }
+        }
+    }
+    false
+}
+
+/// Whether `n`, a throw or a panic, says that the code around it is not
+/// written.
+pub(crate) fn is_unwritten_failure(n: Node<'_>, source: &str) -> bool {
+    let lower = node_text(n, source).to_ascii_lowercase();
+    says_stub(&lower) || is_unwritten(&lower, 2, || does_only(n).is_some())
+}
+
+/// The function whose body is no more than `n`: a method too, or a closure that
+/// a variable names. One that is given to a call or stands in a table is a case.
+pub(crate) fn does_only(mut n: Node<'_>) -> Option<Node<'_>> {
+    while let Some(p) = n.parent() {
+        match p.kind() {
+            "expression_statement"
+            | "statement_list"
+            | "statements"
+            | "block"
+            | "statement_block"
+            | "constructor_body"
+            | "function_body"
+            | "body_statement"
+            | "arrow_expression_clause" => {
+                let mut walk = p.walk();
+                let mut of = p.named_children(&mut walk);
+                if of.any(|c| c.id() != n.id() && !c.kind().contains("comment")) {
+                    return None;
+                }
+            }
+            "arrow_function"
+            | "function_expression"
+            | "closure_expression"
+            | "lambda_expression" => {
+                let named = ["variable_declarator", "let_declaration"];
+                return p.parent().filter(|v| named.contains(&v.kind()));
+            }
+            // `const table = { load() { … } }`
+            "method_definition" => {
+                return Some(p).filter(|p| p.parent().is_some_and(|o| o.kind() != "object"));
+            }
+            "method"
+            | "singleton_method"
+            | "function_item"
+            | "function_declaration"
+            | "local_function_statement"
+            | "method_declaration"
+            | "constructor_declaration" => {
+                return Some(p);
+            }
+            _ => return None,
+        }
+        n = p;
+    }
+    None
 }
 
 /// `implement me`, what GoLand writes into a stub, and not `implement
@@ -4160,17 +4271,11 @@ pub(crate) fn only_says_unwritten(body: Node<'_>, source: &str, makers: &[&str])
     };
     let before: String = before.chars().filter(|c| !c.is_whitespace()).collect();
     let said = said.to_lowercase();
+    let said = said.trim_matches(|c: char| !c.is_alphanumeric());
+    let said = said.trim_end_matches(" yet");
     makers.iter().any(|m| before.ends_with(m))
         && !after.contains('+')
-        && matches!(
-            said.trim_matches(|c: char| !c.is_alphanumeric()),
-            "not implemented"
-                | "not yet implemented"
-                | "not implemented yet"
-                | "unimplemented"
-                | "implement me"
-                | "todo"
-        )
+        && (matches!(said, "implement me" | "todo") || UNWRITTEN.contains(&said))
 }
 
 /// Classification of one assertion line for CP015.

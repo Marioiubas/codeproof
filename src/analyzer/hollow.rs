@@ -254,7 +254,9 @@ fn says_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
         });
         let Some(receiver) = receiver.filter(|r| {
             matches!(r.kind(), "method_invocation" | "call_expression")
-                && (only_describes(method.trim_matches('`')) || method == "get")
+                // `assertThat(x).equals(4)` is what every object has.
+                && (only_describes(method.trim_matches('`'))
+                    || matches!(method, "get" | "equals" | "hashCode"))
         }) else {
             break;
         };

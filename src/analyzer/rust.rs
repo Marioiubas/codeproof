@@ -1,5 +1,5 @@
 use super::decl::RustIgnored;
-use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use super::{extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use crate::walk::Links;
@@ -356,19 +356,18 @@ fn walk_body_for_prod_issues<'t>(
                             format!("Placeholder macro `{macro_name}!` found in `{fn_name}`"),
                             source,
                         ));
-                    } else if matches!(macro_name, "panic" | "unreachable") {
-                        let full = node_text(node, source);
-                        if contains_placeholder_phrase(full) {
-                            out.findings.push(make_finding(
-                                FindingKind::PlaceholderImpl,
-                                Severity::Critical,
-                                file,
-                                node,
-                                fn_name,
-                                format!("Placeholder {macro_name}!() found in `{fn_name}`"),
-                                source,
-                            ));
-                        }
+                    } else if matches!(macro_name, "panic" | "unreachable")
+                        && super::is_unwritten_failure(node, source)
+                    {
+                        out.findings.push(make_finding(
+                            FindingKind::PlaceholderImpl,
+                            Severity::Critical,
+                            file,
+                            node,
+                            fn_name,
+                            format!("Placeholder {macro_name}!() found in `{fn_name}`"),
+                            source,
+                        ));
                     }
                 }
             }

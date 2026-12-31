@@ -242,6 +242,10 @@ pub struct FileAnalysis {
     /// the two.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub split_checks: Vec<(usize, String)>,
+    /// The functions that a caught failure is given to and that are not seen to
+    /// fail by it: one for each line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<(usize, String)>,
     /// The lines of Java's tests whose every assertion is the keyword
     /// `assert`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

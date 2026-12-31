@@ -492,6 +492,12 @@ fn js_node<'t>(
                 bind(binds, node_text(p, source));
             }
         }
+        // `for (const load of loaders)`
+        "for_in_statement" => {
+            if let Some(left) = n.child_by_field_name("left") {
+                bind_targets(left, source, binds);
+            }
+        }
         "variable_declarator" => {
             let Some(name) = n.child_by_field_name("name") else {
                 return;
@@ -1122,6 +1128,10 @@ pub struct FileBindings {
     /// it imports from them. Those of the project are not among them.
     #[serde(default)]
     pub crates: BTreeSet<String>,
+    /// Python and JavaScript: what the file calls the `async` functions that it
+    /// imports, and those of a class or a module that it does.
+    #[serde(default)]
+    pub coroutines: BTreeSet<String>,
 }
 
 /// Why an import was not resolved.
@@ -1761,6 +1771,15 @@ impl SymbolIndex {
                 .or_default()
                 .push(r.2.as_str());
         }
+        let coroutines_of: BTreeMap<&str, &BTreeSet<String>> = (inputs.iter())
+            .filter(|i| matches!(family(i.language), Some("python" | "javascript")))
+            .map(|i| (i.rel_path, &i.helpers.coroutines))
+            .collect();
+        let coroutines = |id: &str, ms: &BTreeMap<String, Module>| {
+            let mut files = ms.get(id).into_iter().flat_map(|m| &m.files);
+            let only = files.next().filter(|_| files.next().is_none());
+            only.and_then(|f| coroutines_of.get(f.as_str()).copied())
+        };
         let rebound_in: BTreeMap<&str, &BTreeSet<String>> = inputs
             .iter()
             .map(|i| (i.rel_path, &i.symbols.rebound))
@@ -1872,6 +1891,14 @@ impl SymbolIndex {
                                 }
                                 continue;
                             }
+                            for c in coroutines(&r.1, ms).into_iter().flatten() {
+                                match c.strip_prefix(r.2.as_str()) {
+                                    Some(rest) if rest.is_empty() || rest.starts_with('.') => {
+                                        b.coroutines.insert(format!("{local}{rest}"));
+                                    }
+                                    _ => {}
+                                }
+                            }
                             if !graph.contains_key(&r) {
                                 continue;
                             }
@@ -1886,6 +1913,9 @@ impl SymbolIndex {
                             }
                         }
                         ImportKind::Module => {
+                            let of = coroutines(id, ms).into_iter().flatten();
+                            let of = of.filter(|c| !c.starts_with("self."));
+                            b.coroutines.extend(of.map(|c| format!("{local}.{c}")));
                             for d in asserting_defs.into_iter().flatten() {
                                 b.asserting.insert(member(fam, local, d));
                             }

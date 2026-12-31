@@ -2,8 +2,8 @@
 //! and does not ask for itself. Whether a hook that runs after the test fails
 //! by it is not judged: where one names it, or a function of the file that the
 //! hook names does, the test earns no more than `traced`. Else it is lost.
-//! Nor is it judged what the test does with a field that it reads again, or a
-//! fixture of another file with what it is given.
+//! Nor is it judged what a function does that is not known, or a fixture of
+//! another file, with what it is given (`inert/kept.rs`).
 
 use super::inert::{Inert, callee, is_closure, is_function, named, tail, words};
 use super::node_text;
@@ -12,7 +12,7 @@ use crate::language::Language;
 use crate::model::{FileAnalysis, Finding, FindingKind};
 use crate::walk::preorder_with;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 use tree_sitter::Node;
 
@@ -28,6 +28,11 @@ thread_local! {
     /// and whether its failure is only stored; and those that do not since it
     /// is caught and goes no further. With where each stands.
     pub(super) static COUNTED: RefCell<Vec<Counted>> = const { RefCell::new(Vec::new()) };
+    /// The functions that a failure is given to and that are not seen to fail by
+    /// it: the first of each line.
+    pub(super) static TOLD: RefCell<BTreeMap<usize, String>> = const { RefCell::new(BTreeMap::new()) };
+    /// The helpers of the file whose assertions only store that they fail.
+    pub(super) static STORING: RefCell<HashSet<String>> = RefCell::default();
 }
 
 pub(super) type Counted = (usize, Option<bool>, (u32, u32));
@@ -185,4 +190,29 @@ pub(super) fn doubt_callers(
         t.assertions += 1;
         analysis.rebound.push((t.line, 0));
     }
+}
+
+/// Notes that all that the helper with `body` asserts only stores that it fails.
+pub(super) fn note_storing(body: Node<'_>, source: &str) {
+    let mut around = std::iter::successors(Some(body), |n| n.parent()).take(3);
+    let name = around.find_map(|n| n.child_by_field_name("name"));
+    let name = name.map(|name| node_text(name, source).to_string());
+    STORING.with_borrow_mut(|all| all.extend(name));
+}
+
+/// Whether `n` is no more than a call of such a helper.
+pub(super) fn calls_storing(mut n: Node<'_>, source: &str) -> bool {
+    STORING.with_borrow(|all| {
+        let bare =
+            |n: Node<'_>| n.kind().starts_with("await") || n.kind() == "expression_statement";
+        while !all.is_empty()
+            && bare(n)
+            && let Some(of) = n.named_child(0)
+        {
+            n = of;
+        }
+        let name = callee(n).filter(|_| !all.is_empty());
+        let name = name.and_then(|c| words(tail(c, source)).last());
+        name.is_some_and(|name| all.contains(name))
+    })
 }

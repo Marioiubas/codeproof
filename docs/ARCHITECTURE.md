@@ -139,7 +139,10 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    `analyzer::inert`, with `analyzer::chains` (JavaScript promises) and
    `analyzer::chains_jvm` (futures, reactive and coroutine pipelines) for the
    chains nothing waits for, and `analyzer::flushed` for what an Angular zone
-   or an AngularJS digest waits for. `analyzer::guards` tells which `throw` of
+   or an AngularJS digest waits for. What becomes of one that is caught and
+   kept is followed in `analyzer::inert::kept`, and what a call of an `async`
+   function gives that nobody awaits is told in `analyzer::js_promises` and
+   `analyzer::idle`. `analyzer::guards` tells which `throw` of
    an assertion's error in a helper is a check, and `dataflow::library_types`
    which variables hold a value of the platform's own. Whether the runner runs a test at all is decided
    in `analyzer::collected` (JUnit 5, pytest), with `analyzer::setup` for what

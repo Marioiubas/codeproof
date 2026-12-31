@@ -348,6 +348,7 @@ struct Chains<'t, 's> {
     /// The file imports a reactive library.
     reactive: bool,
     futures: bool,
+    kotest: bool,
     /// What a `subscribe` drops is kept: a hook of Reactor or RxJava that
     /// the file sets takes it, or RxJava 1 throws it.
     hooked: bool,
@@ -400,6 +401,7 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> (Vec<Span>, Unsettled) {
             "CompletableFuture",
             "CompletionStage",
         ]),
+        kotest: used(&["io.kotest."]),
         hooked: source.lines().any(|l| {
             l.trim_start()
                 .strip_prefix("import ")
@@ -1322,6 +1324,8 @@ impl<'t, 's> Chains<'t, 's> {
             // JUnit's `Executable` gives nothing back.
             "forEach" | "forEachOrdered" | "runTest" | "repeat" | "apply" | "also" | "launch"
             | "dynamicTest" => Err(Value::Dropped),
+            // A leaf of Kotest's.
+            "test" | "it" | "should" if self.kotest => Err(Value::Dropped),
             "run" | "let" | "with" | "runBlocking" | "withContext" | "coroutineScope" => Ok(node),
             _ => Err(Value::Consumed),
         }

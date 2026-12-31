@@ -385,8 +385,10 @@ impl Handlers {
                 | "assignment_expression"
                 | "augmented_assignment_expression"
                 | "update_expression"
-                | "yield_expression"
-                | "new_expression" => Does::HandsOn,
+                | "yield_expression" => Does::HandsOn,
+                // `throw`n or handed on; `new Date()` before it is no more than
+                // that, nor is what a logger is given.
+                "new_expression" if n.start_byte() >= logged && mentions(n) => Does::HandsOn,
                 // `const text = String(e);`: another name for it.
                 "variable_declarator" if mentions(n) => Does::HandsOn,
                 "call_expression" => {

@@ -776,7 +776,7 @@ fn production_fun<'t>(
                 let compact: String = txt.chars().filter(|c| !c.is_whitespace()).collect();
                 let bare = compact.starts_with("throwNotImplementedE") && compact.contains('(')
                     || (compact.ends_with("UnsupportedOperationException()") && !is_override);
-                if bare || common::is_placeholder_message(txt, true) {
+                if bare || common::is_placeholder_message(n, source, true) {
                     out.findings.push(make_finding(
                         FindingKind::PlaceholderImpl,
                         Severity::Critical,

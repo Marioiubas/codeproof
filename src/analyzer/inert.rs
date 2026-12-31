@@ -14,10 +14,10 @@
 //!   that nothing makes anything but `False`, `0` or `None`), or in a loop
 //!   over an empty literal;
 //! - in a `try` whose handler catches assertion failures and drops them:
-//!   it does not rethrow, fail, assert or skip, does nothing with the error,
-//!   or with what it makes of it, but log it ([`only_writes`], by what a
-//!   logger is called and does, not by a list of them), and leaves no result
-//!   behind; nor is there a loop around it that goes on until the assertion
+//!   it does not rethrow, fail, assert or skip, only logs the error
+//!   ([`only_writes`], by what a logger is called and does, not by a list of
+//!   them), and no failure of the test follows from what it keeps of it
+//!   ([`kept`] has the rule); nor is there a loop around it that goes on until the assertion
 //!   holds (`contextlib.suppress`, a
 //!   dropped `catch_unwind` or `runCatching`, and `.catch(() => {})`
 //!   likewise; what a promise's handler does, by whatever name it is given,
@@ -33,9 +33,9 @@
 //!   A handler that itself fails (`fail("threw")`) checks that nothing
 //!   throws and keeps its credit.
 //!
-//! Anything undecided keeps its credit: a handler that stores the error,
-//! passes it on or returns a value to a caller, a closure passed somewhere, a
-//! condition that can hold, a statement the build may leave out.
+//! Anything undecided keeps its credit: a closure passed somewhere, a condition
+//! that can hold, a statement the build may leave out. A failure of which it
+//! cannot be told what becomes of it earns no more than `traced`.
 
 use super::decl::{encloses, outermost};
 use super::node_text;
@@ -46,6 +46,9 @@ use crate::walk::{Visit, preorder, preorder_with};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tree_sitter::Node;
+
+mod kept;
+use kept::Reaches;
 
 pub(super) type Span = (usize, usize);
 
@@ -127,6 +130,10 @@ struct Failing<'s> {
     depth: u16,
     /// For a `throw`, the function it is in.
     func: Option<usize>,
+    /// The innermost conditional, loop or handler around it.
+    within: Span,
+    /// The innermost function or closure around it, by its start.
+    own: usize,
     text: &'s str,
 }
 
@@ -1063,18 +1070,9 @@ pub(super) fn only_writes(callee: &str) -> bool {
 /// A call that only writes its arguments out (`console.log(e)`,
 /// `e.printStackTrace()`): an error given to it is still dropped.
 pub(super) fn logs(n: Node<'_>, source: &str) -> bool {
-    let Some(f) = callee(n) else {
+    let Some(callee) = kept::called(n, source) else {
         return false;
     };
-    // Java and Ruby name the method alone.
-    let on = n.child_by_field_name("object");
-    let on = on.or_else(|| n.child_by_field_name("receiver"));
-    let from = on.map_or(f.start_byte(), |on| on.start_byte());
-    let mut start = from.max(f.end_byte().saturating_sub(SHORT));
-    while !source.is_char_boundary(start) {
-        start += 1;
-    }
-    let callee = source.get(start..f.end_byte()).unwrap_or("");
     // `error!`, `tracing::event!`, `defmt::error!`
     let last = callee.rsplit(':').next().unwrap_or(callee);
     n.kind() == "macro_invocation" && words("error event dbg writeln").any(|w| w == last)
@@ -1672,6 +1670,7 @@ struct Found<'t> {
     results: Vec<usize>,
     /// Starts of all `return`s.
     returns: Vec<usize>,
+    parts: kept::Parts<'t>,
     /// Functions and closures declared here: name, and their whole span.
     declared: Vec<(&'t str, Span)>,
     /// Leaves by text, so a name's uses are found.
@@ -1713,6 +1712,10 @@ struct Found<'t> {
     subtest: Option<usize>,
 }
 
+/// What a condition reads that only asks where the test runs.
+/// The first of them start it.
+const WHERE: &str = "os sys platform System process environ get getenv name version_info env";
+
 impl OnFailure<'_> {
     /// True when the test also fails if nothing is thrown, so that the
     /// handler has to run.
@@ -1728,8 +1731,10 @@ impl OnFailure<'_> {
         // The handler takes the test's own failure for the one it expects.
         let taken = |x: &Failing<'_>| self.takes.as_ref().is_some_and(|t| r.receives(t, x));
         // `fail()` after the call, in the `try` or once it is over.
+        // Under a condition or in a loop of its own it may not be reached.
+        let reached = |x: &Failing<'_>| x.within.0 <= self.span.0 && self.span.1 <= x.within.1;
         if fails().any(|x| {
-            x.depth <= self.depth
+            reached(x)
                 && ((x.at >= self.span.1 && !f.swallowed.contains(&x.at))
                     || match self.code {
                         Some((start, end)) => x.at >= start && x.at < end && !taken(x),
@@ -2060,8 +2065,14 @@ struct At {
     statement: bool,
     /// In a call that only logs.
     logged: bool,
+    /// Up to where what is declared here is known.
+    block: usize,
     /// In a function or closure declared in the body.
     nested: bool,
+    /// The innermost conditional, loop or handler around it.
+    within: Span,
+    /// The innermost function or closure around it, by its start.
+    own: usize,
     /// How many conditionals, loops and handlers enclose it.
     depth: u16,
     /// The function whose caller sees what is thrown here, by its start.
@@ -2279,6 +2290,15 @@ impl<'s> Inert<'s> {
         };
         settled(body, source, &mut f);
         let mut idle = super::idle::Idle::default();
+        // What is around a body is far to find where it is deep.
+        if family == Family::Python
+            && !helpers.coroutines.is_empty()
+            && let Some(own) = body
+                .parent()
+                .and_then(|f| f.child_by_field_name("parameters"))
+        {
+            idle.renames(own, source);
+        }
         let top = At {
             in_class: false,
             // `it("adds", checkAdd)`: the body itself is what runs, though
@@ -2286,13 +2306,17 @@ impl<'s> Inert<'s> {
             decorated: true,
             statement: true,
             logged: false,
+            block: usize::MAX,
             nested: false,
+            within: span(body),
+            own: body.start_byte(),
             depth: 0,
             func: body.start_byte(),
             looped: false,
             endless: false,
             bare: false,
-            unit: false,
+            // Nobody looks at what a test gives, so its last line is a statement.
+            unit: family == Family::Kotlin && !in_helper,
             line: None,
             inline: Inline::No,
             unread: false,
@@ -2324,6 +2348,8 @@ impl<'s> Inert<'s> {
                         at: n.start_byte(),
                         depth: at.depth,
                         func,
+                        within: at.within,
+                        own: at.own,
                         text: node_text(n, source),
                     });
                 }
@@ -2342,6 +2368,8 @@ impl<'s> Inert<'s> {
                     at: n.start_byte(),
                     depth: at.depth,
                     func,
+                    within: at.within,
+                    own: at.own,
                     text: short(n, source).unwrap_or(""),
                 });
             }
@@ -2358,6 +2386,8 @@ impl<'s> Inert<'s> {
                     at: first.start_byte(),
                     depth: at.depth,
                     func: None,
+                    within: at.within,
+                    own: at.own,
                     text: "",
                 });
             }
@@ -2372,6 +2402,7 @@ impl<'s> Inert<'s> {
             if family == Family::JavaScript {
                 promise_names(n, &r, &voice, &mut f);
             }
+            f.parts.read(n, at, &r, &voice);
             read(n, *at, &r, &mut f);
             on_failure(n, *at, &r, &mut f);
             let kind = n.kind();
@@ -2399,7 +2430,21 @@ impl<'s> Inert<'s> {
                 logged: at.logged
                     || logs(n, source) && (at.bare || !node_text(n, source).starts_with("dbg!"))
                     || super::stored::gives_hook(n, source),
+                block: match kind {
+                    // `var x` is known in the whole function.
+                    "variable_declaration" if family == Family::JavaScript => usize::MAX,
+                    _ if is_block(kind) => n.end_byte(),
+                    _ => at.block,
+                },
                 nested: at.nested || own_function,
+                within: match conditional {
+                    true => span(n),
+                    false => at.within,
+                },
+                own: match own_function {
+                    true => n.start_byte(),
+                    false => at.own,
+                },
                 func: if own_function && !at.inline.holds(n) {
                     n.start_byte()
                 } else {
@@ -2446,42 +2491,74 @@ impl<'s> Inert<'s> {
         f.resolve_held(source);
         // Of `text.append(a).append(b)`, the last call is met first.
         f.made.sort_by_key(|m| m.value.0);
+        f.fails.sort_by_key(|x| x.at);
+        // Whether something names later what the handler stores: a hook, or the
+        // test itself in a field.
+        let asked = |f: &Found<'_>, g: &Guarded<'_>| {
+            g.stores(f).any(|s| {
+                // Nor is it judged what the test does with a field.
+                s.of.is_some() && g.reads_later(f, s)
+                    || super::stored::asked(&helpers.names, body, source, family, (s.of, s.name))
+            })
+        };
+        // The first of two readings, which alone may refuse: what it does not
+        // leave to the test, `kept` cannot give back.
+        let first: Vec<_> = (f.guarded.iter())
+            .map(|g| (!g.may_report(&f)).then(|| asked(&f, g)))
+            .collect();
+        // `errors["a"] = e` is read where `errors` is, if that is the test's.
+        let whole = f.stores.iter().filter(|s| s.of.is_none()).map(|s| s.name);
+        let own: HashSet<&str> = whole.chain(f.parts.declared()).collect();
+        for s in &mut f.stores {
+            s.of = s.of.filter(|of| *of != s.name || !own.contains(of));
+        }
+        let never = outermost(f.inert.clone());
         let mut handled: Vec<(Span, Span)> = Vec::new();
         let mut chains = HashMap::new();
         let mut unread = Vec::new();
         let mut kept = Vec::new();
         let mut asserts = false;
-        let dropped: Vec<Span> = f
-            .guarded
-            .iter()
-            .filter(|g| {
-                let drops = !g.may_report(&f);
-                if g.does == Some(Does::Unread) && !drops {
-                    unread.push(g.code);
+        // What comes later first: whether its own failure is lost says whether
+        // anything comes of what is kept before it.
+        let mut judged: Vec<(&Guarded<'_>, bool, bool)> = Vec::new();
+        let mut gone: Vec<Span> = Vec::new();
+        let is_lost = |gone: &[Span], p: usize| {
+            let i = never.partition_point(|s| s.0 <= p);
+            let after = gone.partition_point(|s| s.0 > p);
+            i.checked_sub(1).is_some_and(|i| p < never[i].1)
+                || gone.get(after).is_some_and(|s| p < s.1)
+        };
+        let at = (family, body.start_byte(), in_helper);
+        for (g, first) in f.guarded.iter().zip(first).rev() {
+            let lost = |p: usize| is_lost(&gone, p);
+            let reaches = match first {
+                Some(_) => Reaches::Nothing,
+                None => kept::Follow::new(source, &f, at, &lost).reaches(g),
+            };
+            let imported = g.does == Some(Does::Unread) && reaches > Reaches::Nothing;
+            if imported {
+                unread.push(g.code);
+            }
+            if imported || reaches == Reaches::Test {
+                continue;
+            }
+            let asked = first.unwrap_or_else(|| reaches > Reaches::Nothing || asked(&f, g));
+            if !asked {
+                while gone.last().is_some_and(|s| s.0 < g.code.1) {
+                    gone.pop();
                 }
-                drops
-            })
-            .map(|g| {
-                // It is not known which tests call a helper.
-                let asked = !in_helper
-                    && (g.stores(&f)).any(|s| {
-                        // Nor is it judged what the test does with a field.
-                        s.of.is_some() && g.reads_later(&f, s)
-                            || super::stored::asked(
-                                &helpers.names,
-                                body,
-                                source,
-                                family,
-                                (s.of, s.name),
-                            )
-                    });
-                (g, asked)
-            })
-            .flat_map(|(g, asked)| {
+                gone.push(g.code);
+            }
+            judged.push((g, asked, first.is_some()));
+        }
+        judged.reverse();
+        let dropped: Vec<Span> = judged
+            .into_iter()
+            .flat_map(|(g, asked, before)| {
                 let lost = g.lost(&f, &voice).into_iter();
-                lost.map(move |code| (g, asked, code))
+                lost.map(move |code| (g, asked, before, code))
             })
-            .flat_map(|(g, asked, code)| {
+            .flat_map(|(g, asked, before, code)| {
                 if g.does.is_some() && !asked {
                     handled.push((code, g.by));
                     // One that starts there and ends later has it within.
@@ -2509,12 +2586,23 @@ impl<'s> Inert<'s> {
                 }
                 if asked {
                     let first = f.reports.partition_point(|at| *at < code.0);
-                    asserts |= f.reports.get(first).is_some_and(|at| *at < code.1);
-                    kept.append(&mut parts);
+                    asserts |= before && f.reports.get(first).is_some_and(|at| *at < code.1);
+                    // Which tests call a helper is not known.
+                    if !(in_helper && before) {
+                        kept.append(&mut parts);
+                    }
                 }
                 parts
             })
             .collect();
+        if in_helper && !kept.is_empty() {
+            let within = |all: &[Span], p: usize| all.iter().any(|s| s.0 <= p && p < s.1);
+            let own = f.reports.iter().take(256);
+            let mut own = own.filter(|p| !within(&dropped, **p)).peekable();
+            if own.peek().is_some() && own.all(|p| within(&kept, *p)) {
+                super::stored::note_storing(body, source);
+            }
+        }
         let mut handlers: Vec<OnFailure<'s>> = Vec::new();
         if !f.on_failure.is_empty() && !runs_handlers(body, source, family, helpers) {
             f.swallowed = f
@@ -2538,6 +2626,27 @@ impl<'s> Inert<'s> {
             }
             let mut found = std::mem::take(&mut f.on_failure);
             found.retain(|h| !h.required(&f, &voice, &r));
+            // Nor does a `fail()` speak for the test that has only this and
+            // asks nothing but where it runs: `if os.environ.get("CI")`.
+            let asks_where = |&&(cond, _): &&(Span, usize)| {
+                let mut read = words(source.get(cond.0..cond.1).unwrap_or("")).filter(|w| {
+                    let at = f.leaves.get(w);
+                    let quoted = |p: usize| source[..p].ends_with(['"', '\'', '`']);
+                    at.is_some_and(|at| {
+                        let mut at = at.iter().filter(|p| (cond.0..cond.1).contains(*p));
+                        at.any(|p| !quoted(*p))
+                    })
+                });
+                let first = |w: &str| words(WHERE).take(5).any(|k| k == w);
+                read.next().is_some_and(first) && read.all(|w| words(WHERE).any(|k| k == w))
+            };
+            let first = found.iter().map(|h| h.span.1).min().unwrap_or(usize::MAX);
+            let ifs = f.ifs.iter().take(1024).filter(|(cond, _)| cond.0 >= first);
+            for (cond, end) in ifs.filter(asks_where) {
+                let own = |x: &&Failing<'_>| x.within.1 == *end && x.at >= cond.1;
+                let fails = f.fails.iter().take(4096).filter(own);
+                f.inert.extend(fails.map(|x| (x.at, *end)));
+            }
             found.sort_by_key(|h| (h.span.0, std::cmp::Reverse(h.span.1)));
             for h in found {
                 if handlers.last().is_none_or(|l| h.span.0 >= l.span.1) {
@@ -2686,7 +2795,7 @@ impl<'s> Inert<'s> {
         }
         let counts = !(self.covers(n) || self.needs_failure(n));
         super::reading::note_assertion(n, counts);
-        let stored = Self::is_of(&self.kept, n);
+        let stored = Self::is_of(&self.kept, n) || super::stored::calls_storing(n, self.source);
         if counts || encloses(&self.caught, n, false) {
             let span = (n.start_byte() as u32, n.end_byte() as u32);
             let of = (n.start_position().row + 1, counts.then_some(stored), span);
@@ -3001,6 +3110,7 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             local: true,
             field: false,
         });
+        f.parts.bound(name, value, source);
     }
     if let Some((to, value)) = given {
         let several = ["list", "tuple", "pattern"];
@@ -3036,6 +3146,9 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
                 local: false,
                 field,
             }));
+            if let Some(value) = value.filter(|_| !is_part) {
+                f.parts.bound(name, value, source);
+            }
         }
     }
     if let Some(name) = declares_function(n, at, r) {
