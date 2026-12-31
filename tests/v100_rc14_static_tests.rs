@@ -160,6 +160,7 @@ fn judge(files: Files<'_>, path: &str, head: &str, cases: &[Case<'_>]) {
             Quiet => got.is_empty() && notes.is_empty(),
             Is(kind) => only(kind),
             Stored if got.contains(&"assertionless_test") => false,
+            Stored if name.contains("unknown") && !says("which is not known here") => false,
             noted => got.iter().all(|k| BESIDES.contains(k)) && notes == [*noted],
         };
         if !is || of["matched_tests"].as_array().unwrap().is_empty() {
@@ -200,7 +201,11 @@ fn python_test(text: &str) -> String {
 fn a_kept_failure_counts_only_if_the_test_can_fail_by_it() {
     let head = "import json, logging, sys, warnings, pytest\nfrom shop.calc import refund\nlogger = logging.getLogger(__name__)\n
 def report(fs):\n    if fs:\n        raise AssertionError(fs)\n
-def show(fs):\n    if fs:\n        print(fs)\n\n";
+def show(fs):\n    if fs:\n        print(fs)\n
+def leave(fs):\n    if fs:\n        sys.exit(1)\n
+def boom(e):\n    raise e\n
+def wrap(e):\n    raise Exception(e)\n
+def quiet(fs):\n    try:\n        raise AssertionError(fs)\n    except AssertionError:\n        print(fs)\n\n";
     let list = "failures = []\nfor a, b, want in [(5, 3, 2), (4, 4, 0)]:\n    try:\n        assert refund(a, b) == want\n    except AssertionError as e:\n        failures.append(f'{a}: {e}')\n";
     let lists: &[(&str, Want, &str)] = &[
         ("if_print", EMPTY, "if failures:\n    print(failures)"),
@@ -314,6 +319,33 @@ def show(fs):\n    if fs:\n        print(fs)\n\n";
             "msg = '; '.join(failures)\nif msg:\n    raise AssertionError(msg)",
         ),
         ("own_raises", Quiet, "report(failures)"),
+        ("own_leaves", Quiet, "leave(failures)"),
+        (
+            "own_raises_each",
+            Quiet,
+            "for f in failures:\n    boom(AssertionError(f))",
+        ),
+        ("own_wraps", Quiet, "for f in failures:\n    wrap(f)"),
+        ("own_drops", Stored, "quiet(failures)"),
+        (
+            "local_raises",
+            Quiet,
+            "def tell(fs):\n    if fs:\n        raise ValueError(fs)\ntell(failures)",
+        ),
+        (
+            "local_drops",
+            Stored,
+            "def hush(fs):\n    try:\n        raise AssertionError(fs)\n    except AssertionError:\n        print(fs)\nhush(failures)",
+        ),
+        // Given by its name to what runs it.
+        (
+            "map_fail",
+            Quiet,
+            "list(map(pytest.fail, map(str, failures)))",
+        ),
+        ("map_own", Quiet, "list(map(boom, failures))"),
+        ("map_unknown", Stored, "list(map(logbook.enter, failures))"),
+        ("map_print", EMPTY, "list(map(print, failures))"),
         (
             "beside",
             Quiet,
@@ -461,6 +493,7 @@ def collect():\n    bad = []\n    for a, b, want in [(5, 3, 2), (4, 4, 0)]:\n   
 #[test]
 fn a_kept_failure_counts_in_no_language_by_being_printed() {
     let node = |text: &str| format!("test('x', async () => {{\n{text}\n}});\n");
+    let own = "const boom = (e) => { throw e; };\nfunction report(all) { if (all.length) throw new Error(all.join()); }\n";
     let list = "const failures = []; let failed = 0, bad = false;\nfor (const n of [1, 2]) {\n  try { assert.equal(await price(n), n * 2); } catch (e) { failures.push(e.message); failed++; bad = true; }\n}\n";
     let table: &[(&str, Want, &str)] = &[
         (
@@ -510,6 +543,11 @@ fn a_kept_failure_counts_in_no_language_by_being_printed() {
             Quiet,
             "failures.forEach((f) => { throw new Error(f); });",
         ),
+        ("each_if_error", Quiet, "failures.forEach(assert.ifError);"),
+        ("each_own", Quiet, "failures.forEach(boom);"),
+        ("map_own", Quiet, "failures.map(boom);"),
+        ("each_unknown", Stored, "failures.forEach(logbook.enter);"),
+        ("own_throws", Quiet, "report(failures);"),
         ("asserted", Quiet, "assert.deepEqual(failures, []);"),
         ("flag_asserted", Quiet, "assert.ok(!bad);"),
         ("fails", Quiet, "if (failed) assert.fail('x');"),
@@ -517,7 +555,7 @@ fn a_kept_failure_counts_in_no_language_by_being_printed() {
     judge(
         NODE,
         "test/{}.test.js",
-        NODE_HEAD,
+        &format!("{NODE_HEAD}{own}"),
         &borrowed(&after(list, table, &node)),
     );
     let chain = |store: &str, then: &str| {
@@ -540,7 +578,8 @@ fn a_kept_failure_counts_in_no_language_by_being_printed() {
     ];
     judge(NODE, "test/{}.test.js", NODE_HEAD, &borrowed(&table));
 
-    let java = |text: &str| format!("{text}\n  }}\n}}\n");
+    let own = "void rethrow(String e) { throw new RuntimeException(e); }\n  void report(List<String> all) { if (!all.isEmpty()) throw new RuntimeException(all.toString()); }\n";
+    let java = |text: &str| format!("{text}\n  }}\n  {own}}}\n");
     let list = "List<String> errors = new ArrayList<>(); int failed = 0; boolean bad = false;\n    for (int i : new int[]{1, 2}) {\n      try { assertEquals(i * 2, new PriceService().price(i)); } catch (AssertionError e) { errors.add(e.getMessage()); failed++; bad = true; }\n    }\n    ";
     let table: &[(&str, Want, &str)] = &[
         (
@@ -569,6 +608,20 @@ fn a_kept_failure_counts_in_no_language_by_being_printed() {
             "Status",
             EMPTY,
             "String s = errors.isEmpty() ? \"PASS\" : \"FAIL\"; System.out.println(s);",
+        ),
+        ("EachFail", Quiet, "errors.forEach(Assertions::fail);"),
+        ("EachOwn", Quiet, "errors.forEach(this::rethrow);"),
+        ("EachUnknown", Stored, "errors.forEach(book::enter);"),
+        ("OwnThrows", Quiet, "report(errors);"),
+        (
+            "EachAdded",
+            Quiet,
+            "List<String> all = new ArrayList<>(); errors.forEach(all::add); if (!all.isEmpty()) throw new RuntimeException();",
+        ),
+        (
+            "Suppressed",
+            Quiet,
+            "Error all = new Error(); errors.forEach(e -> all.addSuppressed(new Error(e))); if (all.getSuppressed().length > 0) throw all;",
         ),
         ("Asserted", Quiet, "assertTrue(errors.isEmpty());"),
         ("Equal", Quiet, "assertEquals(List.of(), errors);"),
@@ -603,7 +656,16 @@ fn a_kept_failure_counts_in_no_language_by_being_printed() {
 
     let head = "package shop\nimport org.junit.jupiter.api.Assertions.*\nimport org.junit.jupiter.api.Test\nclass CASETest {\n  private val log = LoggerFactory.getLogger(CASETest::class.java)\n  @Test fun x() {\n    ";
     let list = "val errors = mutableListOf<String>()\n    var failed = 0\n    for (i in listOf(1, 2)) {\n      try { assertEquals(i * 2, price(i)) } catch (e: AssertionError) { errors.add(e.message!!); failed++ }\n    }\n    ";
+    let kotlin = |text: &str| {
+        format!(
+            "{text}\n  }}\n  private fun boom(e: String) {{ throw Exception(e) }}\n  private fun report(all: List<String>) {{ if (all.isNotEmpty()) throw Exception(all.first()) }}\n}}\n"
+        )
+    };
     let table: &[(&str, Want, &str)] = &[
+        ("EachOwn", Quiet, "errors.forEach(::boom)"),
+        ("LetOwn", Quiet, "errors.firstOrNull()?.let(::boom)"),
+        ("EachPrint", EMPTY, "errors.forEach(::println)"),
+        ("OwnThrows", Quiet, "report(errors)"),
         (
             "IfLog",
             EMPTY,
@@ -634,7 +696,7 @@ fn a_kept_failure_counts_in_no_language_by_being_printed() {
         KOTLIN,
         "src/test/kotlin/shop/{}Test.kt",
         head,
-        &borrowed(&after(list, table, &java)),
+        &borrowed(&after(list, table, &kotlin)),
     );
     let result = "val r = runCatching { assertEquals(2, price(1)) }\n    ";
     let table: &[(&str, Want, &str)] = &[
@@ -905,6 +967,26 @@ fn a_promise_is_truthy_whatever_it_gives() {
             "const p = load(2);\nassert.ok(p);\nassert.equal(await p, 2);",
         ),
         (
+            "asked_then_rejects",
+            Quiet,
+            "const p = load(2);\nassert.ok(p);\nawait assert.doesNotReject(p);",
+        ),
+        (
+            "asked_then_given",
+            Quiet,
+            "const p = load(2);\nassert.ok(p);\nplain(p);",
+        ),
+        (
+            "if_else",
+            Quiet,
+            "if (!load(2)) throw new Error('x'); else assert.equal(plain(2), 2);",
+        ),
+        (
+            "loop_variable",
+            Quiet,
+            "for (const isAllowed of [plain]) assert.ok(isAllowed(1));",
+        ),
+        (
             "then",
             Quiet,
             "return load(2).then((v) => assert.equal(v, 2));",
@@ -966,6 +1048,11 @@ fn a_promise_is_truthy_whatever_it_gives() {
         ),
         ("resolves", Quiet, "await expect(load(2)).resolves.toBe(2);"),
         (
+            "asked_then_resolves",
+            Quiet,
+            "const p = load(2);\nexpect(p).toBeDefined();\nawait expect(p).resolves.toBe(2);",
+        ),
+        (
             "mocked",
             HIDDEN,
             "vi.mock('../src/app.js');\nexpect(isAllowed('x')).not.toBe(5);",
@@ -982,8 +1069,8 @@ fn a_promise_is_truthy_whatever_it_gives() {
 
 // `raise NotImplementedError("not yet implemented")` was no placeholder while "not
 // implemented" was: two lists of what unwritten code says of itself. There is one.
-// Left alone as before: what a subclass must do, what is refused under a condition or
-// says what is not supported.
+// Left alone as before: what a subclass must do, what is refused under a condition, as
+// one case of a table or for a missing value, or says what is not supported.
 // @req(CP-80)
 #[test]
 fn unwritten_code_is_known_by_what_it_says_in_every_language() {
@@ -1042,7 +1129,7 @@ fn unwritten_code_is_known_by_what_it_says_in_every_language() {
         ),
         (
             "method.ts",
-            "export class Shop {\n  pay() {\n    throw new NotImplementedError();\n  }\n}\n",
+            "export class Shop {\n  pay() {\n    throw new Error('not yet implemented');\n  }\n}\n",
             true,
         ),
         (
@@ -1051,9 +1138,64 @@ fn unwritten_code_is_known_by_what_it_says_in_every_language() {
             false,
         ),
         (
-            "extended.ts",
-            "export class Shop {\n  pay() {\n    throw new NotImplementedError();\n  }\n}\nexport class Web extends Shop {\n  pay() {\n    return 1;\n  }\n}\n",
+            "extended_elsewhere.ts",
+            "export class Shop {\n  pay() {\n    throw new NotImplementedError();\n  }\n}\n",
             false,
+        ),
+        (
+            "switch.ts",
+            "export function f(k: string) {\n  switch (k) {\n    case 'a': return 1;\n    default: throw new NotImplementedError();\n  }\n}\n",
+            false,
+        ),
+        (
+            "switch_block.ts",
+            "export function f(k: number) {\n  switch (k) { case 1: { return 1; } default: { throw new Error('k has not been implemented'); } }\n}\n",
+            false,
+        ),
+        (
+            "missing.ts",
+            "export const f = (k?: string) => k ?? (() => { throw new Error('no k is not yet implemented'); })();\n",
+            false,
+        ),
+        (
+            "table.ts",
+            "export const table = { a: () => 1, b: () => { throw new Error('b is not yet implemented'); } };\n",
+            false,
+        ),
+        (
+            "missing.rs",
+            "pub fn f(k: Option<i32>) -> i32 {\n    k.unwrap_or_else(|| panic!(\"None is not yet implemented\"))\n}\n",
+            false,
+        ),
+        (
+            "Missing.java",
+            "class Missing {\n  int f(int k) {\n    return map.computeIfAbsent(k, x -> { throw new IllegalStateException(\"x not yet implemented\"); });\n  }\n}\n",
+            false,
+        ),
+        (
+            "condition.kt",
+            "fun f(k: Int): Int = when (k) {\n    1 -> 1\n    else -> throw IllegalStateException(\"kind has not been implemented\")\n}\n",
+            false,
+        ),
+        (
+            "Condition.cs",
+            "class Condition {\n  int F(int k) {\n    if (k == 1) throw new NotSupportedException(\"k=1 has not been implemented\");\n    return 1;\n  }\n}\n",
+            false,
+        ),
+        (
+            "Whole.cs",
+            "class Whole {\n  int F(int k) {\n    throw new NotSupportedException(\"has not been implemented\");\n  }\n}\n",
+            true,
+        ),
+        (
+            "condition.rb",
+            "def f(k)\n  raise ArgumentError, \"k has not been implemented\" if k == 1\n  1\nend\n",
+            false,
+        ),
+        (
+            "whole.rb",
+            "def f(k)\n  raise ArgumentError, \"f has not been implemented\"\nend\n",
+            true,
         ),
         (
             "condition.ts",
@@ -1143,6 +1285,7 @@ fn a_fail_speaks_for_a_handler_only_where_no_error_leads_to_it() {
     ];
     let mut all = after(text, table, &python_test);
     all.push(("in_the_try", Quiet, python_test("try:\n    refund(5, 'x')\n    pytest.fail('nothing was raised')\nexcept TypeError as e:\n    assert 'str' in str(e)")));
+    all.push(("else_where", Quiet, python_test("try:\n    refund(5, 'x')\nexcept TypeError as e:\n    assert 'str' in str(e)\nelse:\n    if sys.platform != 'win32':\n        pytest.fail('nothing was raised')")));
     all.push(("else_", Quiet, python_test("try:\n    refund(5, 'x')\nexcept TypeError as e:\n    assert 'str' in str(e)\nelse:\n    pytest.fail('nothing was raised')")));
     judge(PYTHON, "tests/test_{}.py", head, &borrowed(&all));
 }
