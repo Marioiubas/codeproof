@@ -4034,10 +4034,12 @@ const UNWRITTEN: [(&str, bool); 6] = [
 /// Whether `lower`, in lower case, has one of [`UNWRITTEN`]: of all, or of the
 /// marked ones. What is `to be implemented by subclasses` is left to them.
 pub(crate) fn says_unwritten(lower: &str, all: bool) -> bool {
-    let left_to_others = |after: &str| after.starts_with(" by ") || after.starts_with(" in ");
+    let left_to_others = |p: &str, after: &str| {
+        p == "to be implemented" && (after.starts_with(" by ") || after.starts_with(" in sub"))
+    };
     let of = UNWRITTEN.iter().filter(|(_, marked)| all || *marked);
     let mut said = of.flat_map(|(p, _)| lower.match_indices(p));
-    said.any(|(at, p)| !left_to_others(&lower[at + p.len()..])) || says_implement_me(lower)
+    said.any(|(at, p)| !left_to_others(p, &lower[at + p.len()..])) || says_implement_me(lower)
 }
 
 pub(crate) fn contains_placeholder_phrase(text: &str) -> bool {
