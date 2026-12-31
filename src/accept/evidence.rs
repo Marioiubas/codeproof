@@ -6,6 +6,7 @@
 //! judgment evidence is an assessment with measured agreement, and only
 //! formal evidence may claim a property holds for all inputs.
 
+use crate::accept::policy::VERIFICATION;
 use crate::limitations;
 use crate::model::{
     ContractOutcome, EvidenceLevel, EvidenceStatus, RuntimeEvidenceStatus, VerificationReport,
@@ -782,10 +783,26 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport {
     let mut checks = Vec::new();
 
+    // A run in which nobody saw a test. A report from before 1.0.0-rc.14 does
+    // not say so, but its command may be one that starts nothing.
+    let unseen = report.test_run.as_ref().is_some_and(|run| {
+        crate::verifier::saw_no_test(report)
+            || report.requirements.is_empty()
+                && crate::listing::starts_nothing(&run.command)
+                && !crate::zero_tests::shows_a_test(&run.stdout_tail, &run.stderr_tail)
+    });
+    let mut contracts = report.contract_results.iter().map(|c| c.outcome);
+    let observed = report.test_run.is_some() && !unseen
+        || contracts.any(|o| matches!(o, ContractOutcome::Passed | ContractOutcome::Failed));
     let overall = Check::new(
-        "software.verification",
+        VERIFICATION,
         format!("CodeProof verification of {}", report.project_name),
-        EvidenceKind::Observed,
+        // Without a run it rests on the source: see `policy::without_a_run`.
+        if observed {
+            EvidenceKind::Observed
+        } else {
+            EvidenceKind::Static
+        },
     )
     .verdict(match report.verdict {
         crate::model::Verdict::Pass => CheckVerdict::Pass,
@@ -812,7 +829,7 @@ pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport
         let failed = crate::run_outcome::gate_in(&report.inconclusive_gates);
         let mut c = Check::new("tests.suite", "Test suite run", EvidenceKind::Observed)
             .verdict(
-                if run.timed_out || run.zero_tests_detected || failed.is_some() {
+                if run.timed_out || run.zero_tests_detected || failed.is_some() || unseen {
                     CheckVerdict::Inconclusive
                 } else if run.passed {
                     CheckVerdict::Pass

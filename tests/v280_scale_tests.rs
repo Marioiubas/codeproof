@@ -374,7 +374,7 @@ fn workspace_repo() -> tempfile::TempDir {
         .unwrap();
         fs::write(
             root.join(m).join("codeproof.toml"),
-            format!("[project]\nname = \"{m}\"\ntest_command = \"true\"\n"),
+            format!("[project]\nname = \"{m}\"\ntest_command = \"echo 1 passed\"\n"),
         )
         .unwrap();
     }
@@ -459,7 +459,7 @@ fn a_failing_member_fails_the_workspace() {
     .unwrap();
     fs::write(
         root.join("web/codeproof.toml"),
-        "[project]\nname = \"web\"\ntest_command = \"true\"\n\n[thresholds]\nmax_weak_tests = 0\n",
+        "[project]\nname = \"web\"\ntest_command = \"echo 1 passed\"\n\n[thresholds]\nmax_weak_tests = 0\n",
     )
     .unwrap();
     let (code, r) = verify_ws(root, &[]);

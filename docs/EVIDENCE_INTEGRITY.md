@@ -79,6 +79,9 @@ strict = true
 [[rules]]
 id = "verified"
 checks = "{software.verification,requirement.*}"
+
+[protect]              # see "What to protect" below
+paths = ["**/codeproof.toml", "**/pytest.ini", "**/.pytest.ini", "**/pytest.toml", "**/.pytest.toml", "**/tox.ini", "**/setup.cfg", "**/conftest.py", "**/pyproject.toml", "**/package.json", "**/Makefile"]
 ```
 
 ```bash
@@ -111,6 +114,36 @@ So a strict gate does not take evidence about a second repository, nor an accept
 
 *Limits.* The commit is the word of whoever ran the import. Strict acceptance checks that the inputs were supplied, not that they are right: `--diff HEAD`, or a `--changed-files` list that leaves a file out, hides a change from it. A signature shows who sealed a report, not that they were entitled to decide.
 
+### What to protect
+
+A change is judged by the `codeproof.toml` that it brings with it. That file says which tests run, which files are left out and which requirements there are, so a change can drop a requirement, add a filter to `test_command`, or delete the file. CodeProof cannot tell such an edit from an honest one. Put the file under `[protect] paths` of the policy: the change then needs an approval. A strict gate warns when the change edits a `codeproof.toml` that no path of `[protect]` covers (1.0.0-rc.14).
+
+The same holds for the files that configure the runner. `**/` before a name covers it at the top of the repository and in every directory below: `conftest.py` alone is only the one at the top, and `tests/conftest.py` can replace the call of every test (`pytest_pyfunc_call`), which no report shows. List those that your project has, and those that a change could add beside them: pytest reads a new `pytest.toml` before the `pytest.ini` that you have, and Mocha a new `.mocharc.js` before a `.mocharc.json`:
+
+| Runner | Files |
+|---|---|
+| all | `**/codeproof.toml`, `**/Makefile`, and the scripts that `test_command` calls |
+| pytest | `**/conftest.py`, `**/pytest.ini`, `**/.pytest.ini`, `**/pytest.toml`, `**/.pytest.toml`, `**/pyproject.toml`, `**/tox.ini`, `**/setup.cfg` |
+| Node | `**/package.json`, `**/.npmrc`, `**/.mocharc.*`, `**/jest.config.*`, `**/vitest.config.*`, `**/playwright.config.*`, `**/karma.conf.*`, `**/angular.json` |
+| Ruby | `**/.rspec`, `**/.rspec-local`, `**/Rakefile`, `**/spec_helper.rb`, `**/rails_helper.rb`, `**/test_helper.rb` |
+| JVM | `**/pom.xml`, `**/.mvn/**`, `**/*.gradle`, `**/*.gradle.kts`, `**/gradle.properties` |
+| Cargo, Go, .NET | `**/Cargo.toml`, `**/.cargo/config*`; `**/go.mod`; `**/*.csproj`, `**/Directory.Build.*`, `**/*.runsettings` |
+
+A file that changes often (`package.json`, `pyproject.toml`) then needs an approval often: moving the configuration of the runner to a file of its own keeps that rare. A path that matches no file of the repository gives a warning. For a name that is only there against a new file, that is expected; leave out the rows of runners that you do not use.
+
+### A verdict without a run
+
+`software.verification` is the verdict of `verify`. If no test ran for it (`--skip-tests`, or a project without a test command before 1.0.0-rc.14), it is about the source alone, and converted evidence has it as `static`, not `observed` (1.0.0-rc.14). The gate warns of such a verdict that passed, also in a report of an earlier release. Under strict acceptance it is unresolved where a rule, or `require_all_checks_pass`, relies on it. A policy that wants no more than the source says so:
+
+```toml
+[[rules]]
+id = "source"
+checks = "software.verification"
+kinds = ["static"]
+```
+
+Such a rule takes a report that was made with `--skip-tests` on purpose, and refuses one with a run. One about `static.findings` with a bound asks for no run, and only gets the warning. With requirements in `codeproof.toml`, `--skip-tests` is `INCONCLUSIVE`, whatever the policy says. *Limits.* Of a report of an earlier release the gate knows only two forms without a run: one that has no test run at all, and a command that is nothing but `true`, `echo`, a build or an installation. Another command that ran no test (`make lint`, `git --version`, a script) is in it as a run that passed, and so accepted, under strict acceptance too. So is evidence that an earlier release converted from a report whose command ran no test, `true` included. Make such reports again with this release. Converted evidence also says `observed` in any case: convert the report again for a rule with `kinds`.
+
 ### Requirements that count
 
 Where the output of a test runner names no test, a requirement is `traced`: tests are mapped to it, and the suite exited with 0. That says nothing of a test that was never collected. Since 1.0.0-rc.11 a strict gate counts a requirement of a verification report, raw or converted, only from the level `tested` on: each mapped test was seen to run and to pass. A mapped test that is skipped in the source, and that no result shows passing, keeps the level at `traced` also when the skip was suppressed with a reason or fits `max_skipped_tests`, and `limitations` names it (1.0.0-rc.12; before, the other tests spoke for it). Below that, or without a level, it is unresolved, and the reason says what to do:
@@ -127,6 +160,9 @@ checks = "software.verification"
 id = "requirements"
 checks = "requirement.*"
 min_level = "traced"
+
+[protect]              # see "What to protect" above
+paths = ["**/codeproof.toml", "**/pytest.ini", "**/.pytest.ini", "**/pytest.toml", "**/.pytest.toml", "**/tox.ini", "**/setup.cfg", "**/conftest.py", "**/pyproject.toml", "**/package.json", "**/Makefile"]
 ```
 
 A rule that states a `min_level` has said what it accepts. Every other rule that covers the same requirement still asks for `tested`, so take the requirements out of a wide pattern then: in place of `*`, name every check or prefix that the policy relies on. The evidence of `verify` always has `software.verification`, which fails for any finding that fails `verify`, and `tests.suite` when the tests were run. Name `contract.*` or `mutation` only where the pipeline runs with `--run-contracts` or `--mutation`: a rule that matches no check is unresolved. `static.findings` and `mutation` only count (`info`, they never pass), so a rule about one needs a bound, such as `checks = "static.findings"`, `metric = "total"` (or the id of a rule, `CP002`), `max = 0`; without one it stays unresolved. Evidence from other tools has its own prefixes, and what no rule covers is not looked at. `min_level` holds for every check that its rule covers, and only requirements have a level, so it cannot be stated in a rule about other checks as well. Keep those in the first rule: without `software.verification` a policy does not see a finding, such as a hardcoded secret, that belongs to no requirement.

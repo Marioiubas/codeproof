@@ -2,6 +2,7 @@ use crate::model::{
     ContractOutcome, MutantStatus, RequirementStatus, Severity, Verdict, VerificationReport,
 };
 use crate::run_outcome::gate_in;
+use crate::verifier::saw_no_test;
 
 /// Renders a self-contained single-file HTML verification dashboard.
 pub fn render_html(report: &VerificationReport) -> String {
@@ -16,6 +17,7 @@ pub fn render_html(report: &VerificationReport) -> String {
         Some(tr) if tr.passed && gate_in(&report.inconclusive_gates).is_some() => {
             "EXIT 0, FAILURES REPORTED".to_string()
         }
+        Some(tr) if tr.passed && saw_no_test(report) => "EXIT 0, NO TEST SEEN".to_string(),
         Some(tr) if tr.passed => format!("PASS ({} ms)", tr.duration_ms),
         Some(tr) => format!("FAIL (exit {})", tr.exit_code),
         None => "NOT EXECUTED".to_string(),

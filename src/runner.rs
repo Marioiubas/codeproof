@@ -425,7 +425,7 @@ pub(crate) fn run_command_leaving_out(
     let mut zero_tests_detected = false;
     let mut failures = crate::run_outcome::Failures::default();
     if !timed_out && exit_code == 0 {
-        use crate::zero_tests::{go_named_no_test, none_ran, said};
+        use crate::zero_tests::{go_named_no_test, said, seen};
         let [out, err] = &cleaned;
         let out = out.as_ref().unwrap_or(&stdout);
         let err = err.as_ref().unwrap_or(&stderr);
@@ -437,9 +437,11 @@ pub(crate) fn run_command_leaving_out(
                 said.fill(stream, &c.said, c.all_read);
             }
         }
-        zero_tests_detected = none_ran(command, Some(working_dir), &said)
-            || cut.iter().all(Option::is_none) && go_named_no_test(command, out, err);
+        let (none_ran, seen) = seen(command, Some(working_dir), &said);
+        zero_tests_detected =
+            none_ran || cut.iter().all(Option::is_none) && go_named_no_test(command, out, err);
         failures = said.into_failures(command, Some(working_dir));
+        failures.seen = seen;
     }
 
     Ok((

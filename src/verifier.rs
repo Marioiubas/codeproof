@@ -524,6 +524,19 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         );
     } else if tests.is_empty() {
         inconclusive_gates.push("No tests discovered; there is no evidence to verify".to_string());
+    } else if config.requirements.is_empty() {
+        // A mutant that was killed shows that what ran looks at the code.
+        let a_test_was_seen = (test_run.as_ref()).is_some_and(|t| t.failures.seen.a_test)
+            || mutation.as_ref().is_some_and(|m| m.killed > 0);
+        // Whoever has the tests left out asks for what the source shows.
+        let asked = opts.run_tests && opts.execution_mode != ExecutionMode::StaticOnly;
+        inconclusive_gates.extend(match &test_run {
+            None if asked => Some(no_run_gate(resolved_config_path.is_some())),
+            Some(_) if runtime_status == RuntimeEvidenceStatus::Passed && !a_test_was_seen => {
+                Some(NO_TEST_SEEN.to_string())
+            }
+            _ => None,
+        });
     }
 
     let verdict = if !threshold_failures.is_empty() {
@@ -620,6 +633,25 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     }
 
     Ok(report)
+}
+
+/// Why a run that exited 0 is no evidence where no requirement says what it is
+/// a run of. Converted evidence knows the gate by it.
+pub(crate) const NO_TEST_SEEN: &str = "No test was seen to run: the test command exited 0, and neither its output nor a results file shows a test that ran. Let it print a summary (for example `3 passed`), name its results file in `[project] results`, or map the tests to `[[requirements]]`";
+
+/// Whether a report has that gate, for one who says how its run ended.
+pub(crate) fn saw_no_test(report: &VerificationReport) -> bool {
+    report.inconclusive_gates.iter().any(|g| g == NO_TEST_SEEN)
+}
+
+fn no_run_gate(has_config: bool) -> String {
+    let why = match has_config {
+        true => "`codeproof.toml` sets no `test_command`",
+        false => "there is no `codeproof.toml` here",
+    };
+    format!(
+        "No test was run: {why}, and no test runner was recognised. Set `[project] test_command`, or use `codeproof scan` or `--skip-tests` to look at the source alone"
+    )
 }
 
 pub(crate) fn sanitize_finding(mut finding: Finding) -> Finding {
@@ -1026,13 +1058,15 @@ fn run_baseline_tests(
         let placed = o.located.iter().any(|r| r.outcome != "ignored");
         placed || !(o.passed.is_empty() && o.failed.is_empty())
     };
+    let names_any = |o: &Option<crate::model::ObservedTests>| o.as_ref().is_some_and(names_one);
+    let in_files = names_any(&imported.observed) || imported.says_some_passed;
+    let seen = &mut summary.failures.seen;
+    seen.a_test |= in_files || names_any(&summary.observed_tests);
     if let Some(o) = &imported.observed {
-        if names_one(o) || imported.says_some_passed {
+        // Tests that are planned are written down like those that ran.
+        if in_files && !seen.only_plans {
             summary.zero_tests_detected = false;
-        } else if o.complete
-            && summary.passed
-            && !on_console
-            && !summary.observed_tests.as_ref().is_some_and(names_one)
+        } else if o.complete && summary.passed && !on_console && !names_any(&summary.observed_tests)
         {
             summary.zero_tests_detected = true;
         }
@@ -2543,7 +2577,17 @@ fn evaluate_thresholds(
             inconclusive.push("Baseline test command timed out".to_string());
         }
         RuntimeEvidenceStatus::ZeroTests => {
-            inconclusive.push("Baseline test command exited 0 but executed 0 tests".to_string());
+            let mut gate = "Baseline test command exited 0 but executed 0 tests".to_string();
+            if let Some(tr) = test_run {
+                if tr.failures.seen.only_plans {
+                    gate.push_str(": every part of it only lists or plans them, or prints its help, as it is given or as its configuration has it (`--co`, `--setup-only`, `--dry-run`, `--help`). Let it run the tests");
+                }
+                if !tr.refused_results.is_empty() {
+                    let why = tr.refused_results.join("; ");
+                    gate.push_str(&format!(". Results that were not read: {why}"));
+                }
+            }
+            inconclusive.push(gate);
         }
         RuntimeEvidenceStatus::NotExecuted => {
             if !config.requirements.is_empty() {
