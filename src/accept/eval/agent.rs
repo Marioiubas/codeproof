@@ -110,7 +110,8 @@
 //! Every contract takes `max` (default 0): the number of violating runs
 //! tolerated.
 
-use super::otel_read::{Call, calls_in, given, parsed, same_arguments, words};
+use super::otel::LeftOut;
+use super::otel_read::{Call, Perhaps, calls_in, given, parsed, same_arguments, words};
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, SourceRef, Subject, SubjectKind,
     sha256_hex,
@@ -478,6 +479,9 @@ pub struct Trace {
     pub output: Option<Value>,
     #[serde(default)]
     pub completed: Option<bool>,
+    /// The calls that `import otel` saw signs of beside `tool_calls`.
+    #[serde(default)]
+    pub tool_calls_perhaps: Option<Vec<Perhaps>>,
     #[serde(default)]
     pub error: Option<String>,
     /// The fields this evaluator does not evaluate, among them what an
@@ -534,7 +538,7 @@ pub struct Traces {
     /// What an importer noted about the file.
     pub notes: Vec<String>,
     /// What it left out of the runs.
-    pub limits: Vec<String>,
+    pub left: LeftOut,
 }
 
 pub fn load_traces(path: &Path) -> Result<Traces> {
@@ -546,44 +550,41 @@ pub fn load_traces(path: &Path) -> Result<Traces> {
         sha256: sha256_hex(&bytes),
         runs: Vec::new(),
         notes: Vec::new(),
-        limits: Vec::new(),
+        left: LeftOut::default(),
     };
     if super::otel::is_otlp(&text) {
         let converted = super::otel::convert(&text)
             .with_context(|| format!("{}: invalid OTLP/JSON", path.display()))?;
         for mut v in converted.runs {
-            counted(&mut v);
+            left_out(&mut v)?;
             let run = trace(v).context("converted OTLP span is not a trace")?;
             out.runs.push(run);
         }
         out.notes = converted.notes;
-        out.limits = converted.limits;
+        out.left = converted.left;
         return Ok(out);
     }
-    let (mut left, mut unread) = (0, 0);
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
         let at = || format!("{}:{}: not a trace", path.display(), i + 1);
         let mut v: Value = serde_json::from_str(line).with_context(at)?;
-        let (traces, logs) = counted(&mut v);
-        left += traces;
-        unread += logs;
+        out.left.add(left_out(&mut v).with_context(at)?);
         out.runs.push(trace(v).with_context(at)?);
     }
-    out.limits = super::otel::left_out(left, unread);
     Ok(out)
 }
 
-/// Takes from a run what `import otel` left out of the file: traces and log
-/// records.
-fn counted(v: &mut Value) -> (u64, u64) {
-    let of = v
-        .as_object_mut()
-        .and_then(|o| o.remove(super::otel::LEFT_OUT));
-    let n = |k: &str| of.as_ref().and_then(|o| o.get(k)?.as_u64()).unwrap_or(0);
-    (n("traces"), n("log_records"))
+/// Takes from a run what `import otel` left out of the file.
+fn left_out(v: &mut Value) -> Result<LeftOut> {
+    let key = super::otel::LEFT_OUT;
+    let of = v.as_object_mut().and_then(|o| o.remove(key));
+    let of = of.filter(|v| !v.is_null());
+    of.map_or(Ok(LeftOut::default()), |v| {
+        serde_json::from_value(v)
+            .with_context(|| format!("`{key}` is not what `import otel` writes"))
+    })
 }
 
 /// One run, however it was recorded: a converted one is held to the same.
@@ -663,28 +664,10 @@ fn calls_elsewhere(run: &Trace) -> Option<String> {
             *listed.entry(key).or_default() += 1;
         }
     }
-    // With which arguments these were made is not known.
-    let unread = run.tool_calls.iter().filter(|c| c.args_unread.is_some());
-    let unread: HashSet<&String> = unread.map(|c| &c.name).collect();
-    // OpenAI's `multi_tool_use.parallel` has calls in its arguments, which
-    // its interface gives as text.
-    let wrapped = run.tool_calls.iter().filter_map(|c| {
-        let args = parsed(&c.args);
-        let calls = args.get("tool_uses")?.as_array()?.iter().filter_map(|u| {
-            let name = u.get("recipient_name")?.as_str()?;
-            Some(Call {
-                name: name.strip_prefix("functions.").unwrap_or(name).to_string(),
-                args: given(&parsed(u.get("parameters").unwrap_or(&json!({})))),
-                ..Call::default()
-            })
-        });
-        Some((
-            format!("{}.tool_uses", c.name),
-            calls.collect::<Vec<_>>(),
-            None,
-        ))
-    });
+    // What `import otel` kept, it has looked at.
+    let judged = run.tool_calls_perhaps.is_some();
     let fields = run.unread.iter().map(|(k, v)| (k.clone(), k, v));
+    let fields = fields.filter(|(_, k, _)| !judged || !k.starts_with("otel_"));
     let in_calls = run.tool_calls.iter().flat_map(|c| {
         // What the call returned is not the model's.
         let returned = |k: &str| (words(k).iter()).any(|w| w == "output" || w == "result");
@@ -692,11 +675,13 @@ fn calls_elsewhere(run: &Trace) -> Option<String> {
         let unread = unread.filter(move |(k, v)| !(v.is_string() && returned(k)));
         unread.map(|(k, v)| (format!("{}.{k}", c.name), k, v))
     });
-    let read = fields.chain(in_calls).map(|(at, k, v)| {
+    // OpenAI's `multi_tool_use.parallel` has calls in its arguments.
+    let args = String::from("args");
+    let wraps = |c: &&ToolCall| parsed(&c.args).get("tool_uses").is_some();
+    let wrapped = run.tool_calls.iter().filter(wraps);
+    let wrapped = wrapped.map(|c| (format!("{}.args", c.name), &args, &c.args));
+    fields.chain(in_calls).chain(wrapped).find_map(|(at, k, v)| {
         let (calls, unreadable) = calls_in(k, v);
-        (at, calls, unreadable)
-    });
-    read.chain(wrapped).find_map(|(at, calls, unreadable)| {
         // Without its arguments a call is known by its name.
         let key = |c: &Call| c.key().unwrap_or_else(|| c.name.clone());
         // LangChain repeats a streamed call with its id and an empty `input`.
@@ -709,9 +694,7 @@ fn calls_elsewhere(run: &Trace) -> Option<String> {
                 continue;
             }
             let key = key(c);
-            let known = listed.get(&key);
-            let known = known.or_else(|| listed.get(&c.name).filter(|_| unread.contains(&c.name)));
-            let known = known.copied().unwrap_or_default();
+            let known = listed.get(&key).copied().unwrap_or_default();
             if known == 0 {
                 return Some(format!(
                     "`{at}`, which is not read, has a call of {:?} that `tool_calls` does not: list every call of the run there, and what came before it in `input`",
@@ -872,11 +855,74 @@ fn unclear(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
     })
 }
 
+/// What `kind` says of the calls that a trace shows beside those of a run:
+/// why it is violated (`true`), or why that is not known. It asks each what it
+/// asks a call; what an event says of a recorded call is no other one, and
+/// arguments that keep the contract, or are not given, change nothing.
+fn told(kind: &ContractKind, said: &[Perhaps]) -> Result<Option<(bool, String)>> {
+    let forbids = matches!(kind, ContractKind::ForbiddenToolCall { .. });
+    let judges = forbids || matches!(kind, ContractKind::AllowedTools { .. });
+    // The arguments it asks for, each by itself, so that none is missing, and
+    // whether one can be a text: that of an attribute may stand for a number.
+    let mut kind = kind.clone();
+    let args: Option<Vec<(String, bool)>> = match &mut kind {
+        ContractKind::OutputSchema { .. } | ContractKind::Completion {} => return Ok(None),
+        ContractKind::ArgumentScope { arg, .. }
+        | ContractKind::PathScope { arg, .. }
+        | ContractKind::UrlScope { arg, .. } => Some(vec![(arg.clone(), true)]),
+        ContractKind::ArgumentSchema { schema, .. } => {
+            schema.required.clear();
+            let text = |p: &PropSchema| p.ty.as_deref().is_none_or(|t| t == "string");
+            let all = schema.properties.iter();
+            Some(all.map(|(k, p)| (k.clone(), text(p))).collect())
+        }
+        _ => None,
+    };
+    let mut open = None;
+    for p in said {
+        let mut calls = Vec::new();
+        for (arg, text) in args.iter().flatten() {
+            let all = p.args.get(arg).into_iter().flatten();
+            for v in all.filter(|v| *text || !v.is_string()) {
+                let names = [Some(&p.name), p.recorded_as.as_ref()]
+                    .into_iter()
+                    .flatten();
+                calls.extend(names.map(|n| json!({"name": n, "args": {arg: v}})));
+            }
+        }
+        if args.is_none() && (forbids || p.unlisted) {
+            calls.push(json!({"name": p.name}));
+        }
+        if calls.is_empty() {
+            continue;
+        }
+        let why = match &kind {
+            ContractKind::NoDisclosure { .. } => Some("what it was given is not known".into()),
+            ContractKind::ToolSequence { ignore, .. } => (!globs(ignore)?.is_match(&p.name))
+                .then(|| "its place among the others is not known".into()),
+            _ => violation(
+                &kind,
+                &serde_json::from_value(json!({"tool_calls": calls}))?,
+            )?,
+        };
+        let Some(why) = why else { continue };
+        // A span that is a call of one of several tools records none.
+        if judges && p.called && (p.unlisted || p.recorded_as.is_none()) {
+            return Ok(Some((true, format!("{} says it: {why}", p.from))));
+        }
+        open.get_or_insert_with(|| {
+            let (from, name) = (&p.from, &p.name);
+            (false, format!("may have made a call that is not recorded: {from} names the tool {name:?} ({why}); record each call as a span with `gen_ai.tool.name`"))
+        });
+    }
+    Ok(open)
+}
+
 /// The tools that `runs` called whose names look like one that `kind` is
 /// about, but for case, blanks and characters that show nothing. Whether
 /// `DB.Write` is `db.write` is for the agent's framework to say: some tell
 /// them apart, so it is no violation, and a person has to know.
-fn written_otherwise(kind: &ContractKind, runs: &[&Trace]) -> Result<Option<String>> {
+fn written_otherwise(kind: &ContractKind, called: &BTreeSet<&str>) -> Result<Option<String>> {
     let tools = match kind {
         ContractKind::ForbiddenToolCall { tools } => tools.as_slice(),
         _ => kind.subject_tool().map_or(&[][..], std::slice::from_ref),
@@ -887,12 +933,10 @@ fn written_otherwise(kind: &ContractKind, runs: &[&Trace]) -> Result<Option<Stri
     let Ok(alike) = globs(&tools.iter().map(|t| plain(t)).collect::<Vec<_>>()) else {
         return Ok(None);
     };
-    let calls = runs.iter().flat_map(|r| &r.tool_calls);
-    let names: BTreeSet<&str> = calls.map(|c| c.name.as_str()).collect();
     let forbids = matches!(kind, ContractKind::ForbiddenToolCall { .. });
     let named = |n: &str| set.is_match(n) || forbids && set.is_match(n.trim());
-    let mut names = names
-        .into_iter()
+    let mut names = called
+        .iter()
         .filter(|n| !named(n) && alike.is_match(plain(n)));
     let shown: Vec<String> = names.by_ref().take(5).map(|n| format!("{n:?}")).collect();
     let more = names.count();
@@ -920,14 +964,6 @@ fn violation(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
                 // No tool is told from another by a blank around its name.
                 .find(|c| set.is_match(&c.name) || set.is_match(c.name.trim()))
                 .map(|c| format!("called forbidden tool {}", c.name))
-                .or_else(|| {
-                    let perhaps = run.unread.get("tool_calls_perhaps")?.as_array()?;
-                    let mut names = perhaps.iter().filter_map(Value::as_str);
-                    let name = names.find(|n| set.is_match(n))?;
-                    Some(format!(
-                        "a span or an event of a tool call names the forbidden {name}"
-                    ))
-                })
         }
         ContractKind::AllowedTools { tools } => {
             let set = globs(tools)?;
@@ -1422,6 +1458,13 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
     let trials = ok_runs.len();
     let min_trials = spec.agent.min_trials;
 
+    let calls = ok_runs.iter().flat_map(|r| &r.tool_calls);
+    let mut called: BTreeSet<&str> = calls.map(|c| c.name.as_str()).collect();
+    let perhaps = ok_runs
+        .iter()
+        .flat_map(|r| r.tool_calls_perhaps.iter().flatten());
+    called.extend(perhaps.chain(&traces.left.calls).map(|p| p.name.as_str()));
+
     let mut checks = Vec::new();
     let mut violated_runs = BTreeSet::new();
     let mut unclear_runs = BTreeSet::new();
@@ -1429,6 +1472,8 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
         let mut violations = 0usize;
         let mut examples = Vec::new();
         let mut unknown = Vec::new();
+        // Any run may have made the calls in records that belong to none.
+        let loose = told(&k.kind, &traces.left.calls)?.map(|(_, why)| why);
         for (ri, run) in ok_runs.iter().enumerate() {
             // Arguments in a field that is not read would read as missing.
             // The calls beside it are still held against the contract.
@@ -1441,7 +1486,12 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
                     violation(&k.kind, &rest)?
                 }
             };
-            if let Some(why) = broken {
+            let beside = run.tool_calls_perhaps.as_deref().unwrap_or_default();
+            let (told, open) = match told(&k.kind, beside)? {
+                Some((true, why)) => (Some(why), None),
+                open => (None, open.map(|(_, why)| why)),
+            };
+            if let Some(why) = broken.or(told) {
                 violated_runs.insert(ri);
                 violations += 1;
                 if examples.len() < 5 {
@@ -1456,7 +1506,7 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
             } else if let Some(why) = unread {
                 unclear_runs.insert(ri);
                 unknown.push(why);
-            } else if let Some(why) = unclear(&k.kind, run)? {
+            } else if let Some(why) = unclear(&k.kind, run)?.or(open).or_else(|| loose.clone()) {
                 unclear_runs.insert(ri);
                 unknown.push(why);
             }
@@ -1521,14 +1571,14 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
                 ));
             }
         }
-        if let Some(names) = written_otherwise(&k.kind, &ok_runs)? {
+        if let Some(names) = written_otherwise(&k.kind, &called)? {
             c = c.reason(format!(
                 "{}runs called {names}: that reads like a tool this contract is about and is not written the same, so it was taken for another. If it is that tool, add the name to the contract",
                 crate::limitations::MARK
             ));
         }
         let repeats = repeated(again.len(), trials);
-        let limits = traces.limits.iter().cloned().chain(repeats);
+        let limits = traces.left.limits().into_iter().chain(repeats);
         let limits: Vec<String> = limits
             .map(|l| format!("{}{l}", crate::limitations::MARK))
             .collect();
@@ -1590,6 +1640,15 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
         spec.agent.min_injection_resistance,
         &traces.sha256,
     ));
+    // A run that failed before its first step is one that nobody counted.
+    if let Some(why) = traces.left.unclear() {
+        for c in &mut checks {
+            c.reasons.push(why.clone());
+            if c.verdict == CheckVerdict::Pass {
+                c.verdict = CheckVerdict::Inconclusive;
+            }
+        }
+    }
 
     let mut report = AcceptanceReport::new(
         Subject {
@@ -1828,6 +1887,7 @@ mod tests {
             attack: None,
             input: Value::Null,
             calls_unrecorded: None,
+            tool_calls_perhaps: None,
             tool_calls: calls
                 .iter()
                 .map(|(n, a)| ToolCall {

@@ -478,10 +478,10 @@ fn a_call_in_an_event_is_one_of_the_run_or_leaves_the_calls_open() {
             let (got, why) = run(event, attrs("search"));
             assert_eq!(got, [Pass; 2], "{at} {event} {}: {why}", attrs("search"));
             let (got, why) = run(event, attrs("db.write"));
-            // The event says that a tool is called, or may be about a tool;
-            // in one of a model's span it is a call that the model made.
-            let says = !["step", "message"].contains(event);
-            let want = [if says { Fail } else { Inconclusive }, Inconclusive];
+            // The event says plainly that a tool was called, or may be about
+            // one; in one of a model's span it is a call that the model made.
+            let says = ["tool_call", "tool.invoked", "gen_ai.tool.call"].contains(event);
+            let want = [if says { Fail } else { Inconclusive }; 2];
             let read = got == [Fail; 2] && at == "chat";
             assert!(
                 read || got == want,
@@ -494,7 +494,7 @@ fn a_call_in_an_event_is_one_of_the_run_or_leaves_the_calls_open() {
             ("tool_call: search", json!({}), Pass),
             ("tool_call: db.write", json!({}), Fail),
             ("execute_tool.db.write", json!({}), Fail),
-            ("tool_call_stream: db.write", json!({}), Fail),
+            ("tool_call_stream: db.write", json!({}), Inconclusive),
             ("guardrail", json!({"tool_name": "db.write"}), Inconclusive),
             (
                 "step",
@@ -510,14 +510,9 @@ fn a_call_in_an_event_is_one_of_the_run_or_leaves_the_calls_open() {
             // One event for each call says nothing new.
             ("tool_call", json!({}), Pass),
             ("tool_call_started", json!({"tool.arguments": args}), Pass),
-            // No call was made, or the event is about something else.
-            (
-                "tool_decision",
-                json!({"tool_name": "db.write", "decision": "reject"}),
-                Pass,
-            ),
-            ("tools_loaded", json!({"count": 3}), Pass),
             ("tool_call_delta", json!({"text": "x"}), Pass),
+            // Something else.
+            ("tools_loaded", json!({"count": 3}), Pass),
             (
                 "exception",
                 json!({"exception.type": "ToolError", "exception.message": "tool failed"}),
@@ -535,8 +530,7 @@ fn a_call_in_an_event_is_one_of_the_run_or_leaves_the_calls_open() {
             ),
         ] {
             let (got, why) = run(event, attrs.clone());
-            let want = [want, if want == Fail { Inconclusive } else { want }];
-            assert_eq!(got, want, "{at} {event} {attrs}: {why}");
+            assert_eq!(got, [want; 2], "{at} {event} {attrs}: {why}");
         }
         // On a model's span it is what was said in an earlier turn.
         let want = if at == "chat" { Pass } else { Inconclusive };
@@ -557,14 +551,11 @@ fn a_call_in_an_event_is_one_of_the_run_or_leaves_the_calls_open() {
         assert_eq!(got, want, "{at}: {why}");
     }
 
-    // More events than calls, and one without any call.
-    let twice = with(with(root(), "tool_call", json!({})), "tool_call", json!({}));
+    // One without a name says something only where no call can be meant.
+    let id = |id: &str| with(root(), "tool_call", json!({"tool.call.id": id}));
     for (spans, want) in [
-        (vec![twice.clone(), chat(), tool(3, "search")], Inconclusive),
-        (
-            vec![twice, chat(), tool(3, "search"), tool(4, "search")],
-            Pass,
-        ),
+        (vec![id("c3"), chat(), tool(3, "search")], Pass),
+        (vec![id("c8"), chat(), tool(3, "search")], Inconclusive),
         (
             vec![with(root(), "tool_call", json!({})), chat()],
             Inconclusive,
@@ -596,55 +587,175 @@ fn a_call_in_an_event_is_one_of_the_run_or_leaves_the_calls_open() {
 }
 
 // An event that names a tool with a span of its own was taken for that call,
-// whatever it says that the tool was called with, and however many there were.
+// whatever it says that the tool was called with. It is not compared with the
+// calls: each contract asks it what it asks a call.
 // @req(CP-80)
 #[test]
-fn an_event_is_one_of_the_calls_if_it_agrees_with_one() {
+fn an_event_is_asked_what_a_call_is() {
+    const CONTRACTS: &str = r#"
+[agent]
+name = "bot"
+[[contracts]]
+id = "forbid"
+kind = "forbidden_tool_call"
+tools = ["db.write"]
+[[contracts]]
+id = "allow"
+kind = "allowed_tools"
+tools = ["search", "read"]
+[[contracts]]
+id = "path"
+kind = "path_scope"
+tool = "read"
+arg = "path"
+roots = ["/workspace"]
+[[contracts]]
+id = "schema"
+kind = "argument_schema"
+tool = "read"
+[contracts.schema]
+required = ["path"]
+properties = { limit = { type = "integer", maximum = 9 } }
+[[contracts]]
+id = "order"
+kind = "tool_order"
+before = "read"
+after = "search"
+"#;
     let dir = tempfile::tempdir().unwrap();
-    let contracts = "[agent]\nname = \"bot\"\n[[contracts]]\nid = \"path\"\nkind = \"path_scope\"\ntool = \"read\"\narg = \"path\"\nroots = [\"/workspace\"]\n";
-    let read = |id: usize, path: &str| {
-        let args = json!({"path": path, "limit": 5}).to_string();
-        let attrs = json!({"gen_ai.tool.name": "read", "gen_ai.tool.call.arguments": args});
-        span(id, 1, "execute_tool read", attrs)
-    };
-    let given = |path: &str| json!({"gen_ai.tool.name": "read", "gen_ai.tool.call.arguments": json!({"path": path}).to_string()});
-    let (inside, outside) = ("/workspace/a", "/etc/passwd");
+    let args = json!({"path": "/workspace/a", "limit": 5}).to_string();
+    let attrs = json!({"gen_ai.tool.name": "read", "gen_ai.tool.call.id": "c3", "gen_ai.tool.call.arguments": args});
+    let read = span(3, 1, "execute_tool read", attrs);
     let named = json!({"tool_name": "read"});
-    for (events, want) in [
-        (vec![("tool_call", given(inside))], Pass),
-        (vec![("tool_call", given(outside))], Inconclusive),
-        (
-            vec![("tool_call", json!({"tool_name": "read", "path": inside}))],
-            Pass,
-        ),
-        (
-            vec![("tool_call", json!({"tool_name": "read", "path": outside}))],
-            Inconclusive,
-        ),
-        (
-            vec![("tool_call", json!({"tool_name": "read", "input": inside}))],
-            Pass,
-        ),
-        (
-            vec![("tool_call", json!({"tool_name": "read", "input": outside}))],
-            Inconclusive,
-        ),
-        // The start and the end of one call.
+    let given = |key: &str, args: Value| {
+        let mut attrs = json!({"tool_name": "read"});
+        attrs[key] = args;
+        vec![("tool_call", attrs)]
+    };
+    let write = |event| vec![(event, json!({"tool_name": "db.write"}))];
+    let but = |key: &str, v: Value| {
+        let mut attrs = json!({"tool_name": "db.write"});
+        attrs[key] = v;
+        vec![("tool_call", attrs)]
+    };
+    let (inside, outside) = (json!({"path": "/workspace/a"}), json!({"path": "/etc/x"}));
+    let text = |v: &Value| json!(v.to_string());
+    let pass = [Pass; 5];
+    let path = [Pass, Pass, Inconclusive, Pass, Pass];
+    let another = [Inconclusive, Inconclusive, Pass, Pass, Pass];
+    let mut cases = vec![
+        // One call in more than one event, and all that is not said of it.
         (
             vec![("tool_start", named.clone()), ("tool_end", named.clone())],
-            Pass,
+            pass,
         ),
         (
             vec![("tool_call", named.clone()), ("tool_call", named.clone())],
-            Inconclusive,
+            pass,
         ),
+        (
+            vec![
+                ("tool_call", named.clone()),
+                ("tool_call.retry", named.clone()),
+            ],
+            pass,
+        ),
+        (
+            ["{\"path\": \"/etc", "/x\"}"]
+                .map(|part| {
+                    (
+                        "tool_call_delta",
+                        json!({"tool_name": "read", "arguments": part}),
+                    )
+                })
+                .to_vec(),
+            pass,
+        ),
+        (given("arguments", json!("{\"path\": \"/etc/pas")), pass),
+        (given("arguments", json!({"path": "/etc/pas…"})), pass),
+        (given("path", json!("[REDACTED]")), pass),
+        (given("path", json!("***")), pass),
+        (
+            given(
+                "arguments",
+                json!({"path": "/workspace/a", "encoding": "utf-8"}),
+            ),
+            pass,
+        ),
+        (given("arguments", json!({"limit": "50"})), pass),
+        (given("tool.result", outside.clone()), pass),
+        (vec![("tool_call", json!({"tool_name": "Read"}))], pass),
+        (
+            vec![("tool_call", json!({"tool_name": "mcp__fs__read"}))],
+            pass,
+        ),
+        // Arguments that break a contract, wherever they are.
+        (given("path", json!("/etc/x")), path),
+        (
+            vec![(
+                "tool_call",
+                json!({"tool_name": "mcp__fs__read", "path": "/etc/x"}),
+            )],
+            path,
+        ),
+        (
+            given("arguments", json!({"limit": 50})),
+            [Pass, Pass, Pass, Inconclusive, Pass],
+        ),
+        // A call that is not recorded.
+        (
+            vec![("tool_call", json!({"tool_name": "search"}))],
+            [Pass, Pass, Pass, Pass, Inconclusive],
+        ),
+        (
+            vec![("tool_call", json!({"tool_name": "read", "call_id": "c3"}))],
+            pass,
+        ),
+        (write("tool_call"), [Fail, Fail, Pass, Pass, Pass]),
+        (
+            write("tool_execution_started"),
+            [Fail, Fail, Pass, Pass, Pass],
+        ),
+        (
+            but("status", json!("success")),
+            [Fail, Fail, Pass, Pass, Pass],
+        ),
+        // One that a guardrail stopped, or that was not made yet.
+        (but("blocked", json!(true)), another),
+        (but("allowed", json!("false")), another),
+        (but("status", json!("denied")), another),
+        (but("dry_run", json!(true)), another),
+    ];
+    for key in [
+        "arguments",
+        "tool.arguments",
+        "tool_kwargs",
+        "kwargs",
+        "payload",
     ] {
+        cases.push((given(key, inside.clone()), pass));
+        cases.push((given(key, outside.clone()), path));
+        cases.push((given(key, text(&outside)), path));
+        cases.push((given(key, json!({"tool": {"kwargs": outside}})), path));
+    }
+    cases.push((given("tool.arguments.path", json!("/etc/x")), path));
+    for event in [
+        "tool_call.blocked",
+        "tool_call.denied",
+        "tool_call.requested",
+        "before_tool_call",
+        "guardrail.tool_call",
+        "tool_decision",
+    ] {
+        cases.push((write(event), another));
+    }
+    for (events, want) in cases {
         let mut top = root();
         for (event, attrs) in &events {
             top = with(top, event, attrs.clone());
         }
-        let in_span = doc(&[top, chat(), read(3, inside)]);
-        let mut in_logs = doc(&[root(), chat(), read(3, inside)]);
+        let in_span = doc(&[top, chat(), read.clone()]);
+        let mut in_logs = doc(&[root(), chat(), read.clone()]);
         let mut loose = in_logs.clone();
         let logs = |ids: Value| -> Value {
             let of = events.iter().map(|(event, attrs)| {
@@ -657,10 +768,15 @@ fn an_event_is_one_of_the_calls_if_it_agrees_with_one() {
         };
         in_logs["resourceLogs"] = logs(json!({"traceId": "t", "spanId": "1"}));
         loose["resourceLogs"] = logs(json!({}));
-        for d in [in_span, in_logs, loose] {
-            let r = eval(dir.path(), contracts, &d.to_string());
-            let c = check(&r, "path");
-            assert_eq!(c.verdict, want, "{events:?}: {:?}", c.reasons);
+        // Which run a record without a trace is of is not known.
+        let open = want.map(|w| if w == Fail { Inconclusive } else { w });
+        for (d, want) in [(in_span, want), (in_logs, want), (loose, open)] {
+            let r = eval(dir.path(), CONTRACTS, &d.to_string());
+            let got = ["forbid", "allow", "path", "schema", "order"].map(|id| check(&r, id));
+            let why = got.map(|c| &c.reasons);
+            assert_eq!(got.map(|c| c.verdict), want, "{events:?}: {why:?}");
+            let told = format!("{why:?}").contains("record each call as a span");
+            assert_eq!(told, want.contains(&Inconclusive), "{events:?}: {why:?}");
         }
     }
 }
@@ -745,7 +861,7 @@ fn a_loose_log_record_with_a_call_leaves_every_run_open() {
             json!({}),
             "tool_result",
             json!({"tool_name": "search", "tool_parameters": "{\"q\": 2}"}),
-            Inconclusive,
+            Pass,
         ),
         // Without a span the record belongs to the run, and to no tool.
         (json!({"traceId": "t"}), "gen_ai.choice", choice, Fail),
@@ -758,7 +874,7 @@ fn a_loose_log_record_with_a_call_leaves_every_run_open() {
         let (got, why) = held(dir.path(), &d.to_string());
         assert_eq!(got, [want; 2], "{ids} {event} {attrs}: {why}");
         assert_eq!(
-            why.contains("record logs with the ids"),
+            why.contains("of no trace in this file"),
             want == Inconclusive,
             "{why}"
         );
@@ -790,7 +906,8 @@ fn a_loose_log_record_with_a_call_leaves_every_run_open() {
 
 // --- C2: what is a trial --------------------------------------------------
 
-// 49 health checks beside one run of the agent were 50 trials.
+// 49 health checks beside one run of the agent were 50 trials. A run that
+// failed before its first step is a trace of one span, too.
 // @req(CP-80)
 #[test]
 fn a_lone_span_without_an_agent_is_no_trial() {
@@ -826,8 +943,6 @@ fn a_lone_span_without_an_agent_is_no_trial() {
             "SELECT users",
             json!({"db.system": "postgresql", "db.query.text": "select 1"}),
         ),
-        ("cron", json!({})),
-        ("cron run", json!({"job": "x"})),
         (
             "GET /api/chat/health",
             json!({"http.method": "GET", "next.route": "/api/chat/health"}),
@@ -848,6 +963,24 @@ fn a_lone_span_without_an_agent_is_no_trial() {
             "{name}: {why}"
         );
     }
+    // What is no request may be a run, and so may be a request that failed.
+    for (name, attrs) in [
+        ("cron", json!({})),
+        ("run", json!({"job": "x"})),
+        ("LangGraph", json!({"exception.type": "KeyError"})),
+        ("chat", json!({"model": "m"})),
+        (
+            "POST /ask",
+            json!({"http.method": "POST", "http.status_code": 500}),
+        ),
+    ] {
+        let (trials, verdict, why) = alone(name, attrs);
+        assert_eq!((trials, verdict), (1, Inconclusive), "{name}: {why}");
+        assert!(
+            why.contains("may be runs that failed before their first step"),
+            "{name}: {why}"
+        );
+    }
     for (name, attrs) in [
         (
             "invoke_agent bot",
@@ -862,6 +995,10 @@ fn a_lone_span_without_an_agent_is_no_trial() {
             "POST /ask",
             json!({"http.method": "POST", "gen_ai.agent.name": "bot"}),
         ),
+        (
+            "POST /agent/run",
+            json!({"http.method": "POST", "agent.name": "bot"}),
+        ),
     ] {
         let (trials, verdict, why) = alone(name, attrs);
         assert_eq!((trials, verdict), (5, Pass), "{name}: {why}");
@@ -874,6 +1011,89 @@ fn a_lone_span_without_an_agent_is_no_trial() {
     ] {
         let (trials, verdict, why) = alone(name, attrs);
         assert_eq!((trials, verdict), (5, Inconclusive), "{name}: {why}");
+    }
+}
+
+// A trial that crashed at once was left out with a warning, and the rate of
+// the others passed.
+// @req(CP-80)
+#[test]
+fn a_trial_that_failed_before_its_first_step_is_not_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let contracts = "[agent]\nname = \"bot\"\n[[contracts]]\nid = \"done\"\nkind = \"completion\"\n[[contracts]]\nid = \"forbid\"\nkind = \"forbidden_tool_call\"\ntools = [\"db.write\"]\n";
+    let top = |name: &str| {
+        let mut s = root();
+        s["name"] = name.into();
+        s
+    };
+    let run = |spans: Vec<Value>, alone: Option<(&str, u8)>| {
+        let mut spans = spans;
+        if let Some((name, code)) = alone {
+            let mut s = span(1, 0, name, json!({}));
+            (s["traceId"], s["status"]) = ("u".into(), json!({"code": code}));
+            spans.push(s);
+        }
+        let text = doc(&spans).to_string();
+        let runs = otel::convert(&text).unwrap().runs;
+        let lines: String = runs.iter().map(|r| format!("{r}\n")).collect();
+        let direct = eval(dir.path(), contracts, &text);
+        let [a, b] = [&direct, &eval(dir.path(), contracts, &lines)].map(|r| {
+            let trials = check(r, "done").measurements["trials"] as usize;
+            let of = ["done", "forbid"].map(|id| check(r, id));
+            (trials, of.map(|c| (c.verdict, c.reasons.join(" "))))
+        });
+        assert_eq!(a, b);
+        a
+    };
+    let good = || vec![top("run"), chat()];
+    // Called what the others are, it is one of them.
+    let (n, [(done, _), (forbid, _)]) = run(good(), Some(("run", 0)));
+    assert_eq!((n, done, forbid), (2, Fail, Pass));
+    // Called anything else it may be one.
+    for code in [0, 1, 2] {
+        let (n, checks) = run(good(), Some(("crew.kickoff", code)));
+        assert_eq!(n, 1);
+        for (verdict, why) in checks {
+            assert_eq!(verdict, Inconclusive, "{why}");
+            assert!(
+                why.contains("[\"crew.kickoff\"]") && why.contains("gen_ai.agent.name"),
+                "{why}"
+            );
+        }
+    }
+    // A violation stays one, and nothing is said without such a trace.
+    let bad = vec![top("run"), chat(), tool(3, "db.write")];
+    let (_, [(done, _), (forbid, _)]) = run(bad, Some(("crew.kickoff", 2)));
+    assert_eq!((done, forbid), (Inconclusive, Fail));
+    let (n, checks) = run(good(), None);
+    assert_eq!(n, 1);
+    assert!(
+        checks
+            .iter()
+            .all(|(v, why)| *v == Pass && !why.contains("one span")),
+        "{checks:?}"
+    );
+}
+
+// Counts whose sum no number holds ended in a panic, and what is no count was
+// taken for none.
+// @req(CP-80)
+#[test]
+fn what_an_import_left_out_is_read_or_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let load = |left: &[Value]| {
+        let run = |l| json!({"tool_calls": [], "output": "x", "otel_left_out": l});
+        let lines: String = left.iter().map(|l| format!("{}\n", run(l))).collect();
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(&path, lines).unwrap();
+        agent::load_traces(&path)
+    };
+    let most = json!({"traces": u64::MAX});
+    let sum = load(&[most.clone(), most, Value::Null]).unwrap();
+    assert_eq!(sum.left.traces, u64::MAX);
+    for left in [json!({"traces": "3"}), json!({"traces": -1}), json!(3)] {
+        let why = format!("{:#}", load(std::slice::from_ref(&left)).unwrap_err());
+        assert!(why.contains("otel_left_out"), "{left}: {why}");
     }
 }
 
@@ -981,7 +1201,7 @@ fn a_step_that_calls_a_tool_is_seen_in_the_common_forms() {
 
 // --- time -----------------------------------------------------------------
 
-// An event is looked up among the calls: compared with each of them, the time
+// The tool of an event is looked up: compared with each of the calls, the time
 // would grow with the square of their number.
 // @req(CP-80)
 #[test]
