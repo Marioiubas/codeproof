@@ -794,8 +794,8 @@ fn is_request(sp: &Span) -> bool {
     };
     let place = |k: &String| of(k) || begins(k, PLACE);
     let only = sp.attrs.keys().any(place) && sp.attrs.keys().all(|k| place(k) || begins(k, ANY));
-    let only = only && !sp.events.iter().any(|e| e.name == "exception");
-    (only || sp.attrs.keys().any(of)) && sp.status_code != 2 && !sp.attrs.iter().any(failed)
+    let failed = sp.attrs.iter().any(failed) || sp.events.iter().any(|e| e.name == "exception");
+    (only || sp.attrs.keys().any(of)) && sp.status_code != 2 && !failed
 }
 
 /// The spans of a trace without a parent in it.

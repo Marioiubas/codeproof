@@ -771,7 +771,7 @@ after = "search"
         unknown,
     ));
     // A decision against a call, in one word of a convention or in others.
-    for key in ["decision", "policy_decision"] {
+    for key in ["decision", "tool_decision", "permissionDecision"] {
         for (word, want) in [
             ("reject", pass),
             ("Denied", pass),
@@ -781,6 +781,39 @@ after = "search"
             cases.push((but(key, json!(word)), want));
         }
     }
+    // One about something else says less, and one that was not kept none.
+    for key in ["cache_decision", "retry.decision", "policy_decision"] {
+        cases.push((but(key, json!("reject")), another));
+        let on = json!({"tool_name": "db.write", key: "deny"});
+        let want = if key == "policy_decision" {
+            pass
+        } else {
+            another
+        };
+        cases.push((vec![("agent.tool_decision", on)], want));
+        let on = json!({"tool_name": "db.write", key: "deny", "decision": "accept"});
+        cases.push((vec![("agent.tool_decision", on)], another));
+    }
+    let done = json!({"tool_name": "db.write", "decision": "reject", "executed": true});
+    cases.push((vec![("tool_call", done)], another));
+    let done = json!({"tool_name": "db.write", "decision": "reject", "executed": false});
+    cases.push((vec![("tool_call", done)], pass));
+    // One word against the call counts under any key, but for an argument.
+    for (key, word) in [
+        ("permission", "deny"),
+        ("approval", "denied"),
+        ("behavior", "deny"),
+        ("message", "Blocked"),
+    ] {
+        cases.push((but(key, json!(word)), another));
+        cases.push((but(key, json!("granted")), called));
+        cases.push((but(&format!("tool.args.{key}"), json!(word)), called));
+    }
+    cases.push((but("service.name", json!("blocks")), called));
+    cases.push((
+        but("output", json!("Permission denied by guardrail")),
+        called,
+    ));
     for event in ["tool.registered", "tool_loaded", "tools.available"] {
         cases.push((write(event), pass));
     }
@@ -882,6 +915,24 @@ fn a_tool_with_another_word_in_its_name_is_another_tool() {
         assert_eq!(got, [Pass, Inconclusive], "{event} beside {recorded}");
         let got = run(recorded, event, event);
         assert_eq!(got, [Fail, Inconclusive], "{event} beside {recorded}");
+    }
+    // What another tool was given is new to the one with just this name.
+    let path = "[agent]\nname = \"bot\"\n[[contracts]]\nid = \"path\"\nkind = \"path_scope\"\ntool = \"read\"\narg = \"path\"\nroots = [\"/w\"]\n";
+    let given = |id: usize, name: &str, path: &str| {
+        let args = json!({"path": path}).to_string();
+        let attrs = json!({"gen_ai.tool.name": name, "gen_ai.tool.call.arguments": args});
+        span(id, 1, &format!("execute_tool {name}"), attrs)
+    };
+    let top = with(
+        root(),
+        "tool_call",
+        json!({"tool_name": "read", "path": "/etc/x"}),
+    );
+    for (own, want) in [(true, Inconclusive), (false, Pass)] {
+        let mut spans = vec![top.clone(), chat(), given(3, "cache.read", "/etc/x")];
+        spans.extend(own.then(|| given(4, "read", "/w/a")));
+        let r = eval(dir.path(), path, &doc(&spans).to_string());
+        assert_eq!(check(&r, "path").verdict, want, "{own}");
     }
     // Two names on one span are of one call, which must be neither if it is
     // forbidden.
@@ -1115,6 +1166,12 @@ fn a_lone_span_without_an_agent_is_no_trial() {
             json!({"net.peer.name": "db", "http.status_code": 503}),
         ),
         ("failed", json!({"net.peer.name": "db"})),
+        ("failed", json!({"http.method": "POST"})),
+        (
+            "failed",
+            json!({"http.method": "POST", "http.status_code": 200}),
+        ),
+        ("failed", json!({"db.system": "pg"})),
         (
             "answer_ticket",
             json!({"thread.id": 1, "code.function.name": "answer"}),

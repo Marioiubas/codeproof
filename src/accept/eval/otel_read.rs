@@ -614,12 +614,13 @@ pub(super) fn call_sign(e: &Event, loose: bool) -> Option<(Vec<String>, String, 
     (shows || !names.is_empty()).then_some((names, id, called))
 }
 
-/// Whether a key ends in one of `of` and is not that of an argument
-/// (`tool.arguments.decision`).
-fn is_state(k: &str, of: &str) -> bool {
-    let w = words(k);
-    let given = |w: &String| is_one_of(w, "arguments args kwargs input parameters params");
-    ends(&w, of) && !w.iter().any(given)
+/// What the arguments of a tool are called.
+const ARGUMENTS: &str = "arguments argument args arg kwargs input inputs parameters parameter \
+    params param payload";
+
+/// Whether a key is that of an argument (`tool.arguments.decision`).
+fn is_argument(k: &str) -> bool {
+    words(k).iter().any(|w| is_one_of(w, ARGUMENTS))
 }
 
 /// Whether an event is about a tool that was not called for certain: a
@@ -627,22 +628,37 @@ fn is_state(k: &str, of: &str) -> bool {
 pub(super) fn is_no_call(e: &Event) -> bool {
     const THERE: &str = "tool registered, tools registered, tool loaded, tools loaded, \
         tool available, tools available";
-    let against = |(k, v): (&String, &Value)| {
-        let v = text_of(v).to_lowercase();
-        is_state(k, "decision") && is_one_of(&v, "reject rejected deny denied")
+    let of_call = |w: &[String]| {
+        let about = |w: &String| is_one_of(w, "tool permission approval");
+        w.len() == 1 || w.iter().rev().nth(1).is_some_and(about)
     };
-    ends(&words(&e.name), THERE) || e.attrs.iter().any(against)
+    let other = |w: &String| is_one_of(w, "cache retry");
+    let all = e.attrs.iter().filter(|(k, _)| !is_argument(k));
+    let all = all.map(|(k, v)| (words(k), text_of(v).to_lowercase()));
+    let (done, all): (Vec<_>, Vec<_>) = all.partition(|(w, _)| ends(w, "executed"));
+    let made: Vec<_> = all.iter().filter(|(w, _)| ends(w, "decision")).collect();
+    let mut of: Vec<_> = made.iter().filter(|(w, _)| of_call(w)).collect();
+    if of.is_empty() && ends(&words(&e.name), "tool decision") {
+        // Such an event is about nothing else.
+        let any = made.iter().filter(|(w, _)| !w.iter().any(other));
+        of = any.collect();
+    }
+    let against = |v: &str| is_one_of(v, "reject rejected deny denied");
+    let refused = !of.is_empty() && of.iter().all(|(_, v)| against(v));
+    ends(&words(&e.name), THERE) || (refused && !done.iter().any(|(_, v)| v == "true"))
 }
 
 /// Whether an event says plainly that `tool` was called: its name has no
 /// other word (`tool_call`, not `before_tool_call` or `tool_call.denied`),
-/// and no flag or state in it says that the call was not made. What the tool
-/// was called with may say anything.
+/// and no flag, no state and no value of one word says that the call was not
+/// made. Its arguments, and other texts, may say anything.
 fn was_called(e: &Event, tool: &str) -> bool {
     const PLAIN: &str = "gen ai tool tools toolcall tooluse function start started begin end \
         ended finish finished complete completed done success";
     const NOT: &str =
         "reject deni deny refus block abort cancel skip request propos pend dry disallow";
+    const WORDS: &str = "reject rejected deny denied refuse refused block blocked abort aborted \
+        cancel canceled cancelled skip skipped request requested proposed pending disallowed";
     const DONE: &str = "allow approv execut permit accept";
     const STATES: &str = "status, state, outcome, decision, action, result, reason, error, \
         error message, verdict, phase, stage, mode, kind, type";
@@ -653,7 +669,8 @@ fn was_called(e: &Event, tool: &str) -> bool {
     let not = |(k, v): (&String, &Value)| match &*text_of(v).to_lowercase() {
         "true" => has(k, NOT),
         "false" => has(k, DONE),
-        v => v != tool.to_lowercase() && is_state(k, STATES) && has(v, NOT),
+        v if v == tool.to_lowercase() || is_argument(k) => false,
+        v => is_one_of(v, WORDS) || (ends(&words(k), STATES) && has(v, NOT)),
     };
     call_in_name(&e.name).is_some() && own.iter().all(plain) && !e.attrs.iter().any(not)
 }
@@ -665,8 +682,6 @@ fn was_called(e: &Event, tool: &str) -> bool {
 /// deeper in an argument are none. Left out is what is cut off or redacted, or
 /// what a tool returned.
 pub(super) fn values(k: &str, v: &Value, out: &mut BTreeMap<String, Vec<Value>>) {
-    const HOLDS: &str = "arguments, argument, args, arg, kwargs, input, inputs, input value, \
-        parameters, parameter, params, param, payload";
     let hidden = |s: &str| {
         let cut = s.ends_with('…') || s.ends_with("...") || starts_as_json(s);
         cut || redacted(s) || s.chars().all(|c| c == '*')
@@ -682,7 +697,8 @@ pub(super) fn values(k: &str, v: &Value, out: &mut BTreeMap<String, Vec<Value>>)
         let (name, over) = (path[path.len() - 1], &path[..path.len() - 1]);
         let mut w = words(&over[over.len().saturating_sub(2)..].join("."));
         w.pop_if(|w| w == "json");
-        if over.is_empty() || ends(&w, HOLDS) || (bare && over.len() == 1) {
+        let holds = w.last().is_some_and(|w| is_one_of(w, ARGUMENTS)) || ends(&w, "input value");
+        if over.is_empty() || holds || (bare && over.len() == 1) {
             let name = name.trim_end_matches("[]").to_string();
             out.entry(name).or_default().push(v);
         }
@@ -749,10 +765,14 @@ impl Recorded {
         self.of(name).next().map(|t| t.name.clone())
     }
 
-    /// Whether a call of the tool had this argument.
+    /// Whether a call of the tool had this argument: of the one with just this
+    /// name, if there is one.
     pub(super) fn had(&self, name: &str, arg: &str, v: &Value) -> bool {
         let of = (arg.to_string(), scalar(v));
-        self.of(name).any(|t| t.args.contains(&of))
+        match self.at.get(name) {
+            Some(at) => self.tools[*at].args.contains(&of),
+            None => self.of(name).any(|t| t.args.contains(&of)),
+        }
     }
 
     /// Whether no call, of the tool if it has a name, can be the one with `id`.
