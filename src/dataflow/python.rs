@@ -1237,16 +1237,17 @@ fn eval_py_step<'t>(
     work: &mut Vec<Node<'t>>,
 ) -> ValueOrigin {
     match node.kind() {
-        // An f-string is made of what is put into it.
+        // An f-string is of the code if anything that is put into it is.
         "string" => {
             let mut w = node.walk();
             let holes = node.named_children(&mut w);
             let holes = holes.filter(|c| c.kind() == "interpolation");
-            work.extend(holes.filter_map(|h| {
-                h.child_by_field_name("expression")
-                    .or_else(|| h.named_child(0))
-            }));
-            ValueOrigin::LocalPure
+            let mut holes = holes.filter_map(|h| h.child_by_field_name("expression"));
+            let code = ValueOrigin::ProductionDerived;
+            match holes.any(|e| eval_py_expr(e, source, imports, state) == code) {
+                true => code,
+                false => ValueOrigin::LocalPure,
+            }
         }
         "integer" | "float" | "true" | "false" | "none" => ValueOrigin::LocalPure,
         "identifier" => {

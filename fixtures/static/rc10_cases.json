@@ -728,6 +728,9 @@
    },
    "tests": 23,
    "findings": {
+    "tests/test_fstr.py": [
+     "disconnected_assertion:test_gets"
+    ],
     "tests/test_notnone.py": [
      "weak_oracle:test_gets"
     ]
@@ -1467,6 +1470,9 @@
    },
    "tests": 102,
    "findings": {
+    "tests/test_fstr.py": [
+     "disconnected_assertion:test_x"
+    ],
     "tests/test_mp_const.py": [
      "excessive_mocking:test_x"
     ]
