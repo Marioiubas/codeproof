@@ -1206,6 +1206,8 @@ fn a_lone_span_without_an_agent_is_no_trial() {
             json!({"thread.id": 1, "code.function.name": "answer"}),
         ),
         ("run", json!({"job": "x"})),
+        ("cron", json!({"job.result": "ok"})),
+        ("cron", json!({"memory.usage": 3, "disk.usage": 4})),
         ("LangGraph", json!({"exception.type": "KeyError"})),
     ] {
         let (trials, verdict, why) = alone(name, attrs);
@@ -1226,6 +1228,8 @@ fn a_lone_span_without_an_agent_is_no_trial() {
         ("answer", json!({"llm.model": "m"})),
         ("chat", json!({"model": "m"})),
         ("answer", json!({"input": "q", "output": "a"})),
+        ("answer", json!({"question": "q", "finalAnswer": "a"})),
+        ("answer", json!({"user_question": "q", "bot.response": "a"})),
         ("answer", json!({"mlflow.spanType": "\"AGENT\""})),
         (
             "POST /ask",

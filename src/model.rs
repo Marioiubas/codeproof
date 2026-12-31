@@ -261,7 +261,8 @@ pub struct FileAnalysis {
     /// function that may be the project's and was not found, or not followed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread_checks: Vec<usize>,
-    /// The lines of Rust's tests whose every assertion is a `debug_assert`.
+    /// The lines of Rust's tests whose every assertion is a `debug_assert`, or
+    /// beside one a check that may check nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub only_debug: Vec<usize>,
     /// The requirement tags that bind to no test of the file.

@@ -894,13 +894,30 @@ fn roots(group: &[Span]) -> Vec<&Span> {
     group.iter().filter(root).collect()
 }
 
-/// Whether a span has what a run is given and gives back.
+/// Whether a span has what a run is given or gives back: a key that says just
+/// that, or two that speak of it. `memory.usage` and `job.result` alone may be
+/// of anything.
 fn has_content(sp: &Span) -> bool {
-    const TEXTS: &str = "input inputs output outputs result answer completion message messages \
-        model usage tokens";
-    let of = |k: &String| read::words(k).iter().any(|w| read::is_one_of(w, TEXTS));
-    let mut keys = sp.attrs.keys();
-    keys.any(|k| of(k) && !begins(k, ANOTHER) && !begins(k, EITHER))
+    const KEYS: &str = "input inputs output outputs answer completion messages model response";
+    const TEXTS: &str = "question prompt input output answer completion message model response \
+        result usage token text content";
+    let mut spoken = std::collections::BTreeSet::new();
+    for k in sp.attrs.keys() {
+        if begins(k, ANOTHER) || begins(k, EITHER) {
+            continue;
+        }
+        if read::is_one_of(&k.to_lowercase(), KEYS) {
+            return true;
+        }
+        let words = read::words(k);
+        let one = |w: &String| {
+            TEXTS
+                .split_whitespace()
+                .find(|t| *t == w.trim_end_matches('s'))
+        };
+        spoken.extend(words.iter().find_map(one));
+    }
+    spoken.len() > 1
 }
 
 /// Whether a span says something of an agent or a model, or may have before

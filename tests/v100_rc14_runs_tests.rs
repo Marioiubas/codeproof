@@ -387,7 +387,9 @@ fn what_prepares_a_run_does_not_hide_that_it_never_ended() {
             ("bin/pytest.xml", &pytest_xml(COUNTS_1, CASE)),
             ("bin/pytest.out", out),
         ]);
-        for bin in ["uv", "poetry", "bundle", "corepack", "dotnet"] {
+        for bin in [
+            "uv", "poetry", "bundle", "corepack", "dotnet", "ginkgo", "rspec", "gradle",
+        ] {
             d.write(&format!("bin/{bin}"), "#!/bin/sh\nexit 0\n");
         }
         d.report()
@@ -399,10 +401,18 @@ fn what_prepares_a_run_does_not_hide_that_it_never_ended() {
         "bundle install;",
         "corepack enable;",
         "A=1 dotnet restore &&",
+        // Nor does one that is known to only build or plan since then.
+        "ginkgo build ./...;",
+        "rspec --dry &&",
+        "gradle -x test compileJava &&",
+        "pytest --setuponly >/dev/null;",
     ] {
         let command = format!("{before} pytest -q --junitxml=junit.xml");
-        let healthy = report(&command, ran);
-        assert_eq!(said(&healthy), YES, "{command}: {}", why(&healthy));
+        // Two runs of one runner of which one says nothing are not told apart.
+        if !before.contains("--setuponly") {
+            let healthy = report(&command, ran);
+            assert_eq!(said(&healthy), YES, "{command}: {}", why(&healthy));
+        }
         let ended = said(&report(&command, ""));
         assert!(ended.starts_with("inconclusive"), "{command}: {ended}");
     }

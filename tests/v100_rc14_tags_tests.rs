@@ -979,11 +979,42 @@ fn two_checks_that_may_be_left_out_do_not_vouch_for_each_other() {
         // It has a limitation of its own that starts with the same words.
         ("debug_only", debug.to_string(), SPLIT),
     ];
-    each(cases.map(|(name, body, want)| {
+    let of = |body: &str, more: &str| {
         let test = format!(
-            "use shop::refund;\n\n{two}\n// @req(R1)\n#[test]\nfn refunds() {{\n    {body}\n}}\n"
+            "use shop::refund;\n\n{two}\n{more}\n// @req(R1)\n#[test]\nfn refunds() {{\n    {body}\n}}\n"
         );
-        case(name, told(&rust(&test, &[])), want)
+        rust(&test, &[])
+    };
+    each(cases.map(|(name, body, want)| case(name, told(&of(&body, "")), want)));
+    // A build that has debug assertions runs them, and there they vouch.
+    let own = "fn debug_assert_paid(a: i64, b: i64) {\n    assert_eq!(a, b);\n}\n";
+    let paid = "debug_assert_paid(refund(5, 3), 2);";
+    let (dev, release) = (
+        "`test` profile [unoptimized + debuginfo]",
+        "`release` profile [optimized]",
+    );
+    let levels = [
+        ("split_dev", split.to_string(), dev, "traced"),
+        ("both_dev", format!("{split}\n    {debug}"), dev, "tested"),
+        (
+            "both_release",
+            format!("{split}\n    {debug}"),
+            release,
+            "traced",
+        ),
+        (
+            "own_release",
+            format!("{split}\n    {paid}"),
+            release,
+            "tested",
+        ),
+    ];
+    each(levels.map(|(name, body, built, want)| {
+        let mut of = of(&body, own);
+        let ran = format!("    Finished {built} target(s) in 0.40s\n     Running tests/pay.rs (target/x/pay-0a1b)\n\nrunning 1 test\ntest refunds ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n");
+        of.extend(files(&[("ran.txt", &ran)]));
+        let (r, _) = verified(&of, "cat ran.txt # cargo test");
+        case(name, r.evidence_level.label().to_string(), want)
     }));
 }
 

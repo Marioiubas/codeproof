@@ -46,6 +46,8 @@ pub(crate) struct Plan {
     /// A runner that is known is asked for tests, as `mvn -q test` is, which
     /// prints nothing of them. That is believed only of silence.
     pub tests: bool,
+    /// Known to run no test only since 1.0.0-rc.14: see [`is_new_form`].
+    pub new_form: bool,
 }
 
 impl Plan {
@@ -86,6 +88,7 @@ impl Plan {
         self.runs |= next.runs;
         self.unknown |= next.unknown;
         self.tests |= next.tests;
+        self.new_form |= next.new_form;
         self.scripts.extend(next.scripts);
         self.goals.extend(next.goals);
     }
@@ -707,6 +710,7 @@ fn is_number(word: &str) -> bool {
 
 /// What `name` does with these words, if it is a test runner.
 fn of_runner(name: &str, words: &[Word], place: &Place) -> Option<Plan> {
+    let given = name;
     let name = if name == "mvnd" { "mvn" } else { name };
     let mut asked = runner(name, words)?;
     let mut all = Vec::new();
@@ -742,7 +746,44 @@ fn of_runner(name: &str, words: &[Word], place: &Place) -> Option<Plan> {
         Asked::DryRun => plan.dry = true,
         Asked::LeavesOut => plan.leaves_out = true,
     }
+    plan.new_form = !plan.other && is_new_form(given, words);
     Some(plan)
+}
+
+/// Whether 1.0.0-rc.13 took a command that only lists, plans or leaves tests out
+/// for a program that may do anything. Then it stays one more that could have
+/// written a results file (see [`starts_no_program`]).
+fn is_new_form(name: &str, words: &[Word]) -> bool {
+    let words = words.iter().map(|w| w.text.as_str());
+    let words: Vec<&str> = words.take_while(|w| *w != "--").collect();
+    let any = |of: &str| {
+        let mut keys = words.iter().map(|w| w.split('=').next().unwrap_or(w));
+        keys.any(|k| one_of(k, of))
+    };
+    match name {
+        "pytest" | "py.test" => any("--setupplan --setuponly"),
+        "rspec" => !any("--help --version --dry-run --init -h -v"),
+        "mocha" => !any("--help --version --dry-run --list-interfaces --list-reporters -h -V"),
+        "robot" => !any("--help --version --dryrun -h"),
+        "cucumber-js" | "cucumber" | "behave" => !any("--help --version --dry-run -d -h"),
+        "trial" => !any("--help --version --dry-run -n --help-reporters --help-orders"),
+        "just" => !any("--help --version --dry-run -n -l --list --summary --show"),
+        "rake" => !any("--help --version --dry-run -n -T --tasks -P --prereqs"),
+        "turbo" => !any("--dry-run --dry"),
+        "node" => any("--test"),
+        "go" => words.iter().any(|w| w.contains("ginkgo.dry")),
+        "dotnet" => any("vstest"),
+        "gradle" | "gradlew" => {
+            let known = "build assemble clean check classes jar";
+            !any("--dry-run --help --version -m -h -v")
+                && tasks(&words).iter().any(|t| !one_of(t, known))
+        }
+        _ => one_of(
+            name,
+            "mvnd cross tsx jasmine ginkgo gotestsum web-test-runner wtr doctest karma cypress \
+                bun bazel bazelisk ng rails hatch dart flutter sbt mix dune zig nx lerna",
+        ),
+    }
 }
 
 /// Robot Framework takes its options in any case, with or without dashes, and

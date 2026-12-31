@@ -827,10 +827,10 @@ fn placeholder_lost_to_syntax_errors(root: Node<'_>, source: &str) -> Option<Str
 /// something by one of two definitions and nothing by the other (`splits`), and
 /// says of one that has none where a failure is lost. `counted` are the
 /// assertions of the file, as [`stored::COUNTED`] has them. A `debug_assert!`
-/// of Rust, which a release build leaves out, vouches for none of the others.
+/// of Rust vouches for the others only in a build that has it.
 fn doubt_stored(
     mut counted: Vec<stored::Counted>,
-    source: &str,
+    (source, rust): (&str, bool),
     splits: &[((u32, u32), String)],
     analysis: &mut crate::model::FileAnalysis,
 ) {
@@ -838,9 +838,16 @@ fn doubt_stored(
         splits.iter().map(|(at, two)| (at, two)).collect();
     let debug = |at: &(u32, u32)| {
         let text = source.get(at.0 as usize..at.1 as usize).unwrap_or("");
-        let name = text.split('!').next().unwrap_or("");
-        let name = name.rsplit("::").next().unwrap_or("");
-        name.trim_start().starts_with("debug_assert")
+        let Some((name, _)) = text.split_once('!').filter(|_| rust) else {
+            return false;
+        };
+        // `std::debug_assert_eq!`, not `debug_assert_paid!` or `check(debug_assert!(…))`
+        let last = name
+            .trim_end()
+            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'));
+        let last = last.into_iter().next().unwrap_or("");
+        let known = matches!(last, "debug_assert" | "debug_assert_eq" | "debug_assert_ne");
+        known && !name.contains(['(', '{', '['])
     };
     counted.sort_unstable();
     let mut caught = std::collections::HashSet::new();
@@ -854,14 +861,17 @@ fn doubt_stored(
         } else if of.peek().is_some() {
             let mut by = None;
             // By none of these is it certain that the test can fail.
-            let mut lost = false;
+            let (mut lost, mut built) = (false, false);
             if of.all(|(stored, at)| {
                 let two = splits.get(&at).copied();
                 by = by.or(two);
-                lost |= stored;
-                stored || two.is_some() || debug(at)
+                let doubted = stored || two.is_some();
+                lost |= doubted;
+                built |= !doubted;
+                doubted || debug(at)
             }) {
                 match by {
+                    _ if built && lost => analysis.only_debug.push(t.line),
                     Some(two) => analysis.split_checks.push((t.line, two.clone())),
                     None if lost => analysis.rebound.push((t.line, 0)),
                     None => {}
@@ -3236,7 +3246,7 @@ fn analyze_whole(
     let splits = package.map_or(&[][..], |p| &p.splits);
     doubt_stored(
         stored::COUNTED.replace(around),
-        source,
+        (source, language == Language::Rust),
         splits,
         &mut analysis,
     );
