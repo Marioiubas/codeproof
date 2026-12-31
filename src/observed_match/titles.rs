@@ -4,7 +4,7 @@
 
 use super::flow::{Exports, Flow, Flows, is_outside, is_reading, is_source};
 use super::places::{beside, files, read};
-use super::rows::{Access, Fill, Rows, Step, access};
+use super::rows::{Access, Fill, Rows, Step, access, body_after};
 use super::{fits_pattern, squeeze};
 use crate::analyzer::decl::js_escape;
 use crate::language::Language;
@@ -47,8 +47,6 @@ type Title = Vec<String>;
 pub(super) struct Text<'t> {
     pub parts: Title,
     pub open: Vec<Option<Access<'t>>>,
-    /// What a template puts in that does more than to take a value.
-    inserted: Vec<&'t str>,
 }
 
 impl<'t> Text<'t> {
@@ -61,14 +59,13 @@ impl<'t> Text<'t> {
         Self {
             parts: vec![String::new(), String::new()],
             open: vec![access],
-            inserted: Vec::new(),
         }
     }
 
     fn whole(text: &str) -> Self {
         Self {
             parts: vec![text.to_string()],
-            ..Self::default()
+            open: Vec::new(),
         }
     }
 }
@@ -1853,7 +1850,7 @@ fn source_of<'t>(
         }
         let value = (*values.set.get(name)?)?;
         if value.first() == Some(&Token::Sign('{')) {
-            let known = !values.changed.contains(name) && !values.is_in_reach(value);
+            let known = !values.changed.contains(name);
             return known.then(|| as_source(until_as(value))).flatten();
         }
     }
@@ -1978,19 +1975,10 @@ pub(super) struct Values<'a, 't> {
     /// The first value of each; `None` when it is given several.
     set: HashMap<&'t str, Option<&'a [Token<'t>]>>,
     /// Names that a function or a loop has for something of its own, and
-    /// those of objects that change.
+    /// those of objects that change, or that something gets.
     pub bound: HashSet<&'t str>,
     changed: HashSet<&'t str>,
-    /// Where each name is declared, bound or given another value, in order.
-    made: HashMap<&'t str, Vec<usize>>,
-    /// The members that are assigned, of whatever object; and whether a place
-    /// in a list is, or a member that nobody knows.
-    fields: HashSet<String>,
-    places: bool,
-    any_field: bool,
-    /// The names in what the templates put in.
-    inserted: HashSet<&'t str>,
-    long: bool,
+    given: HashSet<&'t str>,
     /// What each comes to, once it was asked for.
     known: RefCell<HashMap<&'t str, Option<Text<'t>>>>,
     /// How much its titles may still take, in bytes.
@@ -2011,12 +1999,7 @@ impl<'a, 't> Values<'a, 't> {
             set: HashMap::new(),
             bound: HashSet::new(),
             changed: HashSet::new(),
-            made: HashMap::new(),
-            fields: HashSet::new(),
-            places: false,
-            any_field: false,
-            inserted: HashSet::new(),
-            long: false,
+            given: HashSet::new(),
             known: RefCell::default(),
             // A title is short beside the call that has it.
             left: Cell::new(8 * text.len() + (64 << 10)),
@@ -2048,241 +2031,94 @@ impl<'a, 't> Values<'a, 't> {
         Some(value)
     }
 
-    /// Finds the names that do not hold the same everywhere, and what the
-    /// file changes.
+    /// Finds the names that do not hold the same everywhere.
     fn read_names(&mut self, tokens: &'a [Token<'t>]) {
-        let word = |n: usize| match tokens.get(n) {
-            Some(Token::Word(w)) => Some(*w),
-            _ => None,
-        };
-        let declares = |at: usize| {
-            let before = at.checked_sub(1).and_then(word);
-            before.is_some_and(|w| matches!(w, "const" | "let" | "var"))
-        };
-        // How many patterns and parameters begin at each, less those that end.
-        let mut bound = vec![0i64; tokens.len() + 1];
-        let mut bind = |from: usize, to: usize| {
-            bound[from] += 1;
-            bound[to] -= 1;
-        };
         let mut open: Vec<usize> = Vec::new();
+        // The brackets that closed last.
+        let mut last = (0, 0);
         for (i, t) in tokens.iter().enumerate() {
+            let word = |n: usize| match tokens.get(n) {
+                Some(Token::Word(w)) => Some(*w),
+                _ => None,
+            };
             match t {
                 Token::Sign('(' | '[' | '{') => open.push(i),
-                Token::Sign(c @ (')' | ']' | '}')) => {
-                    let from = open.pop().unwrap_or(i);
-                    let head = from.checked_sub(1).and_then(word);
-                    if *c == ')' && has_body(&tokens[i + 1..], head) {
-                        bind(from, i);
-                    } else if *c != ')' && declares(from) {
-                        // `const { a } = b`, but a module is written behind.
-                        let module = matches!(word(i + 2), Some("require"));
-                        bind(if module { i } else { from }, i);
+                Token::Sign(')' | ']' | '}') => {
+                    last = (open.pop().unwrap_or(i), i);
+                    if *t == Token::Sign(')') && body_after(tokens, last.0, i).is_some() {
+                        self.bound.extend((last.0..i).filter_map(word));
                     }
                 }
-                Token::Sign('\u{21d2}') => bind(i.saturating_sub(1), i),
+                Token::Sign('\u{21d2}') => {
+                    self.bound.extend(i.checked_sub(1).and_then(word));
+                }
                 Token::Word("of" | "in") => {
+                    let declares = |at: usize| {
+                        at.checked_sub(1)
+                            .and_then(word)
+                            .is_some_and(|w| matches!(w, "const" | "let" | "var"))
+                    };
                     let before = i.saturating_sub(1);
-                    if declares(before) {
-                        bind(before, i);
+                    if last.1 == before && declares(last.0) {
+                        self.bound.extend((last.0..before).filter_map(word));
+                    } else if declares(before) {
+                        self.bound.extend(word(before));
                     }
                 }
-                Token::Word(w) if declares(i) => self.made.entry(w).or_default().push(i),
-                _ => {}
-            }
-        }
-        let mut depth = 0;
-        for (i, begins) in bound.into_iter().enumerate() {
-            depth += begins;
-            if let Some(name) = word(i).filter(|_| depth > 0) {
-                self.bound.insert(name);
-                self.made.entry(name).or_default().push(i);
-            }
-        }
-        self.read_writes(tokens, true);
-        for at in self.made.values_mut() {
-            at.sort_unstable();
-            at.dedup();
-        }
-    }
-
-    /// Finds what is given another value: `a += b`, `o.a = b`, `o[0]++`,
-    /// `[a] = b`, `Object.assign(o, b)`. `own`: these are the tokens of the
-    /// file, not of what a template puts in.
-    fn read_writes(&mut self, tokens: &[Token<'t>], own: bool) {
-        let pairs = super::rows::pairs(tokens);
-        let sign = |n: usize| match tokens.get(n) {
-            Some(Token::Sign(c)) => Some(*c),
-            _ => None,
-        };
-        for (i, t) in tokens.iter().enumerate() {
-            match t {
-                Token::Text(t) => {
-                    for of in &t.inserted {
-                        self.long |= of.len() > LONG;
-                        if of.len() <= LONG {
-                            let inner = super::titles::tokens(of);
-                            self.inserted.extend(inner.iter().filter_map(|t| match t {
-                                Token::Word(w) => Some(*w),
-                                _ => None,
-                            }));
-                            self.read_writes(&inner, false);
-                        }
+                // `a += …`.
+                Token::Sign('+') if tokens.get(i + 1) == Some(&Token::Sign('=')) => {
+                    if let Some(value) = i
+                        .checked_sub(1)
+                        .and_then(word)
+                        .and_then(|w| self.set.get_mut(w))
+                    {
+                        *value = None;
                     }
                 }
-                Token::Sign('=') if sign(i + 1) != Some('=') => {
-                    let mut end = i;
-                    while end > 0 && sign(end - 1).is_some_and(|c| "+-*/%&|^?".contains(c)) {
-                        end -= 1;
-                    }
-                    if end > 0 && !matches!(sign(end - 1), Some('=' | '!' | '<' | '>')) {
-                        self.write((tokens, &pairs), end - 1, end < i, own);
+                // Given to a function or a loop, which may write to it.
+                Token::Word(w)
+                    if matches!(
+                        i.checked_sub(1).map(|b| &tokens[b]),
+                        Some(Token::Sign('(' | ',') | Token::Word("of"))
+                    ) && matches!(tokens.get(i + 1), Some(Token::Sign(')' | ','))) =>
+                {
+                    self.given.insert(w);
+                }
+                // `T.a = …`, `T["a"] = …`, `Object.assign(T, …)`.
+                Token::Sign('=') if tokens.get(i + 1) != Some(&Token::Sign('=')) => {
+                    let mut at = i;
+                    while let Some(before) = at.checked_sub(1) {
+                        at = match &tokens[before] {
+                            Token::Sign(']') if last.1 == before => last.0,
+                            Token::Word(_)
+                                if matches!(
+                                    tokens.get(before.wrapping_sub(1)),
+                                    Some(Token::Sign('.'))
+                                ) =>
+                            {
+                                before - 1
+                            }
+                            Token::Word(w) if at < i => {
+                                self.changed.insert(w);
+                                break;
+                            }
+                            _ => break,
+                        };
                     }
                 }
-                Token::Sign(c @ ('+' | '-')) if sign(i + 1) == Some(*c) && i > 0 => {
-                    self.write((tokens, &pairs), i - 1, true, own);
-                }
-                // `for (a of b)`.
-                Token::Word("of") if i > 0 => self.write((tokens, &pairs), i - 1, false, own),
-                Token::Word("assign" | "defineProperty" | "defineProperties" | "Reflect") => {
-                    if let Some(Token::Word(w)) = tokens.get(i + 2) {
-                        self.changed.insert(w);
-                    }
-                    self.any_field |= sign(i + 2) != Some('{');
-                }
-                Token::Word("splice" | "unshift" | "shift" | "copyWithin" | "reverse" | "sort") => {
-                    let named = matches!(tokens.get(i.wrapping_sub(2)), Some(Token::Word(_)));
-                    self.places |= sign(i + 1) == Some('(') && (named || sign(i - 2) == Some(']'));
+                Token::Word("assign" | "defineProperty") => {
+                    self.changed.extend(word(i + 2));
                 }
                 _ => {}
             }
         }
-    }
-
-    /// Takes the value that ends at `at` for changed. `grows`: not for one
-    /// that is written there.
-    fn write(
-        &mut self,
-        (tokens, pairs): (&[Token<'t>], &[usize]),
-        at: usize,
-        grows: bool,
-        own: bool,
-    ) {
-        /// No pattern is as long.
-        const LONGEST: usize = 400;
-        let word = |n: usize| match tokens.get(n) {
-            Some(Token::Word(w)) => Some(*w),
-            _ => None,
-        };
-        let is = |n: usize, c: char| tokens.get(n) == Some(&Token::Sign(c));
-        let declares = |n: usize| matches!(word(n), Some("const" | "let" | "var"));
-        let open = if is(at, ']') || is(at, '}') {
-            pairs[at]
-        } else {
-            at
-        };
-        let before = open.checked_sub(1);
-        let holds =
-            is(at, ']') && before.is_some_and(|b| word(b).is_some() || is(b, ')') || is(b, ']'));
-        if before.is_some_and(declares) || open >= tokens.len() {
-            return;
-        }
-        if holds {
-            // `row[0]`, `row["name"]`, and `row[key]`, which can be each.
-            match &tokens[open + 1..at] {
-                [Token::Text(t)] => drop(self.fields.insert(t.parts.concat())),
-                [Token::Word(n)] if n.starts_with(|c: char| c.is_ascii_digit()) => {
-                    self.places = true;
-                }
-                _ => self.any_field = true,
-            }
-        } else if at - open > LONGEST {
-            (self.any_field, self.long) = (true, true);
-            return;
-        } else if open < at {
-            for n in open + 1..at {
-                if let (Some(w), true) = (word(n), !is(n + 1, '.') && !is(n + 1, ':')) {
-                    self.write_name(w, own.then_some(n), is(n - 1, '.'), true);
-                }
-            }
-            return;
-        } else if let Some(w) = word(at) {
-            self.write_name(
-                w,
-                own.then_some(at),
-                before.is_some_and(|b| is(b, '.')),
-                grows,
-            );
-        }
-        // `T` of `T.a.b = …`.
-        let mut root = at;
-        loop {
-            root = match () {
-                () if is(root, ']') && pairs[root] > 0 => pairs[root] - 1,
-                () if root > 1 && is(root - 1, '.') => root - 2,
-                () => break,
-            };
-        }
-        if root < at {
-            self.changed.extend(word(root));
-        }
-    }
-
-    fn write_name(&mut self, name: &'t str, at: Option<usize>, member: bool, grows: bool) {
-        if member {
-            self.fields.insert(name.to_string());
-            return;
-        }
-        self.made.entry(name).or_default().extend(at);
-        if grows && let Some(value) = self.set.get_mut(name) {
-            *value = None;
-        }
-    }
-
-    /// Whether `name`, which has a meaning from the token `at` on, has
-    /// another one or another value somewhere in `from..=to`.
-    pub fn is_remade(&self, name: &str, at: usize, (from, to): (usize, usize)) -> bool {
-        self.made.get(name).is_some_and(|all| {
-            let all = &all[all.partition_point(|&i| i < from)..];
-            all.iter().take_while(|&&i| i <= to).any(|&i| i != at)
-        })
-    }
-
-    /// How often `name` is given a meaning or a value before `at`.
-    pub fn times_made(&self, name: &str, at: usize) -> usize {
-        let all = self.made.get(name);
-        all.map_or(0, |all| all.partition_point(|&i| i < at))
-    }
-
-    /// Whether the file may have changed what is at this step of a value.
-    pub fn is_reached(&self, step: &Step<'_>) -> bool {
-        self.any_field
-            || match step {
-                Step::Field(f) => self.fields.contains(&**f),
-                Step::Place(_) => self.places,
-            }
-    }
-
-    /// [`Self::is_reached`] for something in a list or an object.
-    pub fn is_in_reach(&self, value: &[Token<'_>]) -> bool {
-        self.any_field
-            || value.windows(2).any(|w| match w {
-                [Token::Word(k), Token::Sign(':')] => self.fields.contains(*k),
-                [Token::Text(k), Token::Sign(':')] => self.fields.contains(&k.parts.concat()),
-                [Token::Sign(_), Token::Sign('[')] => self.places,
-                _ => false,
-            })
-    }
-
-    /// Whether a template does something with `name` that is not read.
-    pub fn is_inserted(&self, name: &str) -> bool {
-        self.long || self.inserted.contains(name)
     }
 
     /// What is at the end of `of`, which begins with the name of a variable:
     /// `NAME`, `T.refunds`.
     pub fn held(&self, of: &Access<'t>, depth: usize) -> Option<Text<'t>> {
-        if self.bound.contains(of.root) {
+        // `Rows` knows more of these.
+        if self.bound.contains(of.root) || !of.path.is_empty() && self.given.contains(of.root) {
             return None;
         }
         self.held_outside(of, depth)
@@ -2297,7 +2133,7 @@ impl<'a, 't> Values<'a, 't> {
         if of.path.is_empty() {
             return self.constant(of.root, depth);
         }
-        if self.changed.contains(of.root) || of.path.iter().any(|s| self.is_reached(s)) {
+        if self.changed.contains(of.root) {
             return None;
         }
         let mut value: &[Token<'t>] = (*self.set.get(of.root)?)?;
@@ -2327,11 +2163,10 @@ impl<'a, 't> Values<'a, 't> {
             let parts = split_at(inner, ',');
             // What `...more` brings is not known, nor what `[key]:` is.
             let field = matches!(step, Step::Field(_));
-            let unknown = |p: &&[Token<'t>]| {
-                let first = p.first();
-                first == Some(&Token::Sign('.')) || field && first == Some(&Token::Sign('['))
-            };
-            if parts.iter().any(unknown) {
+            if parts.iter().any(|p| match p.first() {
+                Some(Token::Sign(c)) => *c == '.' || field && *c == '[',
+                _ => false,
+            }) {
                 return None;
             }
             value = match step {
@@ -2438,27 +2273,6 @@ impl<'a, 't> Values<'a, 't> {
             None => return Text::unknown(),
         }
         out
-    }
-}
-
-/// What a template puts in is read again for each one around it, up to this
-/// length.
-const LONG: usize = 1000;
-
-/// Whether the brackets before `after` are the parameters of a function: `(a)
-/// => …`, `run(a) {`, `(a): T => …`. `head` is the word before them.
-fn has_body(after: &[Token<'_>], head: Option<&str>) -> bool {
-    let named = head.is_some_and(|w| !matches!(w, "if" | "for" | "while" | "switch" | "with"));
-    match after.first() {
-        Some(Token::Sign('\u{21d2}')) => true,
-        Some(Token::Sign('{')) => named,
-        Some(Token::Sign(':')) => after
-            .iter()
-            .skip(1)
-            .take(16)
-            .take_while(|t| !matches!(t, Token::Sign(';' | ',' | ')' | '=')))
-            .any(|t| matches!(t, Token::Sign('\u{21d2}' | '{'))),
-        _ => false,
     }
 }
 
@@ -2631,10 +2445,8 @@ fn string(text: &str, quote: char) -> (Text<'_>, usize) {
                 out.parts.push(String::new());
                 // Without a string in it, it is read in one step.
                 let inserted = text.get(i + 2..end);
-                let short = inserted.filter(|t| plain && t.len() < 100);
-                let of = short.and_then(|t| access(&tokens(t)));
-                out.inserted.extend(inserted.filter(|_| of.is_none()));
-                out.open.push(of);
+                let inserted = inserted.filter(|t| plain && t.len() < 100);
+                out.open.push(inserted.and_then(|t| access(&tokens(t))));
             }
             _ => last.push(c),
         }
@@ -2684,7 +2496,6 @@ fn with_placeholders<'t>(title: Text<'t>, nth: impl Fn(usize) -> Option<Access<'
     Text {
         open: open.collect(),
         parts,
-        inserted: Vec::new(),
     }
 }
 
@@ -2927,7 +2738,7 @@ fn calls(text: &str, all: bool) -> Calls {
             },
             _ => None,
         });
-        out.values.extend(of);
+        out.values = of.collect();
     }
     out.take(found, &tokens, &values);
     let (mut line, mut read) = (1, 0);
@@ -2984,7 +2795,7 @@ impl Calls {
         for (n, f) in found.into_iter().enumerate() {
             let can_skip = !f.test && can_skip(tokens, f.start, f.at);
             let title = match f.each {
-                Some(_) => with_placeholders(f.title, |n| rows.as_ref()?.of_place(f.at, n)),
+                Some(each) => with_placeholders(f.title, |n| rows.as_ref()?.of_place(each, n)),
                 None => f.title,
             };
             let parts: Title = title.parts.iter().map(|p| tidy(p)).collect();
@@ -3434,16 +3245,7 @@ fn read_texts<'t>(tokens: &[Token<'t>], values: &Values<'_, 't>, out: &mut Calls
             out.outside |= is_source(word, calls, matches!(before, Some(Token::Sign('.'))));
         }
         match t {
-            Token::Text(t) if !t.open.is_empty() => {
-                add(values.title_of(&tokens[i..=i], 0).parts);
-                let inserted = t.inserted.iter().filter(|of| of.len() <= LONG);
-                for t in inserted.flat_map(|of| super::titles::tokens(of)) {
-                    if let Token::Text(Text { parts, .. }) = t {
-                        out.values
-                            .extend(<[String; 1]>::try_from(parts).into_iter().flatten());
-                    }
-                }
-            }
+            Token::Text(t) if !t.open.is_empty() => add(values.title_of(&tokens[i..=i], 0).parts),
             // `title += " lowers the total"`.
             Token::Text(t) if i > 1 && tokens[i - 2..i] == [Token::Sign('+'), Token::Sign('=')] => {
                 add(vec![String::new(), t.parts[0].clone()]);
