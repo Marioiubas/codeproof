@@ -790,7 +790,9 @@ fn is_request(sp: &Span) -> bool {
     const ANY: &str = "thread. code.";
     let of = |k: &String| begins(k, ANOTHER) && !k.starts_with("exception.");
     let failed = |(k, v): (&String, &Value)| {
-        k.ends_with("status_code") && text_of(v).parse::<u32>().is_ok_and(|n| n >= 500)
+        (k.ends_with("status_code") && text_of(v).parse::<u32>().is_ok_and(|n| n >= 500))
+            || (k == "error.type" && !text_of(v).is_empty())
+            || (k == "error" && text_of(v) == "true")
     };
     let place = |k: &String| of(k) || begins(k, PLACE);
     let only = sp.attrs.keys().any(place) && sp.attrs.keys().all(|k| place(k) || begins(k, ANY));

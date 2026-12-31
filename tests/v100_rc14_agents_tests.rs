@@ -1138,6 +1138,10 @@ fn a_lone_span_without_an_agent_is_no_trial() {
             json!({"http.method": "GET", "tenant": "x"}),
         ),
         (
+            "GET /ready",
+            json!({"http.method": "GET", "error": false, "error.type": ""}),
+        ),
+        (
             "SELECT",
             json!({"db.system": "pg", "sqlalchemy.model": "User"}),
         ),
@@ -1172,6 +1176,11 @@ fn a_lone_span_without_an_agent_is_no_trial() {
             json!({"http.method": "POST", "http.status_code": 200}),
         ),
         ("failed", json!({"db.system": "pg"})),
+        (
+            "POST /run",
+            json!({"http.method": "POST", "error.type": "TimeoutError"}),
+        ),
+        ("SELECT", json!({"db.system": "pg", "error": true})),
         (
             "answer_ticket",
             json!({"thread.id": 1, "code.function.name": "answer"}),
