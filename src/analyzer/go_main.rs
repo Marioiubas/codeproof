@@ -7,11 +7,10 @@
 //! result, or only a condition whose branches do no more than to print.
 //! `os.Exit` of the result, or of a number but 0, is fine, and so is 0 behind
 //! `if code != 0 { os.Exit(code) }`: only a comparison with 0 tells a failure.
-//! Every other is only remarked, and so is a function that gets `m`, or reads
-//! what the result was put in, where it can exit or is not in the file.
+//! Every other is only remarked. A function that is called behind the tests is
+//! not read: where it ends the process itself, that has to stand here.
 
 use super::node_text;
-use super::subtest_names::{GO_BUILT_IN, is_std};
 use crate::walk::{Visit, preorder};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -47,22 +46,20 @@ pub(super) fn judge(main: Node<'_>, source: &str) -> Option<Main> {
         return Some(Main::Useless(NEVER_RUNS));
     }
     // Handed on (`os.Exit(run(m))`), it is run there, if it is.
-    let (mut handed, mut unread, mut shares) = (Vec::new(), false, false);
-    let gets_m = |c: &Node<'_>| argument(*c, m, source).is_some();
-    for c in live.calls.iter().filter(|c| gets_m(c)) {
-        shares |= gives(*c, source) != m;
-        let reads = |f: &Node<'_>| {
-            let p = parameter(*f, argument(*c, m, source)?, source)?;
-            Some(Live::of(*f, source, p)?.uses(p))
+    let (mut handed, mut unread, mut ends_it) = (Vec::new(), false, false);
+    for c in &live.calls {
+        let Some(at) = argument(*c, m, source) else {
+            continue;
         };
-        if all
-            .get(callee(*c, source))
-            .is_none_or(|f| reads(f) == Some(true))
-        {
-            handed.push(*c);
-        } else {
+        let f = all.get(callee(*c, source));
+        let read = f.and_then(|f| Live::of(*f, source, parameter(*f, at, source)?));
+        if f.is_some() && read.as_ref().is_none_or(|l| !l.uses(l.m)) {
             unread = true;
+            continue;
         }
+        handed.push(*c);
+        // A helper that ends the process itself has the last word.
+        ends_it |= read.is_none_or(|l| l.calls.iter().any(|c| ends_process(callee(*c, source))));
     }
     let calls = live.calls.iter().copied();
     let runs: Vec<Node<'_>> = calls.filter(|c| is_run(*c, m, source)).collect();
@@ -72,29 +69,9 @@ pub(super) fn judge(main: Node<'_>, source: &str) -> Option<Main> {
     }
     let all_runs = || runs.iter().chain(&handed);
     let from = all_runs().map(|c| c.end_byte()).min()?;
-    let end = live.last_exit;
-    let exits_0 = |e: Node<'_>| (callee(e, source), gives(e, source)) == ("os.Exit", "0");
-    // The process may end by itself: where the tests run, or behind that for
-    // what the result was put in.
-    let imports = source.split("\nfunc ").next().unwrap_or_default();
-    let imports = imports.split('"').skip(1).step_by(2);
-    let packages = imports.filter(|p| is_std(p) || *p == "testing");
-    let packages = packages.filter_map(|p| p.rsplit('/').next()).collect();
-    let by_runner = Reached::of(handed.clone(), &all, &packages, source);
-    let deferred = live.exits.iter().any(|e| e.1);
-    let is_after =
-        |c: &Node<'_>| (deferred || c.start_byte() >= from) && !gets_m(c) && !exits_0(*c);
-    let after = live.calls.iter().copied().filter(is_after).collect();
-    let after = Reached::of(after, &all, &packages, source);
-    let mut written = by_runner.written.union(&live.shared);
-    let is_read = |n: &&str| after.names.contains(n) || live.uses(n);
-    let may_end = by_runner.exits
-        || by_runner.unknown
-        || shares && (after.exits || after.unknown)
-        || after.unknown && written.clone().next().is_some()
-        || after.exits && written.any(is_read);
+    let exits_0 = |e| gives(e, source) == "0";
     let dropped = |c: &Node<'_>| live.drops_result(*c);
-    if end.is_some_and(exits_0) && !may_end && (all_runs().all(dropped) || live.only_tells) {
+    if live.last_exit.is_some_and(exits_0) && !ends_it && all_runs().all(dropped) {
         return Some(Main::Useless(DROPS));
     }
     let is_fine = |e: &Node<'_>, deferred: bool| {
@@ -113,72 +90,6 @@ pub(super) fn judge(main: Node<'_>, source: &str) -> Option<Main> {
         (*deferred || e.end_byte() > from) && !is_fine(e, *deferred)
     };
     live.exits.iter().any(open).then_some(Main::Unsure)
-}
-
-/// What the functions of the file do that some calls lead to.
-#[derive(Default)]
-struct Reached<'s> {
-    /// Whether one ends the process, or is not in the file.
-    exits: bool,
-    unknown: bool,
-    /// The names in them, and those that get another value.
-    names: HashSet<&'s str>,
-    written: HashSet<&'s str>,
-}
-
-impl<'s> Reached<'s> {
-    fn of<'t>(
-        mut open: Vec<Node<'t>>,
-        all: &HashMap<&'s str, Node<'t>>,
-        packages: &HashSet<&'s str>,
-        source: &'s str,
-    ) -> Self {
-        let mut out = Self::default();
-        let mut seen = HashSet::new();
-        let mut runners = HashSet::new();
-        while let Some(call) = open.pop() {
-            let name = callee(call, source);
-            if ends_process(name) || is_exit(call, source) {
-                out.exits = true;
-            } else if let Some(f) = all.get(name) {
-                if !seen.insert(name) {
-                    continue;
-                }
-                let mut written_to = 0;
-                preorder(*f, |n, _| {
-                    match n.kind() {
-                        "call_expression" => open.push(n),
-                        "parameter_declaration" if node_text(n, source).ends_with("testing.M") => {
-                            let name = n.child_by_field_name("name");
-                            runners.extend(name.map(|n| node_text(n, source)));
-                        }
-                        "assignment_statement"
-                        | "inc_statement"
-                        | "dec_statement"
-                        | "send_statement" => {
-                            let to = n.child_by_field_name("left").unwrap_or(n);
-                            written_to = to.end_byte();
-                        }
-                        "identifier" => {
-                            out.names.insert(node_text(n, source));
-                            if n.start_byte() < written_to {
-                                out.written.insert(node_text(n, source));
-                            }
-                        }
-                        _ => {}
-                    }
-                    Visit::Descend
-                });
-            } else {
-                // A closure that is called where it is written is read there.
-                let of = name.split('.').next().unwrap_or(name);
-                out.unknown |= !(name.starts_with("func(")
-                    || GO_BUILT_IN.contains(&name)
-                    || of != name && (packages.contains(of) || runners.contains(of)));
-            }
-        }
-        out
-    }
 }
 
 /// Whether this is written as a number that is not 0.
@@ -220,7 +131,7 @@ fn ends_process(callee: &str) -> bool {
     ) || callee
         .rsplit('.')
         .next()
-        .is_some_and(|f| f.starts_with("Fatal") || f.starts_with("Panic"))
+        .is_some_and(|f| f.starts_with("Fatal"))
 }
 
 /// The name of the parameter at `at`, unless it is `_`.
@@ -238,10 +149,12 @@ fn parameter<'s>(func: Node<'_>, at: usize, source: &'s str) -> Option<&'s str> 
 }
 
 /// What of a function's body runs.
+#[derive(Default)]
 struct Live<'t, 's> {
     m: &'s str,
     calls: Vec<Node<'t>>,
-    /// The names read by something other than `_ = name` or a print.
+    /// The names read by something other than `_ = name`, a print, or what
+    /// only decides about one.
     names: HashSet<&'s str>,
     /// Calls that stand as statements, or are assigned to `_`.
     bare: HashSet<usize>,
@@ -251,14 +164,10 @@ struct Live<'t, 's> {
     /// and whether one gets something else after that.
     results: HashSet<&'s str>,
     is_remade: bool,
-    /// The variables that the function has for itself.
-    own: HashSet<&'s str>,
+    /// The new variables among them that `m.Run()` itself is given to.
+    given: HashSet<&'s str>,
     /// Each `os.Exit`, and whether it is deferred.
     exits: Vec<(Node<'t>, bool)>,
-    /// Whether the result only decides what is printed.
-    only_tells: bool,
-    /// The variables of others that get it.
-    shared: HashSet<&'s str>,
     /// Whether every failure ends or leaves at a branch, and where the
     /// branches are that only a pass takes.
     is_guarded: bool,
@@ -272,19 +181,7 @@ impl<'t, 's> Live<'t, 's> {
         let body = func.child_by_field_name("body")?;
         let mut live = Self {
             m,
-            calls: Vec::new(),
-            names: HashSet::new(),
-            bare: HashSet::new(),
-            bound: HashMap::new(),
-            results: HashSet::new(),
-            is_remade: false,
-            own: HashSet::new(),
-            exits: Vec::new(),
-            only_tells: true,
-            shared: HashSet::new(),
-            is_guarded: false,
-            passes: Vec::new(),
-            last_exit: None,
+            ..Self::default()
         };
         // A closure only runs where something uses its name.
         let mut closures: Vec<(&'s str, Node<'t>)> = Vec::new();
@@ -297,15 +194,19 @@ impl<'t, 's> Live<'t, 's> {
                 open.push(closures.swap_remove(i).1);
             }
         }
-        let exit = |s: &Node<'t>| {
+        for s in statements(body) {
             let of = s.named_child(0).filter(|c| c.kind() == "call_expression");
-            let runs = matches!(s.kind(), "expression_statement" | "defer_statement");
-            of.filter(|c| runs && is_exit(*c, source))
-        };
-        let all = statements(body);
-        let end = all.iter().position(|s| leaves_block(*s, source));
-        let all = &all[..end.map_or(all.len(), |e| e + 1)];
-        live.last_exit = all.iter().rev().find_map(exit);
+            let exit = of.filter(|c| callee(*c, source) == "os.Exit");
+            match s.kind() {
+                "return_statement" => break,
+                "defer_statement" => live.last_exit = exit.or(live.last_exit),
+                "expression_statement" if exit.is_some() => {
+                    live.last_exit = exit;
+                    break;
+                }
+                _ => {}
+            }
+        }
         Some(live)
     }
 
@@ -322,8 +223,8 @@ impl<'t, 's> Live<'t, 's> {
         // innermost last.
         let mut dead_from: Vec<(usize, usize)> = Vec::new();
         // Where the last branch on the result ends, and so for a loop or a
-        // function, and for a `defer`.
-        let (mut told, mut apart, mut deferred) = (0, 0, 0);
+        // function, for a `defer`, and for a branch that only prints.
+        let (mut told, mut apart, mut deferred, mut quiet) = (0, 0, 0, 0);
         preorder(root, |n, _| {
             let at = n.start_byte();
             while dead_from.last().is_some_and(|d| d.1 <= at) {
@@ -335,14 +236,12 @@ impl<'t, 's> Live<'t, 's> {
             match n.kind() {
                 "func_literal" | "for_statement" => apart = apart.max(n.end_byte()),
                 "defer_statement" => deferred = n.end_byte(),
-                "unary_expression" if node_text(n, source).starts_with('&') => {
-                    self.only_tells = false;
-                }
                 "if_statement" | "expression_switch_statement"
                     if at >= told && self.is_on_result(n, source) =>
                 {
                     told = n.end_byte();
-                    self.read_branch(n, source, at >= apart);
+                    self.is_guarded |= self.stops_failures(n, source, at >= apart);
+                    quiet = if self.only_tells(n, source) { told } else { 0 };
                 }
                 _ => {}
             }
@@ -372,10 +271,7 @@ impl<'t, 's> Live<'t, 's> {
                     self.bare.extend(n.named_child(0).map(|c| c.id()));
                 }
                 "short_var_declaration" | "assignment_statement" | "var_spec" => {
-                    let (told, by) = (self.results.len(), at >= apart);
-                    let next = self.read_binding(n, source, open, closures);
-                    self.only_tells &= by || self.results.len() == told;
-                    return next;
+                    return self.read_binding(n, source, open, closures);
                 }
                 "inc_statement" | "dec_statement" => {
                     let of = n.named_child(0).map(|c| node_text(c, source));
@@ -386,9 +282,9 @@ impl<'t, 's> Live<'t, 's> {
                     if is_exit(n, source) {
                         self.exits.push((n, at < deferred));
                     }
-                    let known = self.bare.contains(&n.id()) || self.bound.contains_key(&n.id());
-                    let plain = known || at < told && at >= apart;
-                    self.only_tells &= plain || !self.is_result(n, source);
+                    if at < quiet && is_run(n, self.m, source) {
+                        self.bare.insert(n.id());
+                    }
                     if is_print(callee(n, source))
                         && let Some(args) = n.child_by_field_name("arguments")
                     {
@@ -408,8 +304,9 @@ impl<'t, 's> Live<'t, 's> {
                 }
                 "identifier" => {
                     let name = node_text(n, source);
-                    self.names.insert(name);
-                    self.only_tells &= at < told || !self.results.contains(name);
+                    if at >= quiet || !self.given.contains(name) {
+                        self.names.insert(name);
+                    }
                 }
                 _ => {}
             }
@@ -454,21 +351,20 @@ impl<'t, 's> Live<'t, 's> {
             return Visit::Descend;
         };
         let name = node_text(left, source).trim();
+        let names = || name.split(',').map(str::trim);
         let value = match right.kind() {
             "expression_list" if right.named_child_count() == 1 => right.named_child(0),
             _ => Some(right),
         };
-        let names = || name.split(',').map(str::trim);
-        if n.kind() != "assignment_statement" {
-            self.own.extend(names());
-        }
         let plain = name.chars().all(|c| c.is_alphanumeric() || c == '_');
         if let Some(value) = value {
             let fails = is_number(node_text(value, source));
             if self.is_result(value, source) {
                 self.results.extend(names().filter(|n| *n != "_"));
-                let of_others = |n: &&str| *n != "_" && !self.own.contains(n);
-                self.shared.extend(names().filter(of_others));
+                // A variable of others may be read elsewhere.
+                if n.kind() != "assignment_statement" && is_run(value, self.m, source) {
+                    self.given.extend(names());
+                }
             } else if !fails {
                 self.is_remade |= names().any(|n| self.results.contains(n));
             }
@@ -541,20 +437,14 @@ impl<'t, 's> Live<'t, 's> {
         let value = text(branch, "value");
         // Whether this holds for a failure or for a pass, if for just one.
         let asks = |asked: &str| {
-            if asked == "0" && is_result(&value) {
-                return Some(false);
-            }
-            let mut forms = [
-                ("!=0", "0!=", true),
-                (">0", "0<", true),
-                ("==0", "0==", false),
-                ("<=0", "0>=", false),
-            ]
-            .into_iter();
-            forms.find_map(|(after, before, fails)| {
-                let x = asked.strip_suffix(after).or(asked.strip_prefix(before))?;
-                is_result(x).then_some(fails)
-            })
+            let name = asked.trim_matches(|c| "!=<>0".contains(c));
+            let fails = match &*asked.replace(name, "") {
+                "0" if is_result(&value) => return Some(false),
+                "!=0" | "0!=" | ">0" | "0<" => true,
+                "==0" | "0==" | "<=0" | "0>=" => false,
+                _ => return None,
+            };
+            is_result(name).then_some(fails)
         };
         let mut w = branch.walk();
         let parts = branch.named_children(&mut w);
@@ -578,35 +468,21 @@ impl<'t, 's> Live<'t, 's> {
         false
     }
 
-    /// Reads what an `if` or a `switch` on the result does but to print.
-    fn read_branch(&mut self, branch: Node<'t>, source: &'s str, returns: bool) {
-        let mut w = branch.walk();
-        let mut parts = branch.named_children(&mut w);
-        let body = parts.find(|c| c.kind() == "block" || c.kind().ends_with("_case"));
-        let from = body.map_or(branch.end_byte(), |b| b.start_byte());
-        self.is_guarded |= self.stops_failures(branch, source, returns);
+    /// Whether an `if` or a `switch` on the result does no more than to print.
+    fn only_tells(&self, branch: Node<'t>, source: &'s str) -> bool {
+        let mut tells = true;
         preorder(branch, |n, _| {
-            if n.id() != branch.id() && n.start_byte() < from {
-                return Visit::Skip;
-            }
-            let does = match n.kind() {
+            tells &= match n.kind() {
+                "call_expression" if is_print(callee(n, source)) => return Visit::Skip,
                 "call_expression" => {
-                    let callee = callee(n, source);
-                    if is_print(callee) {
-                        return Visit::Skip;
-                    }
-                    !(is_exit(n, source) && gives(n, source) == "0" || self.is_result(n, source))
+                    is_run(n, self.m, source) || is_exit(n, source) && gives(n, source) == "0"
                 }
-                "return_statement" | "func_literal" => true,
-                "expression_statement" | "if_statement" | "expression_switch_statement" => false,
-                kind => kind.ends_with("_statement") || kind.ends_with("_declaration"),
+                "if_statement" | "expression_switch_statement" | "expression_statement" => true,
+                kind => !kind.ends_with("_statement") && kind != "func_literal",
             };
-            self.only_tells &= !does;
-            match n.kind() {
-                "func_literal" => Visit::Skip,
-                _ => Visit::Descend,
-            }
+            Visit::Descend
         });
+        tells
     }
 
     fn uses(&self, name: &str) -> bool {
@@ -648,7 +524,8 @@ fn leaves_block(s: Node<'_>, source: &str) -> bool {
         "expression_statement" => s
             .named_child(0)
             .filter(|c| c.kind() == "call_expression")
-            .is_some_and(|c| ends_process(callee(c, source))),
+            .map(|c| callee(c, source))
+            .is_some_and(|c| ends_process(c) || c.contains(".Panic")),
         _ => false,
     }
 }

@@ -2067,20 +2067,16 @@ impl<'a, 't> Values<'a, 't> {
                 }
                 // `a += …`.
                 Token::Sign('+') if tokens.get(i + 1) == Some(&Token::Sign('=')) => {
-                    if let Some(value) = i
-                        .checked_sub(1)
-                        .and_then(word)
-                        .and_then(|w| self.set.get_mut(w))
-                    {
-                        *value = None;
-                    }
+                    let of = i.checked_sub(1).and_then(word).unwrap_or_default();
+                    self.set.entry(of).and_modify(|value| *value = None);
                 }
                 // Given to a function or a loop, which may write to it.
                 Token::Word(w)
-                    if matches!(
-                        i.checked_sub(1).map(|b| &tokens[b]),
-                        Some(Token::Sign('(' | ',') | Token::Word("of"))
-                    ) && matches!(tokens.get(i + 1), Some(Token::Sign(')' | ','))) =>
+                    if matches!(tokens.get(i + 1), Some(Token::Sign(')' | ',')))
+                        && matches!(
+                            &tokens[i.max(1) - 1],
+                            Token::Sign('(' | ',') | Token::Word("of")
+                        ) =>
                 {
                     self.given.insert(w);
                 }

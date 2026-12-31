@@ -141,6 +141,8 @@ const BEFORE: &[&str] = &[
     "const few = 1 << 3;\n",
     "const few = 1 << max;\n",
     "const few = n++ < max;\n",
+    "type\n",
+    "if (type) { }\ntype;\n",
     "const few = o.default < max;\n",
     "const few = /b/ < max;\n",
     "const few = rows.length <= max;\n",
@@ -186,9 +188,9 @@ const KEPT: &[&str] = &[
     "ROWS\nrows.forEach(({ name }, i) => { test(name, BODY); });",
     "ROWS\nLOOPfor (const r of rows) test('again ' + r.name, BODY);",
     "ROWS\ntest('n', () => { assert.equal(rows.length, 2); });\nLOOP",
+    "ROWS\nfunction other(rows) { return rows.length; }\nLOOP",
     "ROWS\ntest('n', () => { assert.deepEqual(rows.map((r) => r.name), ['a', 'b']); });\nLOOP",
     "ROWS\ntest('n', () => { assert.equal(rows[0].name, 'a'); const o = { rows: 1 }; o.rows = 2; });\nLOOP",
-    "ROWS\nfunction other(rows) { return rows.length; }\nLOOP",
     "ROWS\nmodule.exports = { rows };\nLOOP",
     "ROWS\ntest('m', () => { const seen = []; seen.push('TITLE'); const o = {}; o.total = 'TITLE'; });\nLOOP",
     "for (const n of ['a', 'b']) test(n, BODY);",
@@ -196,7 +198,29 @@ const KEPT: &[&str] = &[
     "const rows = [['a', 1], ['b', 2]];\nfor (const [n, m] of rows) test(n, BODY);",
     "ROWS\ntest.each(rows)('$name', BODY);",
     "const T = { a: 'a', b: 'b' };\ntest(T.a, BODY);",
-    "ROWS\n(function () { var rows = [{ name: 'TITLE' }]; return rows; })();\nLOOP",
+];
+
+/// Nothing changes the list `rows` here either, but that is not known: the
+/// file gives the name twice or writes `rows =` somewhere, or names the length.
+/// Nor was it in 1.0.0-rc.13.
+const IN_DOUBT: &[&str] = &[
+    "test('n', () => { expect(rows.length).toBe(2); });",
+    "const total = (all) => all.length;\ntotal(rows);",
+    "const count = (rows) => rows.length;\ncount([1]);",
+    "describe('b', () => { const rows = [{ n: 1 }]; rows.push(2); });",
+    "describe('b', () => { const rows = [{ code: 1 }]; for (const r of rows) test(`n ${r.code}`, () => {}); });",
+    "(function () { var rows = [1]; return rows; })();",
+    "class Fake { rows = []; }",
+    "class Fake { run() { return 1; } static readonly rows = [1]; }",
+    "type rows = number[];",
+    "const el = <Badge rows={rows} />;",
+    "const f = (x, rows = []) => x;",
+    "const set = (rows) => { rows = []; };",
+    "const f = (x = (rows = [{ code: 3 }])) => x;",
+    "class Fake extends (rows = [{ code: 3 }], Object) {}",
+    "const el = <Badge>first class {rows = [{ code: 3 }]}</Badge>;",
+    "const x = on ? (rows = [{ code: 3 }]) : { a: 1 };",
+    "switch (1) { case Boolean(rows = [{ code: 3 }]): { run(); } }",
 ];
 
 /// What healthy suites do beside a list whose titles say little of a test:
@@ -213,23 +237,22 @@ const BESIDE: &[&str] = &[
     "const queue = [1];\nqueue.shift();\nconst calls = [];\ncalls[0] = 1;",
     "const names = ['b', 'a'];\nnames.sort();",
     "const keys = Reflect.ownKeys({ a: 1 });\nconst o = Object.assign({ a: 1 }, { b: 2 });",
-    "const total = (all) => all.length;\ntotal(rows);",
-    "const count = (rows) => rows.length;\ncount([1]);",
+    "const total = (all) => all.map(String);\ntotal(rows);",
+    "const count = (rows) => rows.map(String);\ncount([1]);",
     "Math.max(...rows.map((r) => r.code));\nconst more = [...rows, { code: 404 }];\nmore.push(1);",
     "const first = rows[0];\nconst { key } = rows[0];\nconst [one] = rows;",
     "const codes = rows.map((r) => r.code).sort();\ncodes.reverse();",
     "for (const r of rows) r.seen = true;",
     "const n = `${rows.map((r) => r.key).join(', ')}`;",
-    "describe('b', () => { const rows = [{ n: 1 }]; rows.push(2); });",
+    "describe('b', () => { const list = [{ n: 1 }]; list.push(2); });",
     "Array.prototype.slice.call(rows);",
     "class Fake { code = 1; static key = 'x'; }\nenum Kind { code = 1, key = 2 }\ntype code = number;",
-    "class Fake { run() { return 1; } code = 1; static readonly rows = [1]; }\nexport type rows = number[];",
+    "class Fake { run() { return 1; } code = 1; static readonly list = [1]; }\nexport type list = number[];",
 ];
 
 /// What the body of such a test does with its row `r`, `key` or `code`, and
 /// changes none of them: a method on a string or on what a call gives makes
-/// something new, and an attribute of a tag or a field of a class is no
-/// variable.
+/// something new.
 const WITHIN: &[&str] = &[
     "key.split('/').pop();",
     "const p = key.split('/'); p.pop(); p.push('x');",
@@ -241,6 +264,11 @@ const WITHIN: &[&str] = &[
     "Object.prototype.toString.call(key);",
     "status.call(r, key); status.apply(r, [code]);",
     "r.req.code = 5;",
+];
+
+/// The same with a `code =` that is no change: nothing can change the variable
+/// of a loop with `const`, and what a callback gets is in doubt.
+const WITH_THE_NAME: &[&str] = &[
     "class Fake { code = 1; key = 'x'; }",
     "type code = number;",
     "render(<Badge label={key} code={code} />);",
@@ -325,13 +353,15 @@ fn what_else_a_file_writes_does_not_change_its_lists() {
             }
         }
     }
-    for within in WITHIN {
+    let mut wrong = Vec::new();
+    for within in WITHIN.iter().chain(WITH_THE_NAME) {
         for head in [
             "for (const r of rows) {\n  const { key, code } = r;",
             "for (const { key, code, r } of rows) {",
             "rows.forEach(({ key, code, r }) => {",
         ] {
-            let end = if head.starts_with("rows") { "})" } else { "}" };
+            let of_callback = head.starts_with("rows");
+            let end = if of_callback { "})" } else { "}" };
             let test = "// @req(A-1)\n  test(`is ${code}`, () => {";
             let check = "expect(status(key)).toBe(code); });";
             let source = format!("{own}{head}\n  {test} {within} {check}\n{end};\n");
@@ -339,17 +369,30 @@ fn what_else_a_file_writes_does_not_change_its_lists() {
                 true => source.replace("is ${code}", "is ${r.code}"),
                 false => source,
             };
-            if said_of(&source) != Observation::Passed {
-                lost.push(source);
+            let is_kept = !of_callback || WITHIN.contains(within);
+            match (said_of(&source) == Observation::Passed, is_kept) {
+                (false, true) => lost.push(source),
+                (true, false) => wrong.push(source),
+                _ => {}
             }
         }
     }
-    // What a pattern gives where the row has none.
+    // Without a loop, too.
+    let first = format!("// @req(A-1)\ntest(`is ${{rows[0].code}}`, () => {body});\n");
+    let assigned = format!("const x = (on, rows = [1]);\n{first}");
+    for (doubt, of) in IN_DOUBT.iter().map(|d| (*d, &of)).chain([("", &assigned)]) {
+        let source = format!("{own}{doubt}\n{of}");
+        if said_of(&source) == Observation::Passed {
+            wrong.push(source);
+        }
+    }
+    // What a pattern gives where the row has none is not read.
     let default = "for (const { key, code = 200 } of [{ key: 'ok' }, { key: 'bad', code: 400 }]) {";
     let source = format!("{default}\n  // @req(A-1)\n  test(`is ${{code}}`, () => {body});\n}}\n");
-    if said_of(&source) != Observation::Passed {
-        lost.push(source);
+    if said_of(&source) == Observation::Passed {
+        wrong.push(source);
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     assert!(lost.is_empty(), "{lost:#?}");
 }
 
@@ -432,6 +475,10 @@ fn reading_lists_and_what_changes_them_grows_with_the_file() {
         });
         assert_eq!(judge(&format!("ROWS\nLOOP{code}")).0, Observation::Passed);
     });
+    grows_with_its_input("nested", |n| {
+        let code = "(a) => ".repeat(n * 60);
+        judge(&format!("const f = {code}1;\nROWS\nLOOP"));
+    });
     // Each change is followed through all names of the list, up to a limit.
     grows_with_its_input("names", |n| {
         let names = many(n, |i| format!("const a{} = a{i};\n", i + 1));
@@ -449,7 +496,7 @@ const FINE: &str = "";
 /// What is said of a `TestMain` with this body.
 fn main_of(body: &str) -> &'static str {
     let source = format!(
-        "package x\n\nimport (\n\t\"fmt\"\n\t\"log\"\n\t\"os\"\n\t\"testing\"\n)\n\nfunc clean() {{}}\n\nvar exitCode int\n\nfunc shutdown() {{\n\tif exitCode != 0 {{\n\t\tos.Exit(exitCode)\n\t}}\n}}\n\nfunc all(m *testing.M) int {{\n\tcode := m.Run()\n\tfinish(code)\n\treturn code\n}}\n\nfunc goleak() int {{ return 0 }}\n\nfunc die(c int) {{ os.Exit(c) }}\n\nfunc report(c int) {{ println(\"code\", c) }}\n\nfunc soften(c int) int {{ return 0 }}\n\nfunc run(m *testing.M) int {{ return m.Run() }}\n\nfunc serve(m *testing.M) int {{\n\tgo func() {{\n\t\tos.Exit(0)\n\t}}()\n\treturn m.Run()\n}}\n\nfunc with(m *testing.M, f func()) int {{ return m.Run() }}\n\nfunc begin(m *testing.M, code *int) {{ *code = m.Run() }}\n\nvar lastCode int\n\nvar failed bool\n\nfunc note(c int) {{ failed = c != 0 }}\n\nfunc settle() {{\n\tif failed {{\n\t\tlog.Fatal(\"bad\")\n\t}}\n}}\n\nfunc tidy(m *testing.M) {{\n\tdefer os.Remove(\"x\")\n\tm.Run()\n}}\n\nfunc prepared(m *testing.M) {{\n\tclean()\n\tm.Run()\n}}\n\nfunc told(m *testing.M) {{\n\tcode := m.Run()\n\tfmt.Println(\"done\", code, len(os.Args))\n}}\n\nfunc first(m *testing.M) {{ prepared(m) }}\n\nfunc noted(m *testing.M) {{ note(m.Run()) }}\n\nfunc closed(m *testing.M) {{\n\tdefer db.Close()\n\tm.Run()\n}}\n\nfunc checked(m *testing.M) {{\n\tm.Run()\n\telsewhere()\n}}\n\nfunc finish(c int) {{\n\tif c != 0 {{\n\t\tos.Exit(c)\n\t}}\n}}\n\nfunc TestMain(m *testing.M) {{\n\t{body}\n}}\n\n// @req(A-1)\nfunc TestAdd(t *testing.T) {{\n\tif add(1, 2) != 3 {{\n\t\tt.Fatal(\"add\")\n\t}}\n}}\n"
+        "package x\n\nimport (\n\t\"fmt\"\n\t\"log\"\n\t\"os\"\n\t\"testing\"\n)\n\nfunc clean() {{}}\n\nvar exitCode int\n\nfunc shutdown() {{\n\tif exitCode != 0 {{\n\t\tos.Exit(exitCode)\n\t}}\n}}\n\nfunc all(m *testing.M) int {{\n\tcode := m.Run()\n\tfinish(code)\n\treturn code\n}}\n\nfunc goleak() int {{ return 0 }}\n\nfunc die(c int) {{ os.Exit(c) }}\n\nfunc report(c int) {{ println(\"code\", c) }}\n\nfunc soften(c int) int {{ return 0 }}\n\nfunc run(m *testing.M) int {{ return m.Run() }}\n\nfunc serve(m *testing.M) int {{\n\tgo func() {{\n\t\tos.Exit(0)\n\t}}()\n\treturn m.Run()\n}}\n\nfunc with(m *testing.M, f func()) int {{ return m.Run() }}\n\nfunc begin(m *testing.M, code *int) {{ *code = m.Run() }}\n\nvar lastCode int\n\nvar failed bool\n\nfunc note(c int) {{ failed = c != 0 }}\n\nfunc settle() {{\n\tif failed {{\n\t\tlog.Fatal(\"bad\")\n\t}}\n}}\n\nfunc tidy(m *testing.M) {{\n\tdefer os.Remove(\"x\")\n\tm.Run()\n}}\n\nfunc prepared(m *testing.M) {{\n\tclean()\n\tm.Run()\n}}\n\nfunc told(m *testing.M) {{\n\tcode := m.Run()\n\tfmt.Println(\"done\", code, len(os.Args))\n}}\n\nfunc first(m *testing.M) {{ prepared(m) }}\n\nfunc noted(m *testing.M) {{ note(m.Run()) }}\n\nfunc closed(m *testing.M) {{\n\tdefer db.Close()\n\tm.Run()\n}}\n\nfunc checked(m *testing.M) {{\n\tm.Run()\n\telsewhere()\n}}\n\nfunc guarded(m *testing.M) {{\n\tclean()\n\tif c := m.Run(); c != 0 {{\n\t\tif strict {{\n\t\t\tdie(c)\n\t\t}}\n\t}}\n}}\n\nfunc finish(c int) {{\n\tif c != 0 {{\n\t\tos.Exit(c)\n\t}}\n}}\n\nfunc TestMain(m *testing.M) {{\n\t{body}\n}}\n\n// @req(A-1)\nfunc TestAdd(t *testing.T) {{\n\tif add(1, 2) != 3 {{\n\t\tt.Fatal(\"add\")\n\t}}\n}}\n"
     );
     let a = codeproof::analyzer::analyze_source("x_test.go", Language::Go, &source).unwrap();
     let found = format!("{:?}", a.findings);
@@ -462,7 +509,9 @@ fn main_of(body: &str) -> &'static str {
 }
 
 // A `TestMain` that only prints that a test failed, and then exits 0, was
-// found for `if code != 0 { … }` in some forms and not in others.
+// not found where it asks for that: `if code != 0 { … }`. Where 1.0.0-rc.13
+// found one, it still is: a helper that may exit was once taken for one that
+// does, also with an `os.Exit` for its own errors or behind a flag.
 // @req(CP-80)
 #[test]
 fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
@@ -488,7 +537,6 @@ fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
                 "if m.Run() != 0 { println(\"x\"); os.Exit(0) }; os.Exit(0)",
                 "defer os.Exit(0); code := m.Run(); if code != 0 { println(code) }",
                 "code := m.Run(); if code != 0 { fmt.Fprintln(os.Stderr, \"x\") }; os.Exit(0)",
-                // What gets `m` cannot exit, nor what reads the result.
                 "tidy(m); os.Exit(0)",
                 "prepared(m); os.Exit(0)",
                 "told(m); os.Exit(0)",
@@ -499,6 +547,25 @@ fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
                 "lastCode = m.Run(); clean(); os.Remove(\"x\"); os.Exit(0)",
                 "lastCode = m.Run(); settle(); os.Exit(0)",
                 "elsewhere(); m.Run(); settle(); os.Exit(0)",
+                // Some of these end the process where a test fails, in what
+                // they call. Whether that is so in each run is not read: the
+                // `os.Exit` has to stand in `TestMain`.
+                "all(m); os.Exit(0)",
+                "_ = all(m); os.Exit(0)",
+                "begin(m, &exitCode); if exitCode != 0 { os.Exit(exitCode) }; os.Exit(0)",
+                "exitCode = m.Run(); shutdown(); os.Exit(0)",
+                "exitCode = m.Run(); elsewhere(); os.Exit(0)",
+                "defer os.Exit(0); defer shutdown(); exitCode = m.Run()",
+                "noted(m); settle(); os.Exit(0)",
+                "noted(m); if failed { os.Exit(1) }; os.Exit(0)",
+                "closed(m); os.Exit(0)",
+                "checked(m); os.Exit(0)",
+                "guarded(m); os.Exit(0)",
+                "m.Run(); if err := os.Remove(\"x\"); err != nil { log.Fatal(err) }; os.Exit(0)",
+                "m.Run(); db.Close(); os.Exit(0)",
+                "stop := func() { os.Exit(1) }; _ = stop; m.Run(); os.Exit(0)",
+                "exitCode := m.Run(); fmt.Println(exitCode); shutdown(); os.Exit(0)",
+                "exitCode = m.Run(); exitCode = 0; shutdown(); os.Exit(0)",
             ],
         ),
         (NEVER, &["os.Exit(0)", "if false { m.Run() }; os.Exit(0)"]),
@@ -544,19 +611,9 @@ fn a_test_main_that_ends_with_0_after_a_failure_is_reported() {
                 "other.Finish(m.Run()); os.Exit(0)",
                 "code := m.Run(); if flaky() { code = 0 }; os.Exit(code)",
                 "code := m.Run(); if code := goleak(); code != 0 { os.Exit(code) }; os.Exit(0)",
-                // What gets `m`, or reads a variable of the package, may exit.
-                "all(m); os.Exit(0)",
-                "_ = all(m); os.Exit(0)",
+                // What gets `m` ends the process itself, or is not in the file.
                 "other.Run(m); os.Exit(0)",
-                "begin(m, &exitCode); if exitCode != 0 { os.Exit(exitCode) }; os.Exit(0)",
                 "code := all(m); if code != 0 { println(\"bad\") }; os.Exit(0)",
-                "exitCode = m.Run(); shutdown(); os.Exit(0)",
-                "exitCode = m.Run(); elsewhere(); os.Exit(0)",
-                "defer os.Exit(0); defer shutdown(); exitCode = m.Run()",
-                "noted(m); settle(); os.Exit(0)",
-                "noted(m); if failed { os.Exit(1) }; os.Exit(0)",
-                "closed(m); os.Exit(0)",
-                "checked(m); os.Exit(0)",
                 // Only a comparison with 0 tells a failure from a pass.
                 "code := m.Run(); if code < 0 { os.Exit(code) }; os.Exit(0)",
                 "code := m.Run(); if code != 1 { os.Exit(code) }; os.Exit(0)",

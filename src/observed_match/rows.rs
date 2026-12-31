@@ -1,14 +1,14 @@
 //! The values that a loop, `forEach` or `each` gives to the titles of its
 //! tests, where the source writes them: `for (const code of [400, 404])`.
 //!
-//! The rule: a name means what the block, the loop or the function around it
-//! gives it. What is at a place of a list is known until that place, or what
-//! has it, is written or changed by a method, through one of its names: its
-//! own, a variable that is given it (`const first = rows[0]`), and that of a
-//! loop or a function over it. `at`, `find`, `values` and `entries` give the
-//! same rows, and what any other call gives is taken for something new. What
-//! else gets hold of a list is not seen: another file, an object that holds it
-//! (`o.rows.push(…)`), and what a template puts in.
+//! The rule: a list is known by its name, if the file gives that name once and
+//! has no `name =` but there, whatever that is part of (an attribute of a tag,
+//! a field, a type). What a loop or a function gives a name holds in it only.
+//! A field of the rows is known until it is written through a name of the list:
+//! its own, a variable that is given a part of it anywhere (`const first =
+//! rows[0]`), and that of a loop or a function over it; the rows are, until one
+//! is written or a method changes them. What else gets hold of a list is not
+//! seen: another file, an object (`o.rows.push(…)`), what a template puts in.
 
 use super::squeeze;
 use super::titles::{Token, Values};
@@ -37,8 +37,10 @@ pub(super) enum Step<'t> {
     Place(usize),
 }
 
-/// Where something is in a list or an object; `None` is any place.
-type Path<'t> = Vec<Option<Step<'t>>>;
+/// The first field of what is written in a list; `None` is all of a row.
+type Field<'t> = Option<&'t str>;
+
+type Steps<'t> = Vec<Step<'t>>;
 
 /// To the end of an expression.
 const ALL: usize = usize::MAX;
@@ -135,23 +137,25 @@ struct Given<'t> {
     around: Option<usize>,
 }
 
-/// What is known of a function: where the brackets of its calls open, and
-/// the methods that get it (the dot before each: `rows.forEach(rename)`).
-type Function = (Vec<usize>, Vec<usize>);
-
 /// The lists of a file, and the names that its loops give to their values.
 pub(super) struct Rows<'a, 't> {
     tokens: &'a [Token<'t>],
     values: &'a Values<'a, 't>,
     /// The bracket that belongs to each, or the end.
     pairs: Vec<usize>,
+    /// What loops and functions give, and what the variables are.
     given: HashMap<&'t str, Vec<Given<'t>>>,
+    variables: HashMap<&'t str, Vec<Given<'t>>>,
+    /// The names of loops that are a `const`.
+    fixed: HashSet<usize>,
     known: RefCell<HashMap<(usize, Vec<Step<'t>>), Fill>>,
-    /// The functions that only this file calls.
-    functions: Vec<Function>,
+    /// The uses of each function that only this file calls: where the brackets
+    /// of a call open, and the dot of a method that gets it (`rows.map(name)`).
+    functions: Vec<Vec<usize>>,
     /// What is written in each list and object, by its bracket, and in each
     /// name, by where it is given.
-    changed: RefCell<HashMap<usize, HashSet<Path<'t>>>>,
+    changed: RefCell<HashMap<usize, HashSet<Field<'t>>>>,
+    reached: RefCell<HashSet<(usize, Field<'t>)>>,
     given_by_calls: RefCell<HashMap<Parameter<'t>, Fill>>,
     /// How many tokens may still be looked at.
     left: Cell<usize>,
@@ -164,9 +168,12 @@ impl<'a, 't> Rows<'a, 't> {
             values,
             pairs: pairs(tokens),
             given: HashMap::new(),
+            variables: HashMap::new(),
+            fixed: HashSet::new(),
             known: RefCell::default(),
             functions: Vec::new(),
             changed: RefCell::default(),
+            reached: RefCell::default(),
             given_by_calls: RefCell::default(),
             left: Cell::new(16 * tokens.len() + 1_000),
         };
@@ -186,14 +193,6 @@ impl<'a, 't> Rows<'a, 't> {
             all.sort_by_key(|g| g.at);
             all.dedup_by_key(|g| g.at);
             all.sort_by_key(|g| (g.from, Reverse(g.to)));
-            // Of two in one block, nobody knows which is meant.
-            all.dedup_by(|new, old| {
-                let same = (new.from, new.to) == (old.from, old.to);
-                if same {
-                    old.of = Origin::Unknown;
-                }
-                same
-            });
             let mut open: Vec<usize> = Vec::new();
             for i in 0..all.len() {
                 while open.last().is_some_and(|&o| all[o].to < all[i].from) {
@@ -207,18 +206,22 @@ impl<'a, 't> Rows<'a, 't> {
 
     /// The lists of the variables that nothing changes.
     pub fn whole_lists(&self) -> impl Iterator<Item = (&'t str, &'a [Token<'t>])> {
-        self.given.iter().filter_map(move |(name, all)| {
-            let [given] = &all[..] else { return None };
-            let list = self.whole(given)?;
+        self.variables.keys().filter_map(|name| {
+            let list = self.whole(name, None)?;
             let is_whole = !self.changed.borrow().contains_key(&list);
             is_whole.then_some((*name, self.tokens.get(list..=self.pairs[list])?))
         })
     }
 
-    /// Where the list opens that is all of what a name is given.
-    fn whole(&self, given: &Given<'t>) -> Option<usize> {
-        let is = given.path.is_empty() && !self.is_changed(given.at, &[]);
-        match given.of {
+    /// Where the list opens that the name stands for, there if it says so.
+    fn whole(&self, name: &str, at: Option<usize>) -> Option<usize> {
+        let own = match &self.variables.get(name)?[..] {
+            [own] if own.path.is_empty() && !self.is_changed(own.at, &[]) => own,
+            _ => return None,
+        };
+        let holds = |at| (own.from..=own.to).contains(&at) && self.given_at(name, at).is_none();
+        let is = at.is_none_or(holds);
+        match own.of {
             Origin::Value(list, _) if is => Some(list).filter(|&l| self.is_whole(l)),
             _ => None,
         }
@@ -238,45 +241,42 @@ impl<'a, 't> Rows<'a, 't> {
         }
     }
 
-    /// Finds the variables and the parameters, and where each has its meaning.
+    /// Finds the variables, and where each parameter has its meaning.
     fn read_names(&mut self) {
-        let mut open: Vec<(usize, Option<usize>)> = Vec::new();
-        // The bodies of functions, and the one around each block: `var` is its.
-        let mut bodies: HashSet<usize> = HashSet::new();
+        let mut open: Vec<usize> = Vec::new();
+        // Where each body begins and ends.
+        let mut ends: HashMap<usize, usize> = HashMap::new();
         for i in 0..self.tokens.len() {
-            match self.sign(i) {
-                Some('{') => {
-                    let around = open.last().and_then(|o| o.1);
-                    open.push((i, bodies.get(&i).copied().or(around)));
-                }
-                Some('}') => drop(open.pop()),
+            let function = match self.sign(i) {
                 Some('(') => {
-                    let Some(body) = body_after(self.tokens, i, self.pairs[i]) else {
-                        continue;
-                    };
-                    if i.checked_sub(1).and_then(|b| self.word(b)) != Some("catch") {
-                        bodies.insert(body);
-                    }
-                    let to = self.end_of_statement(body);
-                    for at in i + 1..self.pairs[i] {
-                        self.give(at, (i, to), Origin::Unknown, Vec::new());
+                    body_after(self.tokens, i, self.pairs[i]).map(|b| (i, self.pairs[i], b))
+                }
+                Some('\u{21d2}') if i > 0 && self.word(i - 1).is_some() => {
+                    Some((i - 1, i - 1, i + 1))
+                }
+                _ => None,
+            };
+            if let Some((from, last, body)) = function {
+                // That of `(a) => (b) => …` ends with it.
+                let around = ends.get(&from).filter(|_| self.sign(body) != Some('{'));
+                let to = around.map_or_else(|| self.end_of_statement(body), |&to| to);
+                ends.insert(body, to);
+                if self.may_read(last - from) {
+                    for at in from..=last {
+                        self.give(false, at, (from, to), Origin::Unknown, Vec::new());
                     }
                 }
-                Some('\u{21d2}') if i > 0 => {
-                    bodies.insert(i + 1);
-                    let to = self.end_of_statement(i + 1);
-                    self.give(i - 1, (i - 1, to), Origin::Unknown, Vec::new());
-                }
+            }
+            match self.sign(i) {
+                Some('{') => open.push(i),
+                Some('}') => drop(open.pop()),
                 _ => {}
             }
-            if !matches!(self.word(i), Some("const" | "let" | "var")) {
+            let name = i + 1;
+            if !self.declares(name) {
                 continue;
             }
-            let name = i + 1;
-            let is_var = self.word(i) == Some("var");
-            let around = open.last();
-            let around = around.and_then(|o| if is_var { o.1 } else { Some(o.0) });
-            let (from, to) = around.map_or((0, self.tokens.len()), |o| (o, self.pairs[o]));
+            let (from, to) = open.last().map_or((0, usize::MAX), |&o| (o, self.pairs[o]));
             let mut at = match self.sign(name) {
                 Some('{' | '[') => self.pairs[name] + 1,
                 _ => name + 1,
@@ -291,21 +291,28 @@ impl<'a, 't> Rows<'a, 't> {
             }
             let of = match (self.sign(at), self.word(at)) {
                 // What a module gives is written behind the source.
-                _ if self.word(at + 1) == Some("require") => continue,
+                _ if self.word(at + 1) == Some("require") && at > name + 1 => continue,
                 (_, Some("of" | "in")) => continue,
                 (Some('='), _) => Origin::Value(at + 1, ALL),
                 _ => Origin::Unknown,
             };
-            self.bind(name, from, to, of, &[]);
+            for (at, path) in self.pattern(name, &[]) {
+                self.give(true, at, (from, to), of, path);
+            }
         }
     }
 
-    fn give(&mut self, at: usize, (from, to): (usize, usize), of: Origin, path: Vec<Step<'t>>) {
+    /// Notes what the name at `at` is given, as a variable of its `own` or not.
+    fn give(&mut self, own: bool, at: usize, scope: (usize, usize), of: Origin, path: Steps<'t>) {
         let Some(name) = self.word(at) else { return };
-        self.given.entry(name).or_default().push(Given {
+        let all = match own {
+            true => &mut self.variables,
+            false => &mut self.given,
+        };
+        all.entry(name).or_default().push(Given {
             at,
-            from,
-            to,
+            from: scope.0,
+            to: scope.1,
             of,
             path,
             around: None,
@@ -316,33 +323,33 @@ impl<'a, 't> Rows<'a, 't> {
     /// `a.push(b)`, `Object.assign(a, b)`.
     fn read_writes(&self) {
         const FIRST: [&str; 3] = ["assign", "defineProperty", "defineProperties"];
-        let mut others: HashSet<usize> = HashSet::new();
+        // One in the body of a loop hides that of the loop.
+        for (name, all) in &self.variables {
+            for given in all.iter().filter_map(|own| self.given_at(name, own.at)) {
+                self.note(given.at, None);
+            }
+        }
         for i in 0..self.tokens.len() {
             match &self.tokens[i] {
-                Token::Sign('<') => self.read_tag(i, &mut others),
-                Token::Word("type") if self.begins_statement(i) => others.extend([i + 1]),
-                Token::Word("class" | "enum") => self.read_fields(i, &mut others),
                 Token::Sign('=') if i > 0 && self.sign(i + 1) != Some('=') => {
                     let mut end = i - 1;
                     while end > 0 && self.sign(end).is_some_and(|c| "+-*/%&|^?".contains(c)) {
                         end -= 1;
                     }
-                    self.write(end, &others);
+                    self.write(end);
                 }
                 Token::Sign(c @ ('+' | '-')) if i > 0 && self.sign(i + 1) == Some(*c) => {
-                    self.write(i - 1, &others);
+                    self.write(i - 1);
                 }
                 Token::Word(w) if i > 1 && self.sign(i - 1) == Some('.') => {
                     // `push(` or `push?.(`.
                     let call = i + 1 + 2 * usize::from(self.sign(i + 1) == Some('?'));
-                    if self.sign(call) != Some('(') {
-                        continue;
-                    }
+                    let is_call = self.sign(call) == Some('(');
                     let by_other =
                         matches!(*w, "call" | "apply") && self.word(i - 2).is_some_and(changes);
-                    if by_other || FIRST.contains(w) {
+                    if is_call && (by_other || FIRST.contains(w)) {
                         self.reach(call + 1, ALL);
-                    } else if changes(w)
+                    } else if (is_call && changes(w) || *w == "length")
                         && let Some(root) = self.root(i - 2)
                     {
                         self.reach(root, i - 1);
@@ -353,214 +360,132 @@ impl<'a, 't> Rows<'a, 't> {
         }
     }
 
-    // The three below find the names before a `=` that are no variables. In
-    // doubt it is one: without semicolons, `a < b` and `rows = […]` in the next
-    // line look like a tag.
-
-    /// Whether a statement surely begins at `at`: `type Code = number`.
-    fn begins_statement(&self, at: usize) -> bool {
-        at == 0
-            || self.sign(at - 1).is_some_and(|c| ";{}".contains(c))
-            || matches!(self.word(at - 1), Some("export" | "declare"))
-    }
-
-    /// The attributes of the tag at `at` (`<Badge code={code} />`), when it is
-    /// closed, and stands where nothing can be compared.
-    fn read_tag(&self, mut at: usize, out: &mut HashSet<usize>) {
-        let is_tag = match at.checked_sub(1).map(|b| &self.tokens[b]) {
-            None => true,
-            Some(Token::Sign(c)) => "=\u{21d2}&|?:(,[{};>".contains(*c),
-            Some(Token::Word("return" | "case" | "default")) => {
-                self.sign(at.wrapping_sub(2)) != Some('.')
-            }
-            Some(_) => false,
-        };
-        let mut found = Vec::new();
-        while is_tag && at + 1 < self.tokens.len() {
-            at += 1;
-            match (self.sign(at), self.tokens.get(at + 1)) {
-                (Some('>'), _) => return out.extend(found),
-                (Some('{'), _) => at = self.pairs[at],
-                (Some('='), Some(Token::Text(_) | Token::Sign('{'))) => found.push(at - 1),
-                (None | Some('.' | '-' | ':'), _) | (Some('/'), Some(Token::Sign('>'))) => {}
-                _ => return,
-            }
-        }
-    }
-
-    /// The fields of the class or the enum at `at`: the first name of a member.
-    fn read_fields(&self, mut at: usize, out: &mut HashSet<usize>) {
-        if at > 0 && self.sign(at - 1) == Some('.') {
-            return;
-        }
-        let is_head = |&b: &usize| self.sign(b).is_none_or(|c| ".,<>".contains(c));
-        let to = self.tokens.len().min(at + 24);
-        at += (at..to).take_while(is_head).count();
-        if self.sign(at) != Some('{') {
-            return;
-        }
-        let (end, mut begins) = (self.pairs[at], true);
-        while at + 1 < end {
-            at += 1;
-            match self.sign(at) {
-                Some(c @ ('(' | '[' | '{')) => {
-                    begins = c == '{';
-                    at = self.pairs[at];
-                }
-                Some(c) => begins = ";,".contains(c) || c == '#' && begins,
-                // Also behind `static readonly`.
-                None if begins && self.sign(at + 1) == Some('=') => out.extend([at]),
-                None => {}
-            }
-        }
-    }
-
-    /// Takes what the expression that ends at `end` stands for as written,
-    /// unless it is one of the `others`.
-    fn write(&self, end: usize, others: &HashSet<usize>) {
+    /// Takes what the expression that ends at `end` stands for as written.
+    fn write(&self, end: usize) {
         let name = |at: usize| {
-            let given = self.word(at).and_then(|name| self.given_at(name, at));
-            // Not where the name is given: `const a = b`.
-            if let Some(given) = given.filter(|g| g.at != at && !others.contains(&at)) {
-                self.note(given.at, Vec::new());
+            let Some(name) = self.word(at) else { return };
+            // In the pattern of a loop, this is what it is without a value.
+            let given = self.given_at(name, at);
+            let given = given.filter(|g| g.at == at || !self.fixed.contains(&g.at));
+            let own = self.variables.get(name).filter(|_| !self.declares(at));
+            for given in given.into_iter().chain(own.and_then(|all| all.first())) {
+                self.note(given.at, None);
             }
         };
-        let before = |at: usize| at.checked_sub(1);
-        match self.sign(end) {
-            Some(c @ (']' | '}')) => {
-                let open = self.pairs[end];
-                let of = before(open).filter(|_| c == ']');
-                if let Some(root) = of.and_then(|b| self.root(b)) {
-                    self.reach(root, end + 1);
-                } else if !before(open).is_some_and(|b| self.word(b).is_some()) {
-                    for at in open + 1..end {
-                        match (self.sign(at - 1), self.sign(at + 1)) {
-                            (Some('.'), _) => {}
-                            (_, Some('.' | '[')) => self.reach(at, ALL),
-                            _ => name(at),
-                        }
+        let is_pattern = matches!(self.sign(end), Some(')' | ']' | '}'));
+        match self.root(end) {
+            Some(root) if root < end => self.reach(root, end + 1),
+            None if is_pattern && !self.declares(self.pairs[end]) => {
+                for at in self.pairs[end] + 1..end {
+                    match (self.sign(at - 1), self.sign(at + 1)) {
+                        (Some('.'), _) | (_, Some(':')) => {}
+                        (_, Some('.' | '[')) => self.reach(at, ALL),
+                        _ => name(at),
                     }
-                }
-            }
-            None if before(end).and_then(|b| self.sign(b)) == Some('.') => {
-                // A list with another length is another.
-                let to = end + 1 - 2 * usize::from(self.word(end) == Some("length"));
-                if let Some(root) = self.root(end) {
-                    self.reach(root, to);
                 }
             }
             _ => name(end),
         }
     }
 
+    /// Whether this stands behind `const`, `let` or `var`.
+    fn declares(&self, at: usize) -> bool {
+        let before = at.checked_sub(1).and_then(|b| self.word(b));
+        matches!(before, Some("const" | "let" | "var"))
+    }
+
     /// The name that an expression begins with which ends at `at`:
     /// `rows` of `rows.at(1).tags[0]`.
     fn root(&self, mut at: usize) -> Option<usize> {
         loop {
-            while let Some(c) = self.sign(at) {
-                at = match c {
-                    ')' | ']' => self.pairs[at].checked_sub(1)?,
-                    '?' | '!' => at.checked_sub(1)?,
-                    _ => return None,
-                };
+            at = match self.sign(at) {
+                Some(')' | ']') => self.pairs[at].checked_sub(1)?,
+                Some('?' | '!') => at.checked_sub(1)?,
+                Some(_) => return None,
+                None if at > 1 && self.sign(at - 1) == Some('.') => at - 2,
+                None => {
+                    let no_name = ["return", "of", "const", "let", "var"];
+                    return self.word(at).filter(|w| !no_name.contains(w)).map(|_| at);
+                }
             }
-            let name = self.word(at)?;
-            if at < 2 || self.sign(at - 1) != Some('.') {
-                return (name != "return" && name != "of").then_some(at);
-            }
-            at -= 2;
         }
     }
 
-    /// Where `rest` is in what the expression at `from` begins with, a name or
-    /// a list: `rows.at(1).tags`, up to `end`. `None` where a call gives
-    /// something new.
-    fn taken(&self, from: usize, end: usize, rest: Path<'t>) -> Option<Path<'t>> {
+    /// The first field that is taken in the expression from `from` to `end`:
+    /// `tags` in `rows.at(1).tags[0]`; none where a call gives something new.
+    fn taken(&self, from: usize, end: usize) -> Option<Field<'t>> {
         let mut at = match self.sign(from) {
             Some('[' | '{') => self.pairs[from] + 1,
             Some(_) => return None,
             None => from + 1,
         };
-        let mut path = Path::new();
-        // What is deeper is taken for all of this.
-        while at < end && path.len() < DEEPEST {
+        let mut field = None;
+        while at < end {
             at = match (self.sign(at), self.sign(at + 1)) {
                 (Some('!'), _) | (Some('?'), Some('.')) | (Some('.'), Some('[')) => at + 1,
                 (Some('.'), None) if self.sign(at + 2) == Some('(') => {
-                    match self.word(at + 1)? {
-                        "at" | "find" => path.push(None),
-                        "values" => {}
-                        "entries" => return Some(path),
-                        _ => return None,
-                    }
+                    let gives_rows = ["at", "find", "values", "entries"];
+                    gives_rows.contains(&self.word(at + 1)?).then_some(())?;
                     self.pairs[at + 2] + 1
                 }
                 (Some('.'), None) => {
-                    path.push(Some(Step::Field(self.word(at + 1)?.into())));
+                    field = field.or(self.word(at + 1));
                     at + 2
                 }
-                (Some('['), _) => {
-                    let close = self.pairs[at];
-                    let place = self.word(at + 1).filter(|_| close == at + 2);
-                    path.push(place.and_then(|n| n.parse().ok()).map(Step::Place));
-                    close + 1
-                }
+                (Some('['), _) => self.pairs[at] + 1,
                 (Some('('), _) => return None,
                 _ => break,
             };
         }
-        path.extend(rest);
-        path.truncate(DEEPEST);
-        Some(path)
+        Some(field)
     }
 
     /// Notes as written what the expression from `from` to `end` stands for.
     fn reach(&self, from: usize, end: usize) {
-        let mut seen: HashSet<usize> = HashSet::new();
-        let mut todo = vec![(from, end, Path::new())];
-        while let Some((from, end, rest)) = todo.pop() {
+        let mut todo = vec![(from, end, None)];
+        while let Some((from, end, field)) = todo.pop() {
             if !self.may_read(1) {
                 return;
             }
-            let Some(path) = self.taken(from, end, rest) else {
+            let Some(field) = self.taken(from, end).map(|f| f.or(field)) else {
                 continue;
             };
             let Some(name) = self.word(from) else {
-                self.note(from, path);
+                self.note(from, field);
                 continue;
             };
-            let Some(given) = self.given_at(name, from).filter(|g| seen.insert(g.at)) else {
-                continue;
-            };
-            let path = [places(&given.path), path].concat();
-            let each = || [vec![None], path.clone()].concat();
-            match given.of {
-                Origin::Unknown => {}
-                Origin::Value(of, end) => todo.push((of, end, path)),
-                Origin::Each(of, end) => todo.push((of, end, each())),
-                Origin::Calls { function, nth } => {
-                    let (calls, methods) = &self.functions[function];
-                    let size: usize = calls.iter().map(|&c| self.pairs[c] - c + 1).sum();
-                    if !self.may_read(size + methods.len()) {
-                        return;
-                    }
-                    for &call in calls {
-                        let part = self.parts(call).get(nth).copied();
-                        todo.extend(part.map(|(of, _)| (of, ALL, path.clone())));
-                    }
-                    // The list itself is the third that a method gives.
-                    for &dot in methods.iter().filter(|_| nth != 1) {
-                        let path = if nth == 0 { each() } else { path.clone() };
-                        todo.extend(self.root(dot - 1).map(|of| (of, dot, path)));
+            let all = self.variables.get(name).map_or(&[][..], |all| all);
+            // What was asked for once is noted.
+            let is_new = |g: &&Given<'t>| self.reached.borrow_mut().insert((g.at, field));
+            let given = self.given_at(name, from).filter(is_new);
+            let own = all.first().filter(is_new).map_or(&[][..], |_| all);
+            for given in given.into_iter().chain(own) {
+                let first = given.path.iter().find_map(|s| match s {
+                    Step::Field(Cow::Borrowed(f)) => Some(*f),
+                    _ => None,
+                });
+                let field = first.or(field);
+                match given.of {
+                    Origin::Unknown => {}
+                    Origin::Value(of, end) | Origin::Each(of, end) => todo.push((of, end, field)),
+                    Origin::Calls { function, nth } => {
+                        for &call in &self.functions[function] {
+                            if self.sign(call) == Some('.') {
+                                todo.extend(self.root(call - 1).map(|of| (of, call, field)));
+                            } else if self.may_read(self.pairs[call] - call) {
+                                let part = self.parts(call).get(nth).copied();
+                                todo.extend(part.map(|(of, _)| (of, ALL, field)));
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    fn note(&self, at: usize, path: Path<'t>) {
+    fn note(&self, at: usize, field: Field<'t>) {
         let mut changed = self.changed.borrow_mut();
-        changed.entry(at).or_default().insert(path);
+        changed.entry(at).or_default().insert(field);
     }
 
     /// Whether this much may still be looked at.
@@ -572,17 +497,14 @@ impl<'a, 't> Rows<'a, 't> {
 
     /// Whether the file writes what is at `path` in the list, the object or
     /// the name at `at`, or what has it.
-    fn is_changed(&self, at: usize, path: &[Option<Step<'t>>]) -> bool {
+    fn is_changed(&self, at: usize, path: &[Step<'t>]) -> bool {
         let changed = self.changed.borrow();
-        let all = changed.get(&at);
+        let has = |all: &HashSet<Field<'t>>| {
+            let is = |s: &Step<'t>| matches!(s, Step::Field(f) if all.contains(&Some(&**f)));
+            all.contains(&None) || path.iter().any(is)
+        };
         // Without anything left, not all of it was read.
-        if !self.may_read(all.map_or(0, HashSet::len)) || self.left.get() == 0 {
-            return true;
-        }
-        let same =
-            |(a, b): (&Option<Step<'t>>, &Option<Step<'t>>)| a.is_none() || b.is_none() || a == b;
-        let has = |w: &Path<'t>| w.len() <= path.len() && w.iter().zip(path).all(same);
-        all.is_some_and(|all| all.iter().any(has))
+        self.left.get() == 0 || changed.get(&at).is_some_and(has)
     }
 
     /// Whether a list opens at `at`, and nothing is done with it at once.
@@ -599,7 +521,7 @@ impl<'a, 't> Rows<'a, 't> {
         let as_const = |at: usize| at == to || matches!(self.word(at), Some("as" | "satisfies"));
         match self.tokens.get(from)? {
             Token::Sign('[') => as_const(self.pairs[from] + 1).then_some(from),
-            Token::Word(w) if from + 1 == to => self.whole(self.given_at(w, from)?),
+            Token::Word(w) if from + 1 == to => self.whole(w, Some(from)),
             _ => None,
         }
     }
@@ -626,9 +548,7 @@ impl<'a, 't> Rows<'a, 't> {
     /// `for (const c of rows) …`
     fn read_for(&mut self, at: usize) {
         let open = at + 1 + usize::from(self.word(at + 1) == Some("await"));
-        if self.sign(open) != Some('(')
-            || !matches!(self.word(open + 1), Some("const" | "let" | "var"))
-        {
+        if self.sign(open) != Some('(') || !self.declares(open + 2) {
             return;
         }
         let close = self.pairs[open];
@@ -641,6 +561,9 @@ impl<'a, 't> Rows<'a, 't> {
             return;
         }
         let to = self.end_of_statement(close + 1);
+        if self.word(open + 1) == Some("const") {
+            self.fixed.extend(name..of);
+        }
         self.bind(name, at, to, Origin::Each(of + 1, close), &[]);
     }
 
@@ -689,7 +612,7 @@ impl<'a, 't> Rows<'a, 't> {
         if functions.is_empty() {
             return;
         }
-        let mut uses: HashMap<&'t str, Function> = HashMap::new();
+        let mut uses: HashMap<&'t str, Vec<usize>> = HashMap::new();
         for i in 0..self.tokens.len() {
             let Some(name) = self.word(i) else { continue };
             let Some(Some((declared, ..))) = functions.get(name) else {
@@ -699,13 +622,12 @@ impl<'a, 't> Rows<'a, 't> {
             if *declared == i || before == Some('.') {
                 continue;
             }
-            if self.sign(i + 1) == Some('(') {
-                uses.entry(name).or_default().0.push(i + 1);
-            } else if before == Some('(') && i > 2 && self.sign(i - 3) == Some('.') {
-                uses.entry(name).or_default().1.push(i - 3);
-            } else {
+            let of_method = before == Some('(') && i > 2 && self.sign(i - 3) == Some('.');
+            match self.sign(i + 1) {
+                Some('(') => uses.entry(name).or_default().push(i + 1),
+                _ if of_method => uses.entry(name).or_default().push(i - 3),
                 // Given to something that can call it.
-                functions.insert(name, None);
+                _ => drop(functions.insert(name, None)),
             }
         }
         for (name, found) in functions {
@@ -719,12 +641,8 @@ impl<'a, 't> Rows<'a, 't> {
                 continue;
             }
             for (nth, (start, _)) in self.parts(params).into_iter().take(16).enumerate() {
-                let of = match self.sign(start) {
-                    // `...all`
-                    Some('.') => continue,
-                    _ => Origin::Calls { function, nth },
-                };
-                self.bind(start, params, to, of, &[]);
+                // `...all` has none.
+                self.bind(start, params, to, Origin::Calls { function, nth }, &[]);
             }
         }
     }
@@ -794,6 +712,13 @@ impl<'a, 't> Rows<'a, 't> {
 
     /// Gives the names of the pattern at `at` their part of each value.
     fn bind(&mut self, at: usize, from: usize, to: usize, of: Origin, path: &[Step<'t>]) {
+        for (at, path) in self.pattern(at, path) {
+            self.give(false, at, (from, to), of, path);
+        }
+    }
+
+    /// The names in the pattern at `at`, and what each takes.
+    fn pattern(&self, at: usize, path: &[Step<'t>]) -> Vec<(usize, Vec<Step<'t>>)> {
         let mut names: Vec<(usize, Vec<Step<'t>>)> = Vec::new();
         let with = |step: Step<'t>| [path, &[step]].concat();
         match self.sign(at) {
@@ -801,11 +726,7 @@ impl<'a, 't> Rows<'a, 't> {
             Some('{') => {
                 for (s, _) in self.parts(at) {
                     let Some(key) = self.word(s) else { continue };
-                    let name = if self.sign(s + 1) == Some(':') {
-                        s + 2
-                    } else {
-                        s
-                    };
+                    let name = s + 2 * usize::from(self.sign(s + 1) == Some(':'));
                     names.push((name, with(Step::Field(key.into()))));
                 }
             }
@@ -816,9 +737,7 @@ impl<'a, 't> Rows<'a, 't> {
             }
             _ => {}
         }
-        for (at, path) in names {
-            self.give(at, (from, to), of, path);
-        }
+        names
     }
 
     /// `each(rows)("title", (a, b) => …)`: the list of the first call opens
@@ -902,40 +821,32 @@ impl<'a, 't> Rows<'a, 't> {
 
     /// What `of` can be at the token `at`.
     pub fn fill(&self, of: &Access<'t>, at: usize) -> Fill {
-        let held = || match &self.values.held_outside(of, 0)?.parts[..] {
-            [whole] => Some(Rc::new([squeeze(whole)].into())),
-            _ => None,
-        };
         let Some(given) = self.given_at(of.root, at) else {
-            return held();
+            let held = self.values.held_outside(of, 0)?;
+            let changed = |g: &Given<'t>| match g.of {
+                _ if self.is_changed(g.at, &[]) => true,
+                Origin::Value(at, _) => self.is_changed(at, &[&g.path[..], &of.path].concat()),
+                _ => false,
+            };
+            let mut own = self.variables.get(of.root).into_iter().flatten();
+            return match &held.parts[..] {
+                [whole] if self.left.get() > 0 && !own.any(changed) => {
+                    Some(Rc::new([squeeze(whole)].into()))
+                }
+                _ => None,
+            };
         };
         let path = [&given.path[..], &of.path].concat();
         if self.is_changed(given.at, &[]) {
             return None;
         }
         let all = match given.of {
-            Origin::Unknown => return None,
-            Origin::Value(at, _) if self.is_changed(at, &places(&path)) => return None,
-            Origin::Value(..) => return held(),
+            Origin::Unknown | Origin::Value(..) => return None,
             Origin::Each(from, to) => {
-                let list = self.list(from, to)?;
-                if self.is_changed(list, &[vec![None], places(&path)].concat()) {
-                    return None;
-                }
-                self.all(list, path)?
+                let list = self.list(from, to);
+                self.all(list.filter(|&l| !self.is_changed(l, &path))?, path)?
             }
             Origin::Calls { function, nth } => self.of_calls(function, nth, path)?,
-        };
-        // `{ name = "a" }`: what it is without a value.
-        let all = match self.sign(given.at + 1) {
-            Some('=') if all.contains("undefined") => {
-                let from = given.at + 2;
-                let mut all = HashSet::clone(&all);
-                all.remove("undefined");
-                all.insert(self.text(from, self.end_of_statement(from))?);
-                Rc::new(all)
-            }
-            _ => all,
         };
         if !of.quoted {
             return Some(all);
@@ -955,12 +866,11 @@ impl<'a, 't> Rows<'a, 't> {
         }
         // One that calls itself is not known.
         self.given_by_calls.borrow_mut().insert(key.clone(), None);
-        let (calls, methods) = &self.functions[function];
-        if !methods.is_empty() {
-            return None;
-        }
-        let size: usize = calls.iter().map(|&c| self.pairs[c] - c).sum();
-        if !self.may_read(size) {
+        let calls = &self.functions[function];
+        let size = |&c: &usize| self.pairs[c] - c;
+        if calls.iter().any(|&c| self.sign(c) == Some('.'))
+            || !self.may_read(calls.iter().map(size).sum())
+        {
             return None;
         }
         let mut all: HashSet<String> = HashSet::new();
@@ -1095,10 +1005,6 @@ fn changes(method: &str) -> bool {
     " push pop shift unshift splice sort reverse fill copyWithin ".contains(&format!(" {method} "))
 }
 
-fn places<'t>(path: &[Step<'t>]) -> Path<'t> {
-    path.iter().cloned().map(Some).collect()
-}
-
 /// Where the body begins of the function whose parameters are in these
 /// brackets: `(a) => …`, `run(a) {`, `(a): T => …`.
 pub(super) fn body_after(tokens: &[Token<'_>], open: usize, close: usize) -> Option<usize> {
@@ -1113,7 +1019,7 @@ pub(super) fn body_after(tokens: &[Token<'_>], open: usize, close: usize) -> Opt
             let Some(Token::Word(w)) = head else {
                 return None;
             };
-            let is = !matches!(*w, "if" | "for" | "while" | "switch" | "with");
+            let is = !matches!(*w, "if" | "for" | "await" | "while" | "switch" | "with");
             is.then_some(close + 1)
         }
         Token::Sign(':') => (close + 2..close + 18)
