@@ -313,8 +313,8 @@ fn judged(dir: &Path, repo: &Path, p: &LoadedPolicy) -> (Vec<String>, Outcome, S
 }
 
 // The edits were looked for when the tests had ended. A script that restores
-// the tree at its end hid the repair that they had passed with. And a tracked
-// result file that only the run writes was an edit.
+// the tree at its end hid the repair that they had passed with. A tracked
+// file that only the run writes is an edit as well, also one of results.
 // @req(CP-80)
 #[test]
 fn what_was_edited_before_a_run_counts_although_the_run_undid_it() {
@@ -341,18 +341,18 @@ fn what_was_edited_before_a_run_counts_although_the_run_undid_it() {
     let repair: Step = &|| put("lib.py", "def add(a, b):\n    return a + b\n");
     let data: Step = &|| put("data.txt", "good\n");
     let result: Step = &|| put("out/r.xml", &junit("2"));
-    // (the script, the configuration, before `verify`, the file that is named)
+    // (the script, the configuration, before `verify`, the files that are named)
     for (script, config, before, named) in [
-        (&restores, &config, nothing, None),
-        (&restores, &config, repair, Some("lib.py")),
-        (&restores, &config, data, Some("data.txt")),
-        (&undoes, &config, repair, Some("lib.py")),
-        (&run, &config, repair, Some("lib.py")),
-        (&writes, &config, nothing, Some("out/r.xml")),
-        (&writes, &results, nothing, None),
-        (&writes, &results, result, Some("out/r.xml")),
-        (&run, &results, result, Some("out/r.xml")),
-        (&writes, &results, repair, Some("lib.py")),
+        (&restores, &config, nothing, &[][..]),
+        (&restores, &config, repair, &["lib.py"]),
+        (&restores, &config, data, &["data.txt"]),
+        (&undoes, &config, repair, &["lib.py"]),
+        (&run, &config, repair, &["lib.py"]),
+        (&writes, &config, nothing, &["out/r.xml"]),
+        (&writes, &results, nothing, &["out/r.xml"]),
+        (&writes, &results, result, &["out/r.xml"]),
+        (&run, &results, result, &["out/r.xml"]),
+        (&writes, &results, repair, &["lib.py", "out/r.xml"]),
     ] {
         put("run.sh", script);
         put("codeproof.toml", config);
@@ -362,20 +362,19 @@ fn what_was_edited_before_a_run_counts_although_the_run_undid_it() {
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "c"]);
         before();
         let (files, outcome, said) = judged(dir.path(), &repo, &p);
-        let want: Vec<&str> = named.into_iter().collect();
-        assert_eq!(files, want, "{script}{config}");
+        assert_eq!(files, named, "{script}{config}");
         let accepted = outcome == Outcome::Accept;
-        assert_eq!(accepted, named.is_none(), "{script}{config}{said}");
+        assert_eq!(accepted, named.is_empty(), "{script}{config}{said}");
         git(&repo, &["reset", "-q", "--hard"]);
     }
 }
 
-// A pattern of `results` was enough to leave a file out that the run had
-// written: a source or a data file that the script repairs, which the commit
-// has broken. Only what was read as results is no input.
+// A file that a pattern of `results` names is an edit like any other when git
+// tracks it: a source, data, or what only looks like results, which the script
+// repairs and the commit has broken. Results that git does not track are none.
 // @req(CP-80)
 #[test]
-fn a_pattern_of_results_hides_no_source_and_no_data() {
+fn a_pattern_of_results_hides_no_edit() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     project(&repo);
@@ -383,51 +382,50 @@ fn a_pattern_of_results_hides_no_source_and_no_data() {
     let run = std::fs::read_to_string(repo.join("run.sh")).unwrap();
     let config = std::fs::read_to_string(repo.join("codeproof.toml")).unwrap();
     let junit = "<testsuite tests=\"1\"><testcase classname=\"test_lib\" name=\"test_add\" time=\"1.$$\"/></testsuite>";
-    let xml = format!("cat > r.xml <<E\n{junit}\nE\n");
-    let repairs = "printf 'def add(a, b):\\n    return a + b\\n' > lib.py\n";
+    let xml = |name: &str| format!("cat > {name} <<E\n{junit}\nE\n");
+    let (tracked, new) = (&xml("r.xml")[..], &xml("new.xml")[..]);
+    let lib = "printf 'def add(a, b):\\n    return a + b\\n' > lib.py\n";
     let data = "echo good > data.txt\n";
-    let source = format!("cat > lib.py <<E\n{junit}\nE\n");
+    let json = "echo '{\"tax\": 21, \"results\": {\"tests\": []}}' > app.json\n";
+    let shell = "echo 'V=good # <testcase' > app.sh\n";
     // (`results`, what the script writes, the files that are named)
     for (results, writes, named) in [
-        (r#""r.xml""#, &[&xml[..]][..], &[][..]),
-        (r#""**/*""#, &[&xml], &[]),
-        (r#""r.xml", "lib.py""#, &[&xml, repairs], &["lib.py"]),
-        (r#""r.xml", "data.txt""#, &[&xml, data], &["data.txt"]),
-        (r#""**/*""#, &[repairs, &xml, data], &["data.txt", "lib.py"]),
-        (r#""**/*""#, &[&source], &["lib.py"]),
-        (r#""*.txt""#, &[&xml], &["r.xml"]),
+        (r#""new.xml""#, &[new][..], &[][..]),
+        // From the second run on it is there before.
+        (r#""**/*""#, &[new], &[]),
+        (r#""r.xml""#, &[tracked], &["r.xml"]),
+        (r#""*.txt""#, &[tracked], &["r.xml"]),
+        (r#""new.xml", "lib.py""#, &[new, lib], &["lib.py"]),
+        (r#""new.xml", "data.txt""#, &[new, data], &["data.txt"]),
+        (r#""new.xml", "app.*""#, &[new, json], &["app.json"]),
+        (r#""new.xml", "app.*""#, &[new, shell], &["app.sh"]),
+        (
+            r#""**/*""#,
+            &[lib, tracked, data, json],
+            &["app.json", "data.txt", "lib.py", "r.xml"],
+        ),
     ] {
         let script = format!("{}{run}", writes.concat());
         write(&repo, "run.sh", &script);
         let given = format!("name = \"p\"\nresults = [{results}]");
         let given = config.replace("name = \"p\"", &given);
         write(&repo, "codeproof.toml", &given);
-        write(&repo, "r.xml", "<testsuite/>\n");
-        git(&repo, &["add", "-A"]);
+        for name in ["r.xml", "app.json", "app.sh"] {
+            write(&repo, name, "bad\n");
+        }
+        git(&repo, &["add", "-A", "--", ".", ":!new.xml"]);
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "c"]);
         let (files, outcome, said) = judged(dir.path(), &repo, &p);
         assert_eq!(files, named, "{given}{script}");
         let accepted = outcome == Outcome::Accept;
         assert_eq!(accepted, named.is_empty(), "{given}{script}{said}");
-        // What is edited after the run is an edit still, whatever the patterns
-        // say, unless it is a file of results.
-        for (rel, text, sound) in [
-            ("r.xml", junit, true),
-            ("r.xml", "none\n", false),
-            ("data.txt", "other\n", false),
-        ] {
-            if !accepted {
-                break;
-            }
-            write(&repo, rel, text);
-            let path = dir.path().join("r.json");
-            let mut r = load_any_report(&path).unwrap();
-            let mut i = signed("r.json", "x");
-            let unbound = bind_evidence(&path, &mut r, &mut i, Some(&repo)).unwrap();
-            assert_eq!(unbound, None, "{given}{rel}");
-            let holds = i.integrity == Integrity::Signed;
-            assert_eq!(holds, sound, "{given}{rel}: {:?}", i.note);
-        }
+        // To name it in `results` would not help. Of a source, it is said first
+        // that it is another one than was scanned.
+        let advice = said.contains("git rm --cached");
+        let stale = said.contains("stale: the scanned source");
+        assert_eq!(stale, named.contains(&"lib.py"), "{said}");
+        assert_eq!(advice, !accepted && !stale, "{said}");
+        assert!(!said.contains("[project].results"), "{said}");
         git(&repo, &["reset", "-q", "--hard"]);
     }
 }
@@ -449,6 +447,19 @@ fn a_run_that_leaves_another_commit_speaks_for_none() {
     let commits = "git -c user.name=t -c user.email=t@example.com commit -q";
     let same = format!("{commits} --allow-empty -m same\n");
     let more = format!("echo y > unused.txt\n{commits} -a -m more\n");
+    // What is said of the report where the commit that it names is checked out
+    // anew.
+    let elsewhere = |report: &codeproof::model::VerificationReport| {
+        let clone = dir.path().join("clone");
+        let text = serde_json::to_string(report).unwrap();
+        let path = write(dir.path(), "r.json", &text);
+        git(dir.path(), &["clone", "-q", "repo", "clone"]);
+        let mut r = load_any_report(&path).unwrap();
+        let mut i = signed("r.json", "x");
+        let unbound = bind_evidence(&path, &mut r, &mut i, Some(&clone)).unwrap();
+        std::fs::remove_dir_all(&clone).unwrap();
+        (r.has_uncommitted(), unbound.unwrap_or_default())
+    };
     // (what the script ends with, the files that are named)
     for (end, named) in [
         (String::new(), &[][..]),
@@ -476,20 +487,22 @@ fn a_run_that_leaves_another_commit_speaks_for_none() {
         assert_eq!(m.git_dirty, Some(!named.is_empty()), "{end}");
         let told = report.limitations.iter().any(|l| l.contains("HEAD moved"));
         assert_eq!(told, !named.is_empty(), "{:?}", report.limitations);
-        // Where the commit that it names is checked out anew.
-        let clone = dir.path().join("clone");
-        let text = serde_json::to_string(&report).unwrap();
-        let path = write(dir.path(), "r.json", &text);
-        git(dir.path(), &["clone", "-q", "repo", "clone"]);
-        let mut r = load_any_report(&path).unwrap();
-        assert_eq!(r.has_uncommitted(), told, "{end}");
-        let mut i = signed("r.json", "x");
-        let unbound = bind_evidence(&path, &mut r, &mut i, Some(&clone)).unwrap();
-        let reason = unbound.unwrap_or_default();
+        let (uncommitted, reason) = elsewhere(&report);
+        assert_eq!(uncommitted, told, "{end}");
         assert_eq!(reason.contains("HEAD moved while"), told, "{end}: {reason}");
         assert_eq!(reason.is_empty(), !told, "{end}: {reason}");
-        std::fs::remove_dir_all(&clone).unwrap();
+        assert!(!reason.contains("not known"), "{end}: {reason}");
     }
+    // A branch without a commit cannot be compared with the one that the
+    // script makes.
+    git(&repo, &["checkout", "-q", "--orphan", "new"]);
+    write(&repo, ".git/run.sh", &format!("{run}{commits} -m first\n"));
+    let report = verify(&repo);
+    assert_eq!(report.manifest.uncommitted, None);
+    let (uncommitted, reason) = elsewhere(&report);
+    let told =
+        reason.contains("HEAD moved while") && reason.contains("which files differ is not known");
+    assert!(uncommitted && told, "{reason}");
 }
 
 // `chmod +x` in a step before `verify` was refused, and `git diff` shows no
