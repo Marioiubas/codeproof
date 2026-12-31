@@ -77,7 +77,11 @@ fn cases(subject: &str, at_least: usize) {
     for (name, case) in cases {
         let repo = Repo::of(case);
         let report = repo.scan();
-        let mut expected: Vec<&str> = case["findings"]
+        // A helper that is real on Unix and empty elsewhere: since 1.0.0-rc.14 the
+        // one that the system of the run builds counts.
+        let here = case.get("findings_not_unix").filter(|_| !cfg!(unix));
+        let mut expected: Vec<&str> = here
+            .unwrap_or(&case["findings"])
             .as_array()
             .unwrap()
             .iter()
