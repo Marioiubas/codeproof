@@ -54,8 +54,8 @@ fn some(ran: bool) -> Option<Says> {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Said {
     ran: bool,
-    /// Some line may be the sum of a runner that is not read otherwise.
-    other_sum: bool,
+    /// What the lines say that are read for nothing else: see [`other_sum`].
+    other_sum: Option<bool>,
     none: bool,
     may_have_run: bool,
     may_be_none: bool,
@@ -117,6 +117,7 @@ impl Said {
     /// Adds what a part says that is not kept, and was not read as closely.
     pub(crate) fn add_cut(&mut self, part: &Said, all_read: bool) {
         self.ran |= part.ran || !all_read;
+        self.other_sum = self.other_sum.max(part.other_sum);
         self.none |= part.none;
         self.may_have_run |= part.may_have_run;
         self.may_be_none |= part.may_be_none;
@@ -169,7 +170,9 @@ impl Said {
     fn read(&mut self, raw: &str, mut node: Option<&mut NodeFiles<'_>>) -> bool {
         let from_go = go_json(raw.trim());
         let line = from_go.as_ref().map_or(raw, |(line, _)| line).trim();
-        self.other_sum = self.other_sum || is_other_sum(line);
+        if !self.ran && !self.may_have_run && self.other_sum != Some(true) {
+            self.other_sum = other_sum(line).or(self.other_sum);
+        }
         // What a test printed is no sum of Go's.
         if !matches!(from_go, Some((_, true))) {
             let is_indented = raw.starts_with(['\t', ' ']) && raw[1..].starts_with(['\t', ' ']);
@@ -320,6 +323,11 @@ impl Said {
     pub(crate) fn some_ran(&self) -> bool {
         self.ran || self.may_have_run && !self.none()
     }
+
+    /// The same where any sign will do.
+    fn shows_a_test(&self) -> bool {
+        self.some_ran() || self.other_sum == Some(true)
+    }
 }
 
 /// Whether the output says that no test ran, and nothing in it that some did.
@@ -341,53 +349,42 @@ pub(crate) fn no_test_ran_by(
         || go_named_no_test(command, stdout, stderr)
 }
 
-/// Sums that are read for nothing else, of runners that count what passed:
-/// Bazel, WebdriverIO, Cypress, Nx, TestNG, JUnit 4 and the console of JUnit
-/// 5, Ginkgo, Microsoft.Testing.Platform, web-test-runner, Robot Framework,
-/// Karma, GoogleTest, Catch2, doctest, Qt Test, Forge, Terraform, Tasty, Zig,
-/// Dart and phpspec. They show that a test ran.
-static OTHER_SUM: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"^Executed \d+ out of \d+ tests?: [1-9]\d* tests? pass",
-        r"|^Spec Files:\s+[1-9]\d* passed|All specs passed!\s+\S+\s+\d+\s+[1-9]",
-        r"|ran target (?:[\w-]+-)?(?:test|e2e)(?::\w+)? for |^Total tests run: \d+, Passes: [1-9]",
-        r"|^\[\s*[1-9]\d* tests successful\s*\]|^OK \([1-9]\d* tests?\)| -- [1-9]\d* Passed \|",
-        r"|^succeeded: [1-9]|test files \| [1-9]\d* passed|^\d+ tests?, [1-9]\d* passed, \d+ failed",
-        r"|\bExecuted [1-9]\d* of \d+ .*SUCCESS|^TOTAL: [1-9]\d* SUCCESS",
-        r"|^\[  PASSED  \] [1-9]\d* tests?\b|^All tests passed \([1-9]\d* assertions?",
-        r"|^\[doctest\] test cases:\s+\d+ \|\s+[1-9]\d* passed|^All [1-9]\d* tests passed",
-        r"|^(?:Totals:|Suite result: ok\.|Success!) [1-9]\d* passed[,;] \d+ failed",
-        r"|^\d+:\d+ \+[1-9]\d*(?: ~\d+)?: All tests passed!|^\d+ examples? \([1-9]\d* passed",
-        // The whole line, as a script of the project's own prints it.
-        r"|^[1-9]\d* passed$",
-    ))
-    .unwrap()
-});
-/// Jasmine, ExUnit, Bats, Unity, gotestsum and xUnit count all, and then what
-/// they left out.
-static SUM_OF_ALL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"^(?:\d+ doctests?, )?(\d+) (?:specs?|tests?), \d+ failures?|^(\d+) Tests \d+ Failures",
-        r"|^DONE (\d+) tests?\b|\bTotal: (\d+), Errors: \d+, Failed:",
-    ))
-    .unwrap()
-});
-static LEFT_OUT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(\d+) (?:skipped|pending|excluded|Ignored)|Skipped: (\d+)").unwrap()
-});
-
-fn is_other_sum(line: &str) -> bool {
+/// A line that says of tests that they passed, as any runner or script may put
+/// it: a number beside `passed` or a word like it (`3 passed, 0 failed`, `Tests
+/// passed: 3`, `3/3 tests passed`, `# PASS: 3`), `All tests passed`, or a sum of
+/// all with none that failed. It shows no more than that something ran, where
+/// nothing else asks for it, so it is read generously. `Some(false)` is a sum
+/// of none, or of tests that were all left out: that outweighs that a runner
+/// was asked for tests.
+fn other_sum(line: &str) -> Option<bool> {
+    if line.len() >= 300 || !GOOD_HINT.is_match(line) {
+        return None;
+    }
+    let lower = line.to_ascii_lowercase();
+    let has = |of: &[&str]| of.iter().any(|w| lower.contains(w));
     let number = |c: regex::Captures<'_>| {
         let n = c.iter().skip(1).flatten().next();
-        n.and_then(|n| n.as_str().parse::<u64>().ok()).unwrap_or(0)
+        n.map_or(0, |n| n.as_str().parse::<u64>().unwrap_or(0))
     };
-    let left_out = || LEFT_OUT.captures_iter(line).map(number).sum();
-    line.len() < 300
-        && (OTHER_SUM.is_match(line)
-            || SUM_OF_ALL
-                .captures(line)
-                .map(number)
-                .is_some_and(|all| all > left_out()))
+    let found = if let Some(all) = OF_ALL.captures(line).map(number) {
+        Some(all > LEFT_OUT.captures_iter(line).map(number).sum())
+    } else if let Some(row) = CYPRESS.captures(line).map(number) {
+        Some(row > 0)
+    } else {
+        let numbers = GOOD_NUMBER.captures_iter(line).map(|c| number(c) > 0);
+        numbers.reduce(|a, b| a || b)
+    };
+    let in_words = || {
+        GOOD_WORDS
+            .is_match(line)
+            .then(|| !has(&["no test", "not all"]))
+    };
+    let found = found
+        .or_else(|| has(&["no tests ran", "no specs found"]).then_some(false))
+        .or_else(in_words)?;
+    let of_tests = has(&["test", "spec", "example", "assert", "scenario"]);
+    let of_others = || OF_OTHERS.is_match(line) || has(&["error", "warning"]) && !has(&["fail"]);
+    (of_tests || !of_others()).then_some(found)
 }
 
 /// What is known of a run beside whether it says that no test ran.
@@ -404,15 +401,14 @@ pub(crate) fn seen(command: &str, root: Option<&Path>, said: &Said) -> (bool, Se
     let asked = asked_for(command, root, said);
     let seen = Seen {
         only_plans: asked.only_plans(),
-        a_test: said.some_ran() || said.other_sum || asked.tests,
+        a_test: said.shows_a_test() || asked.tests && said.other_sum.is_none(),
     };
     (none_ran(&asked, root, said), seen)
 }
 
 /// Whether what is kept of an output shows a test that ran.
 pub(crate) fn shows_a_test(stdout: &str, stderr: &str) -> bool {
-    let said = said(None, stdout, stderr);
-    said.some_ran() || said.other_sum
+    said(None, stdout, stderr).shows_a_test()
 }
 
 /// What `command` asks for in `root`, with what was printed of its scripts.
@@ -1015,7 +1011,8 @@ pattern!(MOCHA_STREAM, r#"^\["end",\{.*"passes": ?(\d+)[,}]"#);
 pattern!(SUITE, r"<testsuites?\b([^>]*)>");
 pattern!(SUITE_TESTS, r#"\btests="(\d+)""#);
 pattern!(SUITE_SKIPPED, r#"\b(?:skipped|disabled)="(\d+)""#);
-pattern!(KARMA, r"^Executed (\d+) of \d+ ");
+// Behind the name of the browser.
+pattern!(KARMA, r"\bExecuted (\d+) of \d+ ");
 pattern!(CUCUMBER, r"^(\d+) scenarios?(?: \((.*)\))?$");
 pattern!(PASSED, r"\b(\d+) passed\b");
 pattern!(BEHAVE, r"^(\d+) scenarios? passed, (\d+) failed");
@@ -1116,6 +1113,40 @@ pattern!(CTEST, r"\d+ tests failed out of (\d+)$");
 pattern!(
     SCALA,
     r"^(?:\[info\] )?Tests: succeeded (\d+), failed (\d+)"
+);
+
+// For `other_sum`.
+pattern!(
+    GOOD_HINT,
+    r"(?i-u)pass|succe|\bok *[:=(]|fail|done \d|\bran\b|tests? run|no specs"
+);
+pattern!(
+    GOOD_NUMBER,
+    r"(?ix)(?: ^|[^\w.%:] )(\d+)(?: (?:/|\ (?:out\ )?of\ )\d+ )?
+        (?: (?:\ (?:unit|total|tests?|specs?|cases?|examples?|assertions?|suites?))+\)? )?
+        \ *(?: pass(?:ed|es|ing)?|succe(?:eded|ssful|ss(?:es)?) )\b
+    | \b(?: (?:pass(?:ed|es|ing)?|succe(?:eded|ssful|ss(?:es)?))(?:\ tests)?|ok\ *[:=(] )
+        [\s:=()\]]*(?: (?:passes|successes|total)[\s=]* )?
+        (\d+)(?: (?:/|\ (?:out\ )?of\ )\d+ )?(?: [^\w.%]|\.?$|\.\  )"
+);
+pattern!(
+    OF_ALL,
+    r"(?i)^(?:\d+ doctests?, )?(\d+) (?:specs?|tests?|examples?),? \d+ failures?|^(?:done|ran:?) (\d+) tests?\b|\b(\d+) tests? run\b|\btotal: (\d+), errors: \d+, failed:"
+);
+pattern!(
+    LEFT_OUT,
+    r"(?i)(\d+) (?:skipped|pending|excluded|ignored)|skipped: (\d+)"
+);
+// Its table; and tox, nox and Nx, which count no tests.
+pattern!(CYPRESS, r"All specs passed!\s+\S+\s+\d+\s+(\d+|-)");
+pattern!(
+    GOOD_WORDS,
+    r"(?i)\btests? (?:have |suite \S+ )?(?:passed|succeeded|successful|ok)\b|^\S+: OK \(\d|\bsession \S+ was successful|\bran target (?:[\w-]+-)?(?:test|e2e)(?::\w+)? for "
+);
+// Of a build, a linter or a scan, unless the line speaks of tests.
+pattern!(
+    OF_OTHERS,
+    r"(?i)\b(?:build|lint\w*|check(?:s|ed)?|files?|links?|tasks?|steps?)\b"
 );
 
 /// Said of a run, or a part of it, in so many words.

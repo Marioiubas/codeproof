@@ -3,8 +3,8 @@
 //! One rule: a file of the project withdraws the credit of a run only where
 //! one key says plainly that nothing is run, and nothing else can say
 //! otherwise unread. These do: `addopts = "--co"` of pytest, `dry-run` of
-//! Mocha and RSpec, and the script `echo ok` of a package. Where a language would have to
-//! be interpreted (a Makefile, a configuration that is a program), or an order
+//! Mocha and RSpec, and the script `echo ok` of a package. Where a language
+//! would have to be interpreted (a Makefile, a configuration that is a program), or an order
 //! of files that overrule each other, nothing is read, and only the output
 //! counts: `docs/EVIDENCE_MODEL.md` lists these limits.
 //!
@@ -132,20 +132,16 @@ pub(crate) fn more_words(name: &str, words: &[Word], place: &Place) -> Vec<Word>
         "pytest" | "py.test" => pytest_words(words, place),
         "mocha" => mocha_words(words, place),
         "rspec" => rspec_words(words, place),
+        "mvn" | "mvnw" if words.iter().all(|w| w.text.starts_with('-')) => default_goals(place),
         "robot" => {
             let mut all = place.var("ROBOT_OPTIONS");
-            all.extend(words.iter().cloned());
-            let files = option_values(&all, "-A", |o| robot_option(o).starts_with("arg"));
-            let texts = files.iter().filter_map(|f| place.read(&place.dir.join(f)));
+            let given = [&all, words].concat();
+            let files = option_values(&given, "-A", |o| robot_option(o).starts_with("arg"));
             // One option in each line.
-            let lines: Vec<Word> = texts
-                .flat_map(|t| t.lines().map(|l| Word::new(l.trim())).collect::<Vec<_>>())
-                .collect();
-            place
-                .var("ROBOT_OPTIONS")
-                .into_iter()
-                .chain(lines)
-                .collect()
+            for text in files.iter().filter_map(|f| place.read(&place.dir.join(f))) {
+                all.extend(text.lines().map(|l| Word::new(l.trim())));
+            }
+            all
         }
         _ => Vec::new(),
     }
@@ -248,9 +244,13 @@ fn mocha_words(words: &[Word], place: &Place) -> Vec<Word> {
     let file = own("--config", "--no-config", &FILES).and_then(|path| {
         let end = path.extension().unwrap_or_default().to_string_lossy();
         match &*end {
-            "js" | "cjs" | "mjs" => None,
+            // What it says is not known, so `package.json` cannot speak for it.
+            "js" | "cjs" | "mjs" => Some(false),
             "yaml" | "yml" => yaml_says(&place.read(&path)?),
-            _ => json_says(&json(&without_comments(&place.read(&path)?))?),
+            _ => {
+                let text = without_comments(&place.read(&path)?);
+                json(&text).map_or_else(|| names_it(&text), |all| json_says(&all))
+            }
         }
     });
     let package = || {
@@ -266,7 +266,7 @@ fn mocha_words(words: &[Word], place: &Place) -> Vec<Word> {
 }
 
 /// The goals of Maven where the command names none.
-pub(crate) fn default_goals(place: &Place) -> Vec<Word> {
+fn default_goals(place: &Place) -> Vec<Word> {
     let pom = place.read(&place.dir.join("pom.xml")).unwrap_or_default();
     let own = pom.split_once("<defaultGoal>").map_or("", |(_, rest)| rest);
     words_of(own.split_once('<').map_or("", |(goals, _)| goals))
@@ -286,6 +286,12 @@ fn json_says(of: &serde_json::Value) -> Option<bool> {
     })
 }
 
+/// Whether a text that cannot be read holds the option: then it is taken to be
+/// set, as no run can be shown to be one.
+fn names_it(text: &str) -> Option<bool> {
+    (text.contains("dry-run") || text.contains("dryRun")).then_some(true)
+}
+
 /// The text without `/* … */` and `// …`, except in strings.
 fn without_comments(text: &str) -> String {
     static PART: LazyLock<Regex> = LazyLock::new(|| {
@@ -299,20 +305,21 @@ fn without_comments(text: &str) -> String {
 }
 
 /// What a YAML file says of `dry-run`, as a key of the whole: one that stands
-/// as far in as the first. A map in `{…}`, merges and aliases are not read.
+/// as far in as the first. A map in `{…}`, merges and aliases are not read: see
+/// [`names_it`].
 fn yaml_says(text: &str) -> Option<bool> {
     let text = text.trim_start_matches('\u{feff}');
     let lines = text.lines().map(|l| {
-        let end = if l.trim_start().starts_with('#') {
-            0
-        } else {
-            l.find(" #").unwrap_or(l.len())
-        };
-        l[..end].trim_end()
+        let mut marks = l.match_indices('#').map(|(i, _)| &l[..i]);
+        let comment = marks.find(|b| b.is_empty() || b.ends_with([' ', '\t']));
+        comment.unwrap_or(l).trim_end()
     });
     let mut lines = lines.filter(|l| !l.is_empty() && *l != "---" && !l.starts_with('%'));
     let far = |l: &str| l.len() - l.trim_start().len();
     let bare = |s: &str| s.trim().trim_matches(['"', '\'']).to_string();
+    if text.contains("<<:") || text.trim_start().starts_with('{') {
+        return names_it(text);
+    }
     let mut first = None;
     while let Some(line) = lines.next() {
         if far(line) != *first.get_or_insert(far(line)) {
@@ -327,8 +334,15 @@ fn yaml_says(text: &str) -> Option<bool> {
             } else {
                 value
             };
-            let value = bare(value.trim().trim_start_matches("!!bool "));
-            return Some(matches!(value.as_str(), "true" | "True" | "TRUE"));
+            let value = value.trim();
+            // `!!bool true`, `&name true`
+            let value = match value.split_once(' ') {
+                Some((mark, value)) if mark.starts_with(['!', '&']) => value,
+                _ => value,
+            };
+            return Some(
+                value.starts_with('*') || matches!(&*bare(value), "true" | "True" | "TRUE" | "1"),
+            );
         }
     }
     None

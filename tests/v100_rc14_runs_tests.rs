@@ -198,7 +198,7 @@ fn check_some_plans(cases: &[Case<'_>]) {
             ("tests/test_pay.py", TEST_PY),
         ]);
         for bin in [
-            "pytest", "mocha", "rspec", "robot", "mvn", "gradle", "ginkgo",
+            "pytest", "mocha", "rspec", "robot", "mvn", "gradle", "ginkgo", "go", "bundle",
         ] {
             d.write(&format!("bin/{bin}"), RUNS);
             d.write(&format!("bin/{bin}.xml"), &pytest_xml(COUNTS_1, CASE));
@@ -309,6 +309,26 @@ fn the_options_of_a_runner_are_read_as_it_reads_them() {
         ),
         ("ginkgo --dry-run ./...", &[], NO),
         ("ginkgo ./...", &[], YES),
+        ("go test ./... -ginkgo.dry-run=true", &[], NO),
+        ("go test ./... -ginkgo.dry-run=false", &[], YES),
+        // A file that cannot be read and holds the word; and one of which
+        // nothing can be said, so that no other speaks for it.
+        ("mocha", &json("{\"dry-run\": true,}"), NO),
+        ("mocha", &json("{\"ui\": \"bdd\",}"), YES),
+        ("mocha", &yaml("ui: \"a #b\"\ndry-run: &a true\t# c\n"), NO),
+        ("mocha", &yaml("{ui: bdd, dry-run: true}\n"), NO),
+        ("mocha", &yaml("dry-run: &a false\n"), YES),
+        (
+            "mocha",
+            &[
+                (".mocharc.js", "module.exports = {};\n"),
+                ("package.json", "{\"mocha\": {\"dry-run\": true}}"),
+            ],
+            YES,
+        ),
+        // What an option takes is none.
+        ("mocha --fgrep \"--dry-run\"", &[], YES),
+        ("robot --test \"--dryrun\" tests", &[], YES),
         // pytest takes no short forms.
         (
             "pytest",
@@ -322,6 +342,29 @@ fn the_options_of_a_runner_are_read_as_it_reads_them() {
         ),
     ];
     check_plans(cases);
+}
+
+// A command that only prepares the run hid that nothing ran: `bundle install`
+// before RSpec with `--dry-run` in `.rspec` gave `tested`.
+// @req(CP-80)
+#[test]
+fn what_prepares_a_run_does_not_hide_that_it_only_plans() {
+    let dry: &[(&str, &str)] = &[(".rspec", "--dry-run\n")];
+    let mut cases: Vec<Case<'_>> = Vec::new();
+    for command in [
+        "bundle install && bundle exec rspec",
+        "if [ -f pay.py ]; then rspec; fi",
+        "if test -f pay.py; then bundle install; rspec; else false; fi",
+        "mkdir -p a && cp pay.py a && export A=1 && rspec",
+        "mvn -q -pl test compile && rspec",
+        "go mod download; rspec",
+    ] {
+        cases.push((command, dry, NO));
+        cases.push((command, &[], YES));
+    }
+    // Of a program that is not known the output decides, and what it wrote.
+    cases.push(("sh bin/bundle && rspec", dry, YES));
+    check_plans(&cases);
 }
 
 // Where the option stands in a file that is not read (a shell script, a
@@ -483,7 +526,7 @@ fn a_project_in_which_nothing_ran_does_not_pass() {
             runs("PATH=\"bin:$PATH\" mvn -q compile", ""),
             "",
             "inconclusive",
-            "shows a test that ran",
+            "for example `3 passed`",
         ),
         // They ran, or a runner that is known to be silent was asked to.
         ("a sum", runs("bin/run", ""), ONE_RAN, "pass", ""),
@@ -592,10 +635,29 @@ fn a_project_in_which_nothing_ran_does_not_pass() {
         ),
         ("Checks: 5 passed\n", "inconclusive"),
         ("Linted 4 files. 4 passed, 0 warnings\n", "inconclusive"),
-        ("✔ 5 passed\n", "inconclusive"),
+        ("4 files, 4 passed\n", "inconclusive"),
+        ("✔ 5 passed\n", "pass"),
         // A script of the project's own.
         ("5 passed\n", "pass"),
+        ("3 passed, 0 failed\n", "pass"),
+        ("Results: 3 passed, 0 failed\n", "pass"),
+        ("Tests passed: 3\n", "pass"),
+        ("3/3 tests passed\n", "pass"),
+        ("All tests passed!\n", "pass"),
+        ("# PASS:  3\n", "pass"),
+        ("Ok:                 3   \n", "pass"),
+        (
+            "[info] Passed: Total 3, Failed 0, Errors 0, Passed 3\n",
+            "pass",
+        ),
+        ("py311: OK (1.20 seconds)\n", "pass"),
+        ("nox > Session tests was successful.\n", "pass"),
         ("0 passed\n", "inconclusive"),
+        ("0 passed, 3 failed\n", "inconclusive"),
+        ("Tests passed: 0\n", "inconclusive"),
+        ("0/3 tests passed\n", "inconclusive"),
+        ("No tests passed\n", "inconclusive"),
+        ("GET /pay 200 ok (12ms)\n", "inconclusive"),
         (
             " NX   Successfully ran target test-types for 3 projects\n",
             "inconclusive",
@@ -653,7 +715,8 @@ fn a_project_in_which_nothing_ran_does_not_pass() {
 
 // A runner that was asked for tests and prints none of them, or not here, was
 // taken for a program that is not known: healthy projects did not pass. What
-// is asked for something else still does not.
+// is asked for something else still does not, and since a second look neither
+// does one that says itself that it ran none.
 // @req(CP-80)
 #[test]
 fn a_quiet_runner_that_is_asked_for_tests_is_believed() {
@@ -682,6 +745,55 @@ fn a_quiet_runner_that_is_asked_for_tests_is_believed() {
         ("mvn -q", pom("verify"), "pass"),
         ("gradlew -q allTests", [("x", String::new())], "pass"),
         ("python -m doctest pay.py", [("x", String::new())], "pass"),
+        ("node --run test > a.log", script("node --test"), "pass"),
+        ("npx tsx --test", [("x", String::new())], "pass"),
+        ("rails test", [("x", String::new())], "pass"),
+        ("hatch test", [("x", String::new())], "pass"),
+        ("cross test", [("x", String::new())], "pass"),
+        ("gotestsum ./...", [("x", String::new())], "pass"),
+        ("mvn -q -pl my-tests test", [("x", String::new())], "pass"),
+        (
+            "gradlew -q connectedAndroidTest",
+            [("x", String::new())],
+            "pass",
+        ),
+        // It says that there was none.
+        (
+            "gotestsum ./...",
+            [("x", "DONE 0 tests in 0.2s\n".to_string())],
+            "inconclusive",
+        ),
+        (
+            "jasmine",
+            [("x", "3 specs, 0 failures, 3 pending specs\n".to_string())],
+            "inconclusive",
+        ),
+        (
+            "jasmine",
+            [("x", "No specs found\n".to_string())],
+            "inconclusive",
+        ),
+        // Another thing is asked of it.
+        ("jasmine init", [("x", String::new())], "inconclusive"),
+        ("make test", [("x", String::new())], "inconclusive"),
+        ("rails version", [("x", String::new())], "inconclusive"),
+        ("node --test -h", [("x", String::new())], "inconclusive"),
+        ("hatch run test", [("x", String::new())], "inconclusive"),
+        (
+            "mvn -q -pl my-tests compile",
+            [("x", String::new())],
+            "inconclusive",
+        ),
+        (
+            "mvn -q -f tests compile",
+            [("x", String::new())],
+            "inconclusive",
+        ),
+        (
+            "gradlew -q assembleAndroidTest",
+            [("x", String::new())],
+            "inconclusive",
+        ),
         ("node build.js", [("x", String::new())], "inconclusive"),
         (
             "node --test --help > a.log",
@@ -711,8 +823,24 @@ fn a_quiet_runner_that_is_asked_for_tests_is_believed() {
             ("pay.py", PAY_PY),
             ("tests/test_pay.py", TEST_PY),
         ]);
-        for bin in ["node", "mvn", "mvnd", "gradlew", "python"] {
-            d.write(&format!("bin/{bin}"), "#!/bin/sh\nexit 0\n");
+        for bin in [
+            "node",
+            "make",
+            "mvn",
+            "mvnd",
+            "gradlew",
+            "python",
+            "npx",
+            "rails",
+            "hatch",
+            "cross",
+            "gotestsum",
+            "jasmine",
+        ] {
+            d.write(
+                &format!("bin/{bin}"),
+                "#!/bin/sh\nif [ -f x ]; then cat x; fi\n",
+            );
         }
         d.write(
             "bin/npm",

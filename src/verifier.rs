@@ -630,7 +630,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
 
 /// Why a run that exited 0 is no evidence where no requirement says what it is
 /// a run of. Converted evidence knows the gate by it.
-pub(crate) const NO_TEST_SEEN: &str = "No test was seen to run: the test command exited 0, and neither its output nor a results file shows a test that ran. Let the runner print its summary, name its results file in `[project] results`, or map the tests to `[[requirements]]`";
+pub(crate) const NO_TEST_SEEN: &str = "No test was seen to run: the test command exited 0, and neither its output nor a results file shows a test that ran. Let it print a summary (for example `3 passed`), name its results file in `[project] results`, or map the tests to `[[requirements]]`";
 
 /// Whether a report has that gate, for one who says how its run ended.
 pub(crate) fn saw_no_test(report: &VerificationReport) -> bool {
@@ -2573,7 +2573,7 @@ fn evaluate_thresholds(
             let mut gate = "Baseline test command exited 0 but executed 0 tests".to_string();
             if let Some(tr) = test_run {
                 if tr.failures.seen.only_plans {
-                    gate.push_str(": every part of it only lists or plans them, by its options or by those in its configuration (`--co`, `--setup-only`, `--dry-run`). Take that option out");
+                    gate.push_str(": every part of it only lists or plans them, or prints its help, as it is given or as its configuration has it (`--co`, `--setup-only`, `--dry-run`, `--help`). Let it run the tests");
                 }
                 if !tr.refused_results.is_empty() {
                     let why = tr.refused_results.join("; ");
