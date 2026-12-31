@@ -1692,6 +1692,9 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
         EvalCommand::Agent(a) => {
             let contracts = agent::AgentContracts::load(&a.contracts)?;
             let traces = agent::load_traces(&a.traces)?;
+            for n in &traces.notes {
+                note!("note: {n}");
+            }
             let report = agent::evaluate_agent(&contracts, &traces)?;
             finish(&report, a.output.as_deref())
         }
