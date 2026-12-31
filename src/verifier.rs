@@ -226,10 +226,9 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let ignored = opts
         .run_tests
         .then(|| crate::analyzer::ignored_sources_note(&root, &config));
-    let mut imported = std::collections::BTreeSet::new();
     let test_run = if opts.run_tests {
         let _span = crate::telemetry::span("verify.tests");
-        run_baseline_tests(&root, &config, &policy, &mut imported)?
+        run_baseline_tests(&root, &config, &policy)?
     } else {
         None
     };
@@ -263,14 +262,8 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         container_rt_label.as_deref(),
         container_img_label.as_deref(),
     );
-    let results = edits.only_written(&root, imported);
-    manifest.input_tree_digest = inputs.map(|i| i.digest(&root, &results));
-    let moved = edits.add_to(
-        &mut manifest,
-        &root,
-        resolved_config_path.as_deref(),
-        &results,
-    );
+    manifest.input_tree_digest = inputs.map(|i| i.digest(&root, &config.project.results));
+    let moved = edits.add_to(&mut manifest, &root, resolved_config_path.as_deref());
 
     let mut unmeasured = Vec::new();
     let loaded_coverage = if let Some(ref p) = opts.coverage_path {
@@ -998,7 +991,6 @@ fn run_baseline_tests(
     root: &Path,
     config: &CodeProofConfig,
     policy: &ExecutionPolicy,
-    results: &mut std::collections::BTreeSet<String>,
 ) -> Result<Option<(TestRunSummary, expected::Run)>> {
     let Some(ref cmd) = config.project.test_command else {
         return Ok(None);
@@ -1060,7 +1052,6 @@ fn run_baseline_tests(
     summary.observed_tests =
         crate::results_import::merge(summary.observed_tests.take(), imported.observed);
     summary.refused_results = imported.refused;
-    *results = imported.files;
     // What a build tool did not run again counts against a test only.
     if summary.passed && !summary.failures.cached.is_empty() {
         let cached = std::mem::take(&mut summary.failures.cached);

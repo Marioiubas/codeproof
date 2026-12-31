@@ -36,9 +36,6 @@ pub struct Imported {
     /// A file says that a test passed which it does not list
     /// ([`Parsed::says_some_passed`]).
     pub says_some_passed: bool,
-    /// The files that this run wrote and that were read as results, as paths
-    /// from the root.
-    pub files: BTreeSet<String>,
 }
 
 /// The results files that were there before a run, so that the ones it left
@@ -235,7 +232,6 @@ pub(crate) fn import_of_copy(
         }
         match parsed {
             Some(parsed) => {
-                out.files.insert(rel_s.clone());
                 formats.insert(parsed.format);
                 hints.flaky_in_files += parsed.flaky;
                 out.says_some_passed |= parsed.says_some_passed && parsed.contradiction.is_none();
@@ -761,13 +757,6 @@ pub(crate) fn on_console(text: &str) -> [Option<ObservedTests>; 2] {
         }
     }
     all
-}
-
-/// Whether `rel` is now a file of results in a format that is read here.
-pub(crate) fn is_results_file(root: &Path, rel: &str) -> bool {
-    let read = crate::confined::read_confined(root, &root.join(rel), MAX_RESULTS_BYTES);
-    let text = read.ok().and_then(|bytes| String::from_utf8(bytes).ok());
-    text.is_some_and(|text| parse(&text).is_some())
 }
 
 /// Recognises the format by content and reads it.

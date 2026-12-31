@@ -8,7 +8,6 @@ use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -295,34 +294,16 @@ impl EditsBefore {
         }
     }
 
-    /// Of `imported`, the files that were read as results of the run, those
-    /// that are no input of it: they were as in the commit before it, or git
-    /// does not track them, and they are no source. A pattern of `[project]
-    /// results` alone says nothing: it can name any file (1.0.0-rc.14).
-    pub(crate) fn only_written(
-        &self,
-        root: &Path,
-        mut imported: BTreeSet<String>,
-    ) -> BTreeSet<String> {
-        let below = crate::git::top_and_prefix(root).map_or(String::new(), |(_, below)| below);
-        let edits = self.edits.as_deref().unwrap_or_default();
-        let edited: Vec<_> = edits.iter().map(|(f, _)| f.strip_prefix(&below)).collect();
-        imported.retain(|f| !is_source(f) && !edited.contains(&Some(f)));
-        imported
-    }
-
     /// Adds to `manifest`, made after the run, what was edited before it and
     /// is not any more: the tests saw it, and a script that restores the tree
-    /// at its end hid it (1.0.0-rc.14). `results`, of [`Self::only_written`],
-    /// are left out. If the run left another commit checked out, which is the
-    /// one that `manifest` names, what differs between the two was not in it
-    /// either; that is returned as a limitation.
+    /// at its end hid it (1.0.0-rc.14). If the run left another commit checked
+    /// out, which is the one that `manifest` names, what differs between the
+    /// two was not in it either; that is returned as a limitation.
     pub(crate) fn add_to(
         self,
         manifest: &mut ArtifactManifest,
         root: &Path,
         config_path: Option<&Path>,
-        results: &BTreeSet<String>,
     ) -> Option<String> {
         let after = Self::read(root, config_path).edits;
         let moved = (self.head != manifest.git_commit).then(|| {
@@ -332,12 +313,6 @@ impl EditsBefore {
         });
         let is_in = |list: &[(String, _)], name: &str| list.iter().any(|(f, _)| f == name);
         let edits = self.edits.zip(after).map(|(before, mut after)| {
-            let below = crate::git::top_and_prefix(root).map(|(_, below)| below);
-            let below = below.unwrap_or_default();
-            after.retain(|(f, _)| {
-                let in_project = f.strip_prefix(&below);
-                !in_project.is_some_and(|f| results.contains(f))
-            });
             let gone = before.into_iter().filter(|(f, _)| !is_in(&after, f));
             let gone: Vec<_> = gone.collect();
             after.extend(gone);
@@ -356,20 +331,18 @@ impl EditsBefore {
             manifest.git_dirty = edits.as_ref().map(|_| true);
         }
         (manifest.uncommitted, manifest.uncommitted_digest) = named_edits(edits);
-        let differs = moved.is_some_and(|files| files.is_none_or(|f| !f.is_empty()));
+        let differs = match moved? {
+            Some(files) if files.is_empty() => return None,
+            Some(_) => "what differs between the two counts as uncommitted",
+            None => "which files differ between the two is not known",
+        };
         let name = |c: Option<&str>| c.unwrap_or("no commit").to_string();
-        differs.then(|| {
-            format!(
-                "{HEAD_MOVED}, from {} to {}: the report names the latter, and what differs between the two counts as uncommitted. Let the test script leave HEAD where it is",
-                name(self.head.as_deref()),
-                name(manifest.git_commit.as_deref())
-            )
-        })
+        Some(format!(
+            "{HEAD_MOVED}, from {} to {}: the report names the latter, and {differs}. Let the test script leave HEAD where it is",
+            name(self.head.as_deref()),
+            name(manifest.git_commit.as_deref())
+        ))
     }
-}
-
-fn is_source(name: &str) -> bool {
-    crate::language::Language::from_path(Path::new(name)).is_some()
 }
 
 /// The names of `edits` for a report, and the digest of all of them.
@@ -409,11 +382,9 @@ pub(crate) fn uncommitted_files(root: &Path, config_path: Option<&Path>) -> Opti
             })
     };
     let untracked = crate::git::untracked_files(&top).ok()?;
-    out.extend(
-        untracked
-            .into_iter()
-            .filter(|path| is_source(path) && !excluded(path)),
-    );
+    out.extend(untracked.into_iter().filter(|path| {
+        crate::language::Language::from_path(Path::new(path)).is_some() && !excluded(path)
+    }));
     Some(out)
 }
 
@@ -571,14 +542,17 @@ impl InputsBefore {
         Ok(Self(input_states(root)?))
     }
 
-    /// The [`input_tree_digest`] of then, without those of `results`, of
-    /// [`EditsBefore::only_written`], that are not as they were: what a run
-    /// writes is no input of it, and the next one writes something else.
-    pub(crate) fn digest(&self, root: &Path, results: &BTreeSet<String>) -> String {
+    /// The [`input_tree_digest`] of then, without the files of `[project]
+    /// results` that have been written since: what a run writes is no input
+    /// of it, and the next one writes something else.
+    pub(crate) fn digest(&self, root: &Path, results: &[String]) -> String {
+        let Some(results) = crate::results_import::pattern_set(results, &mut Vec::new()) else {
+            return states_digest(&self.0, |_| true);
+        };
         let is = |name: &[u8]| file_state(&root.join(crate::git::exact_os_string(name)?));
         let written = self.0.iter().filter(|(name, was)| {
             // Only of these is a file read again.
-            results.contains(String::from_utf8_lossy(name).as_ref())
+            results.is_match(String::from_utf8_lossy(name).as_ref())
                 && is(name).as_ref() != Some(was)
         });
         let written: std::collections::HashSet<&[u8]> =
@@ -638,10 +612,6 @@ pub(crate) enum Inputs {
 /// what is left has to be the whole of what was recorded. Files that git does
 /// not track can have been there before the run, and are written later than
 /// those if they came after it: the ones written last are left out first.
-/// So are edited files that git tracks and that hold test results: that the
-/// rest is what was recorded shows that [`InputsBefore::digest`] left them out,
-/// as it does with those that only the run wrote. The configuration here does
-/// not say so: it is part of what is judged.
 pub(crate) fn compare_inputs(root: &Path, recorded: Option<&str>, report: &Path) -> Result<Inputs> {
     use std::collections::{HashMap, HashSet};
     let Some(recorded) = recorded else {
@@ -661,13 +631,7 @@ pub(crate) fn compare_inputs(root: &Path, recorded: Option<&str>, report: &Path)
         .and_then(|(top, prefix)| {
             let files = crate::git::untracked_files(&top).ok()?;
             let here = files.iter().filter_map(|f| f.strip_prefix(&prefix));
-            let mut found: HashSet<Vec<u8>> = here.map(|f| f.as_bytes().to_vec()).collect();
-            let edited = crate::git::tracked_edits(&top).unwrap_or_default();
-            let here = edited.iter().filter_map(|f| f.strip_prefix(&prefix));
-            let is_result =
-                |f: &&str| !is_source(f) && crate::results_import::is_results_file(root, f);
-            found.extend(here.filter(is_result).map(|f| f.as_bytes().to_vec()));
-            Some(found)
+            Some(here.map(|f| f.as_bytes().to_vec()).collect())
         })
         .unwrap_or_default();
     let written = |name: &[u8]| {
@@ -688,7 +652,10 @@ pub(crate) fn compare_inputs(root: &Path, recorded: Option<&str>, report: &Path)
         }
         places.insert(name, last);
     }
-    let source = |name: &[u8]| is_source(&String::from_utf8_lossy(name));
+    let source = |name: &[u8]| {
+        let name = String::from_utf8_lossy(name);
+        crate::language::Language::from_path(Path::new(name.as_ref())).is_some()
+    };
     // How many of the times are left out, and whether source files are too.
     // Each try reads the digests of all files once more.
     let few = (MAX_COMPARED / states.len().max(1)).min(last);

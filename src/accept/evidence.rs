@@ -392,7 +392,9 @@ impl AcceptanceReport {
     /// and that the commit it names does not hold.
     pub fn has_uncommitted(&self) -> bool {
         let scanned = self.scanned.as_ref();
+        let moved = |l: &String| l.starts_with(crate::artifact::HEAD_MOVED);
         scanned.is_some_and(|s| s.uncommitted.as_ref().is_some_and(|u| !u.is_empty()))
+            || self.limitations.iter().any(moved)
     }
 
     pub fn new(subject: Subject, checks: Vec<Check>) -> Self {
