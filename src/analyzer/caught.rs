@@ -6,7 +6,9 @@
 //! where the branch for the error only logs it, or where a variable has the
 //! result and is only used in these ways. What unwraps it, what is no method
 //! of `Result` or `Option`, other code that is given it, and a second variable
-//! that is made of it count as a judge.
+//! that is made of it count as a judge. A result that only a branch or a
+//! closure for the error drops is told of any code, the others only where that
+//! starts no thread of its own.
 
 use super::inert::{callee, logs, named, tail, words};
 use super::node_text;
@@ -70,6 +72,7 @@ pub(super) fn handled<'t>(
         }
         _ => return None,
     };
+    let mut logged = !does.is_empty();
     if !does.into_iter().all(|does| drops(does, source)) {
         return None;
     }
@@ -91,6 +94,9 @@ pub(super) fn handled<'t>(
                 let name = tail(by, source);
                 ended |= name.ends_with("catch_unwind");
                 if name.ends_with("catch_unwind") || STARTS.iter().any(|s| name.ends_with(s)) {
+                    // What a scope starts in there, the scope waits for.
+                    let given = value.child_by_field_name("arguments")?;
+                    (logged || !text(given).contains("spawn")).then_some(())?;
                     break;
                 }
                 let last = name.rsplit(['.', ':']).next().unwrap_or(name);
@@ -99,6 +105,7 @@ pub(super) fn handled<'t>(
                     *one
                 } else {
                     ended |= last == "join";
+                    logged |= matches!(last, "map_err" | "unwrap_or_else");
                     let unwraps = ended && matches!(last, "unwrap" | "expect");
                     (unwraps || words(PASSES).any(|w| w == last)).then_some(())?;
                     let takes = unwraps || words(GIVEN).any(|w| w == last);

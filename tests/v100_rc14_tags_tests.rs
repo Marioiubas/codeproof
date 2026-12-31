@@ -982,6 +982,7 @@ const JUDGED: &[&str] = &[
     r##"let h = std::thread::spawn(|| { assert_eq!(refund(100, 5), 95); }); h.join().unwrap();"##,
     r##"let h = std::thread::spawn(|| { assert_eq!(refund(100, 5), 95); }); while !h.is_finished() {} assert!(h.join().is_ok());"##,
     r##"std::thread::scope(|s| { s.spawn(|| { assert_eq!(refund(100, 5), 95); }); });"##,
+    r##"std::thread::scope(|s| { let _ = s.spawn(|| { s.spawn(|| { assert_eq!(refund(100, 5), 95); }); }).join(); });"##,
     r##"std::thread::scope(|s| { let h = s.spawn(|| { assert_eq!(refund(100, 5), 95); }); });"##,
     r##"let hs: Vec<_> = (0..2).map(|_| std::thread::spawn(|| { assert_eq!(refund(100, 5), 95); })).collect(); for h in hs { h.join().unwrap(); }"##,
     r##"let x: Option<i32> = Some(1); if let Some(n) = x { println!("{n}"); } assert_eq!(refund(1,1), 0);"##,
