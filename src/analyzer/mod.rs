@@ -1973,6 +1973,7 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         unwaited: Vec::new(),
         unread_handlers: Vec::new(),
         rebound: Vec::new(),
+        given: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
         unread_checks: Vec::new(),
@@ -2050,6 +2051,7 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         unwaited: Vec::new(),
         unread_handlers: Vec::new(),
         rebound: Vec::new(),
+        given: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
         unread_checks: Vec::new(),
@@ -3033,7 +3035,7 @@ fn analyze_whole(
 
     let root = tree.root_node();
     use crate::dataflow::helpers;
-    let around = stored::COUNTED.take();
+    let (around, given) = (stored::COUNTED.take(), stored::TOLD.take());
     // Read once for the syntax rules and the data flow.
     match language {
         Language::Rust => {
@@ -3117,6 +3119,7 @@ fn analyze_whole(
     }
     doubt_stored(stored::COUNTED.replace(around), &mut analysis);
     stored::doubt_callers(root, source, language, &mut analysis);
+    analysis.given = stored::TOLD.replace(given);
     // What was read is still reported; what was lost makes the file partial.
     analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests)
         .or_else(|| {

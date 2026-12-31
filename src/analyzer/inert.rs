@@ -77,7 +77,8 @@ pub(crate) struct Inert<'s> {
     pub(super) stores: bool,
     /// Whether one is in code whose failure is given back to who called it.
     pub(super) gives: bool,
-    /// What becomes of what the calls give that were asked about.
+    /// What becomes of what the calls give, or of what the helper is given,
+    /// that were asked about.
     pub(super) given: Reaches,
 }
 
@@ -1045,6 +1046,10 @@ fn is_declaration(kind: &str) -> bool {
 /// `LOG.error`, `this.logger.fatal`, `Timber.e`, `getLogger(X.class).severe`.
 pub(super) fn only_writes(callee: &str) -> bool {
     let callee = callee.trim().trim_end_matches('!');
+    // `raise Exception(e)`, not `logger.exception(e)`
+    if callee == "Exception" {
+        return false;
+    }
     let (receiver, method) = callee.rsplit_once(['.', ':']).unwrap_or(("", callee));
     let method = method.trim().to_ascii_lowercase();
     let method = method.replace('_', "");
@@ -2118,14 +2123,15 @@ impl<'s> Inert<'s> {
         Self::read_with(body, source, family, helpers, in_helper, &HashSet::new())
     }
 
-    /// `giving` are the functions whose calls are followed: see [`Self::given`].
+    /// `giving` are the functions whose calls are followed, or the parameters
+    /// of a helper: see [`Self::given`].
     pub(super) fn read_with(
         body: Node<'s>,
         source: &'s str,
         family: Family,
         helpers: &FileHelpers,
         in_helper: bool,
-        giving: &HashSet<&str>,
+        giving: &HashSet<&'s str>,
     ) -> Self {
         // `t.skip()` ends only the subtest, or nothing, under node:test,
         // tape, tap and AVA.
@@ -2371,9 +2377,10 @@ impl<'s> Inert<'s> {
                 || gone.get(after).is_some_and(|s| p < s.1)
         };
         let at = (family, body.start_byte(), in_helper);
+        let fails = |name: &str| super::stored::fails(helpers, body, source, family, name);
         for g in f.guarded.iter().rev() {
             let lost = |p: usize| is_lost(&gone, p);
-            let reaches = g.reaches(kept::Follow::new(&f, at, &lost));
+            let reaches = g.reaches(kept::Follow::new(source, &f, at, &lost, &fails));
             let imported = g.does == Some(Does::Unread) && reaches > Reaches::Nothing;
             if imported {
                 unread.push(g.code);
@@ -2402,11 +2409,15 @@ impl<'s> Inert<'s> {
             judged.push((g, asked, reaches == Reaches::Given));
         }
         let lost = |p: usize| is_lost(&gone, p);
-        let calls = f.parts.calls(giving).into_iter().take(64);
-        let given = calls
-            .map(|p| kept::Follow::new(&f, at, &lost).given(p))
-            .max();
-        let given = given.unwrap_or(Reaches::Nothing);
+        let follow = || kept::Follow::new(source, &f, at, &lost, &fails);
+        let given = match in_helper {
+            true => follow().parameters(giving),
+            false => {
+                let calls = f.parts.calls(giving).into_iter().take(64);
+                let all = calls.map(|p| follow().given(p));
+                all.max().unwrap_or(Reaches::Nothing)
+            }
+        };
         judged.reverse();
         let dropped: Vec<Span> = judged
             .into_iter()
@@ -2493,8 +2504,15 @@ impl<'s> Inert<'s> {
                 let first = |w: &str| words(WHERE).take(5).any(|k| k == w);
                 read.next().is_some_and(first) && read.all(|w| words(WHERE).any(|k| k == w))
             };
+            // As all that the `else` of the `try` does it is what no error leads to.
+            let no_error = |cond: Span| {
+                let behind = |h: &OnFailure<'_>| source.get(h.span.1..cond.0);
+                let mut behind = found.iter().take(64).filter_map(behind);
+                behind.any(|t| t.len() < SHORT && words(t).eq(["else", "if"]))
+            };
             let first = found.iter().map(|h| h.span.1).min().unwrap_or(usize::MAX);
-            let ifs = f.ifs.iter().take(1024).filter(|(cond, _)| cond.0 >= first);
+            let ifs = f.ifs.iter().take(1024);
+            let ifs = ifs.filter(|(cond, _)| cond.0 >= first && !no_error(*cond));
             for (cond, end) in ifs.filter(asks_where) {
                 let own = |x: &&Failing<'_>| x.within.1 == *end && x.at >= cond.1;
                 let fails = f.fails.iter().take(4096).filter(own);
@@ -3279,7 +3297,7 @@ fn leaves_the_value(call: Node<'_>, source: &str) -> bool {
 }
 
 /// The calls that put what they are given in a list, a map or the like.
-const ADDS: &str = "add append push unshift set put extend appendleft insert addall addlast addfirst setdefault computeifabsent getorput";
+const ADDS: &str = "add append push unshift set put extend appendleft insert addall addlast addfirst addsuppressed setdefault computeifabsent getorput";
 
 /// The variable, field, counter or list that a statement or a call gives
 /// another value or one more, and what that is.
@@ -3305,7 +3323,8 @@ fn stored<'t>(n: Node<'t>, source: &str) -> Option<(Node<'t>, Option<Node<'t>>)>
         let name = words(tail(c, source)).last()?;
         let adds = words(ADDS).any(|w| w.eq_ignore_ascii_case(name));
         if !adds && !name.contains("ncrement") {
-            return None;
+            // `errors.forEach(all::addSuppressed)`
+            return kept::added_to(n, source).map(|to| (to, None));
         }
         let on = n.child_by_field_name("object");
         let on = on.or_else(|| n.child_by_field_name("receiver"));

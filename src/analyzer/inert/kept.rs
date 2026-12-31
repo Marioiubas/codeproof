@@ -8,8 +8,11 @@
 //! - an assertion, a `throw` or a call that fails by what it is given, around
 //!   that place, or something in the statement that always fails (`fail()`, an
 //!   exit that is not zero): the assertion earns full credit;
-//! - a call of a function that is not known there: that cannot be told, and the
-//!   test earns no more than `traced`;
+//! - a function of the same file that is given it and fails by it, in the same
+//!   sense: full credit as well;
+//! - another function that is given it, called there or named for something else
+//!   to call (`errors.forEach(this::report)`): that cannot be told, and the test
+//!   earns no more than `traced`;
 //! - else what the statement gives a value to is followed in the same way, and
 //!   so is the function that gives it back;
 //! - nothing of this, so that it is only printed, logged, counted or left: the
@@ -42,6 +45,15 @@ struct Part {
     own: usize,
 }
 
+/// A call of `name`, or one that runs it.
+struct Call<'t> {
+    span: Span,
+    line: usize,
+    name: &'t str,
+    /// It is known to do nothing with a failure.
+    known: bool,
+}
+
 /// What the walk notes for [`Follow`], in document order.
 #[derive(Default)]
 pub(super) struct Parts<'t> {
@@ -50,8 +62,8 @@ pub(super) struct Parts<'t> {
     open: Vec<usize>,
     /// Calls that end the run as failed: `sys.exit(1)`.
     exits: Vec<usize>,
-    /// Calls that do not ask, by the name, and whether what they do is known.
-    calls: Vec<(usize, &'t str, bool)>,
+    /// Calls that do not ask.
+    calls: Vec<Call<'t>>,
     /// Where a function gives a value back, and where that function starts.
     gives: Vec<(usize, usize)>,
     /// The bodies of closures that are an expression, and those.
@@ -69,7 +81,9 @@ pub(super) struct Parts<'t> {
 
 /// Calls that only make a value of what they are given or are called on, or run
 /// a function for each part of it.
-const PLAIN: &str = "len str repr list tuple set dict frozenset sorted reversed sum min max any all bool int float format join map filter zip enumerate range iter isinstance type getattr dumps stringify keys values entries items string boolean number array from isarray isempty isnotempty isblank isnotblank empty size count length tostring tolist totypedarray toarray jointostring stream collect joining foreach each filternotnull flatmap mapnotnull trim strip lower upper replace split first last get at slice concat includes contains indexof some every reduce sort reverse find of aslist valueof getmessage getclass getname getsimplename append extend copy then catch finally allsettled resolve now time strftime isoformat runcatching getornull exceptionornull pop popleft appendleft let also apply run with oneach catch_unwind spawn unwrap_or unwrap_or_else unwrap_or_default map_err is_err is_ok err";
+const PLAIN: &str = "len str repr list tuple set dict frozenset sorted reversed sum min max any all bool int float format join map filter zip enumerate range iter isinstance type getattr dumps stringify keys values entries items string boolean number array from isarray isempty isnotempty isblank isnotblank empty size count length tostring tolist totypedarray toarray jointostring stream collect joining foreach each filternotnull flatmap mapnotnull trim strip lower upper replace split first last get at slice concat includes contains indexof some every reduce sort reverse find of aslist valueof getmessage getclass getname getsimplename append extend copy then catch finally allsettled resolve now time strftime isoformat runcatching getornull exceptionornull pop popleft appendleft let also apply run with oneach catch_unwind spawn unwrap_or unwrap_or_else unwrap_or_default map_err is_err is_ok err isnull nonnull";
+/// Those of them that run a function they are given by its name.
+const RUNS: &str = "map filter foreach each flatmap mapnotnull some every reduce then catch finally let also apply run with oneach ifpresent";
 /// Those that fail by what they are given.
 const ASKS: &str = "done next cb callback exit _exit exitprocess abort panic flunk iferror unreachable resume_unwind raise throw rethrow reject skip skiptest should verify expect checkstate checkargument checkthat adderror addfailure completeexceptionally unwrap";
 /// Those of Kotlin.
@@ -152,6 +166,48 @@ pub(super) fn asks(n: Node<'_>, name: &str, r: &Reader<'_, '_>, voice: &Voice) -
         || r.helpers.asserts_at(name, n)
 }
 
+/// The functions that a call runs and is given by their names: `this::report`,
+/// `rethrow`.
+fn handed<'t>(n: Node<'t>, source: &str) -> Vec<Node<'t>> {
+    let last = called(n, source).map(last_of).unwrap_or_default();
+    if !words(RUNS).any(|w| w == last) {
+        return Vec::new();
+    }
+    let lists = [
+        "argument_list",
+        "arguments",
+        "call_suffix",
+        "value_arguments",
+    ];
+    let list = |n| named(n).into_iter().find(|c| lists.contains(&c.kind()));
+    let all = list(n).map(|l| named(list(l).unwrap_or(l)));
+    let is_name = |a: &Node<'_>| {
+        short(*a, source).is_some_and(|t| {
+            t.starts_with(|c: char| c.is_alphabetic() || "_$:".contains(c))
+                && t.chars().all(|c| c.is_alphanumeric() || "_$.:".contains(c))
+        })
+    };
+    // `map(str, errors)`: Python has what it goes through behind it.
+    let most = if n.kind() == "call" { 1 } else { 2 };
+    let all = all.unwrap_or_default().into_iter().take(most);
+    all.filter(is_name).collect()
+}
+
+fn adds(name: &str) -> bool {
+    let last = last_of(name);
+    words(ADDS).any(|w| w == last)
+}
+
+/// `all` of `errors.forEach(all::addSuppressed)`.
+pub(super) fn added_to<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let mut all = handed(n, source).into_iter();
+    let mut to = all.find(|a| adds(node_text(*a, source)))?;
+    while node_text(to, source).contains("::") {
+        to = to.named_child(0)?;
+    }
+    Some(to)
+}
+
 /// Where the text starts that an assertion only shows when it fails.
 pub(super) fn message(n: Node<'_>, source: &str) -> Option<usize> {
     if n.kind() == "assert_statement" {
@@ -217,6 +273,7 @@ impl<'t> Parts<'t> {
         let mut asked = match kind {
             "throw_statement" | "throw_expression" | "raise_statement" | "assert_statement"
             | "retry" => true,
+            "jump_expression" => node_text(n, source).starts_with("throw"),
             "infix_expression" => {
                 (n.child(1)).is_some_and(|o| node_text(o, source).starts_with("should"))
             }
@@ -234,9 +291,22 @@ impl<'t> Parts<'t> {
                 self.exits.push(start);
             }
             let empty = (r.helpers.verdict(n)).is_some_and(|v| !v.fails && !v.asserts);
-            let plain = words(PLAIN).any(|w| w == last) || stored(n, source).is_some();
+            let is = |all: &str, last: &str| words(all).any(|w| w == last);
+            let plain = is(PLAIN, &last) || stored(n, source).is_some();
+            let given = handed(n, source).into_iter().map(|a| node_text(a, source));
+            let given = given
+                .filter(|name| !only_writes(name) && !is(PLAIN, &last_of(name)) && !adds(name));
+            let given: Vec<&str> = given.collect();
+            asked |= given.iter().any(|name| asks(n, name, r, voice));
             if !asked {
-                self.calls.push((start, name, empty || plain || zero));
+                let own = (name, empty || plain || zero);
+                let all = given.iter().map(|name| (*name, false)).chain([own]);
+                self.calls.extend(all.map(|(name, known)| Call {
+                    span: span(n),
+                    line: n.start_position().row + 1,
+                    name,
+                    known,
+                }));
             }
         } else if kind.contains("assignment")
             && let Some(to) = n.child_by_field_name("left")
@@ -283,11 +353,12 @@ impl<'t> Parts<'t> {
 
     /// Where what gives a failure back, by the names in `giving`, is called.
     pub(super) fn calls(&self, giving: &HashSet<&str>) -> Vec<usize> {
-        let of = self
-            .calls
-            .iter()
-            .filter(|(_, name, _)| words(name).last().is_some_and(|name| giving.contains(name)));
-        of.map(|(at, ..)| *at).collect()
+        let of = self.calls.iter().filter(|c| {
+            words(c.name)
+                .last()
+                .is_some_and(|name| giving.contains(name))
+        });
+        of.map(|c| c.span.0).collect()
     }
 
     /// The innermost part around what is at `p`.
@@ -313,6 +384,7 @@ fn of<T>(all: &[T], within: Span, but: Span, at: impl Fn(&T) -> usize) -> impl I
 
 /// Follows a failure from the handler that caught it.
 pub(super) struct Follow<'f, 't> {
+    source: &'t str,
     found: &'f Found<'t>,
     family: Family,
     /// Where the function starts that is read, and whether it is a helper: who
@@ -322,6 +394,8 @@ pub(super) struct Follow<'f, 't> {
     /// Whether nothing comes of what is there: it never runs, or its own
     /// failure is lost.
     lost: &'f dyn Fn(usize) -> bool,
+    /// Whether a function of the file fails by what it is given.
+    fails: &'f dyn Fn(&str) -> bool,
     /// The variables still to follow, from where to where, and the places.
     names: Vec<(&'t str, usize, usize)>,
     places: Vec<usize>,
@@ -329,16 +403,20 @@ pub(super) struct Follow<'f, 't> {
 
 impl<'f, 't> Follow<'f, 't> {
     pub(super) fn new(
+        source: &'t str,
         found: &'f Found<'t>,
         (family, top, in_helper): (Family, usize, bool),
         lost: &'f dyn Fn(usize) -> bool,
+        fails: &'f dyn Fn(&str) -> bool,
     ) -> Self {
         Self {
+            source,
             found,
             family,
             top,
             in_helper,
             lost,
+            fails,
             names: Vec::new(),
             places: Vec::new(),
         }
@@ -380,6 +458,12 @@ impl<'f, 't> Follow<'f, 't> {
     pub(super) fn given(mut self, p: usize) -> Reaches {
         self.places.push(p);
         self.run(Reaches::Nothing, NONE, (p, p + 1), usize::MAX).0
+    }
+
+    /// Follows what a function is given by `names`, wherever it reads them.
+    pub(super) fn parameters(mut self, names: &HashSet<&'t str>) -> Reaches {
+        self.names.extend(names.iter().map(|n| (*n, 0, usize::MAX)));
+        self.run(Reaches::Nothing, NONE, NONE, usize::MAX).0
     }
 
     /// Follows the names and the places, and says whether there was any.
@@ -432,11 +516,20 @@ impl<'f, 't> Follow<'f, 't> {
             return Reaches::Test;
         }
         // `report()`, where that is what is followed.
-        let mut unknown = of(&parts.calls, s, but, |x| x.0).filter(|x| !x.2);
-        let mut best = match unknown.any(|(at, name, _)| *at != p || name.contains('.')) {
-            true => Reaches::CannotTell,
-            false => Reaches::Nothing,
-        };
+        let mut best = Reaches::Nothing;
+        let unknown = of(&parts.calls, s, but, |x| x.span.0).filter(|x| !x.known);
+        for c in unknown.take(FAR) {
+            if place(c.name, self.source) == p && !c.name.contains('.') {
+                continue;
+            }
+            let given = c.span.0 <= p && p < c.span.1;
+            if given && !(self.lost)(c.span.0) && (self.fails)(c.name) {
+                return Reaches::Test;
+            }
+            super::super::stored::TOLD
+                .with_borrow_mut(|all| all.push((c.line, c.name.to_string())));
+            best = Reaches::CannotTell;
+        }
         for x in of(&f.stores, s, but, |x| x.at).take(FAR) {
             match x.of {
                 // What the handler gives a field is asked for by its name.

@@ -28,6 +28,8 @@ thread_local! {
     /// and whether its failure is only stored; and those that do not since it
     /// is caught and goes no further.
     pub(super) static COUNTED: RefCell<Vec<(usize, Option<bool>)>> = const { RefCell::new(Vec::new()) };
+    /// The functions, not known, that a failure is given to, and where.
+    pub(super) static TOLD: RefCell<Vec<(usize, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Whether a call is given what runs after the test.
@@ -95,6 +97,55 @@ fn read(root: Node<'_>, source: &str, family: Family) -> HashSet<String> {
     words.chain(fixtures).collect()
 }
 
+fn root_of(body: Node<'_>) -> Option<Node<'_>> {
+    let mut around = std::iter::successors(Some(body), |n| n.parent()).take(512);
+    around.find(|n| n.parent().is_none())
+}
+
+/// Whether the function `name` of the file of `body` fails by what it is given
+/// (`inert/kept.rs`): each that has the name does.
+pub(super) fn fails(
+    helpers: &FileHelpers,
+    body: Node<'_>,
+    source: &str,
+    family: Family,
+    name: &str,
+) -> bool {
+    let own = name.trim_start_matches("::");
+    let own = ["this.", "self.", "cls.", "this::"]
+        .iter()
+        .find_map(|p| own.strip_prefix(p))
+        .unwrap_or(own);
+    let all = helpers.failing.get_or_init(|| {
+        // Of a function that one of them calls in turn nothing is said.
+        let none = FileHelpers::default();
+        let _ = (
+            none.names.set(HashSet::new()),
+            none.failing.set(HashSet::new()),
+        );
+        let (mut all, mut other) = (HashSet::new(), HashSet::new());
+        let Some(root) = root_of(body) else {
+            return all;
+        };
+        // One in a test counts too, but not one that is in many others.
+        preorder_with(root, 0, |n, &around| {
+            let (Some(name), Some(body)) = (n.child_by_field_name("name"), body_in(n, source))
+            else {
+                return Some(around);
+            };
+            let head = source.get(name.end_byte()..body.start_byte()).unwrap_or("");
+            let given = words(head).collect();
+            let read = Inert::read_with(body, source, family, &none, true, &given);
+            let fails = read.given == Reaches::Test;
+            let of = if fails { &mut all } else { &mut other };
+            of.insert(node_text(name, source).to_string());
+            (around < 2).then_some(around + 1)
+        });
+        &all - &other
+    });
+    all.contains(own)
+}
+
 /// Whether a hook names what `body` stores in `name`, a field of `of`, or that
 /// is given to the test by a fixture of another file. `names` are those of the
 /// file, read when a test first needs them.
@@ -106,9 +157,8 @@ pub(super) fn asked(
     (of, name): (Option<&str>, &str),
 ) -> bool {
     if names.get().is_none() {
-        let mut around = std::iter::successors(Some(body), |n| n.parent()).take(512);
         // One that is deeper has no hook that is known.
-        let Some(root) = around.find(|n| n.parent().is_none()) else {
+        let Some(root) = root_of(body) else {
             return false;
         };
         let _ = names.set(read(root, source, family));
@@ -158,14 +208,11 @@ pub(super) fn doubt_callers(
     let helpers = FileHelpers::default();
     let (mut storing, mut giving, mut found) = (HashSet::new(), HashSet::new(), Vec::new());
     preorder_with(root, (), |n, ()| {
-        let made = n.child_by_field_name("value");
-        let made = made.filter(|v| is_closure(*v, source));
         let is_test = lines.contains(&(n.start_position().row + 1));
         let body = match n.kind() {
-            kind if is_function(kind) => body_of(n),
             // `it("adds", () => { … })`
             "call_expression" if is_test => closure_in(n, source),
-            _ => made.and_then(body_of),
+            _ => body_in(n, source),
         };
         let Some(body) = body else { return Some(()) };
         if is_test {
@@ -204,6 +251,20 @@ pub(super) fn doubt_callers(
             analysis.rebound.push((t.line, 0));
         }
     }
+}
+
+/// What a function, or a variable that is one, runs.
+fn body_in<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let made = || {
+        n.child_by_field_name("value")
+            .filter(|v| is_closure(*v, source))
+    };
+    let of = if is_function(n.kind()) {
+        Some(n)
+    } else {
+        made()
+    };
+    of.and_then(body_of)
 }
 
 /// What a function runs. Kotlin's grammar does not name it.

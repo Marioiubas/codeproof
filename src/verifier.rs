@@ -181,6 +181,9 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         of.collect::<Vec<_>>()
     };
     let rebound = analyses.iter().flat_map(of).collect();
+    let given = (analyses.iter().filter(|a| !a.given.is_empty()))
+        .map(|a| (a.path.clone(), a.given.clone()))
+        .collect();
     let of = |a: &crate::model::FileAnalysis| {
         let tags = a.loose_tags.clone().into_iter();
         tags.map(|t| (a.path.clone(), t)).collect::<Vec<_>>()
@@ -473,6 +476,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             by_keyword,
             unsure_output,
             rebound,
+            given,
             unread_checks,
             loose,
             focuses,
@@ -1379,6 +1383,8 @@ struct Beside<'a> {
     /// The tests that may not be what runs under their name, and the line that
     /// may give it another meaning.
     rebound: BTreeMap<(String, usize), usize>,
+    /// The functions, not known, that a caught failure is given to, by file.
+    given: BTreeMap<String, Vec<(usize, String)>>,
     unread_checks: BTreeSet<(String, usize)>,
     /// The tags that bind to no test, by their files.
     loose: Vec<(String, crate::analyzer::LooseTag)>,
@@ -2212,8 +2218,19 @@ fn evaluate_single_requirement(
         }
         let by = beside.rebound.get(&(t.file.clone(), t.line));
         if by == Some(&0) {
+            let mut given = beside.given.get(&t.file).into_iter().flatten();
+            let to = given.find(|(at, _)| (t.line..=t.end_line).contains(at));
+            let to = to.map_or(
+                "a hook that runs after the test, or a fixture,".into(),
+                |(_, to)| {
+                    format!(
+                        "`{}`, which is not known here,",
+                        crate::analyzer::clip_chars(to, 60)
+                    )
+                },
+            );
             limitations.push(format!(
-                "{} ({}:{}) only stores that it failed. What a hook that runs after the test, a fixture, or the test itself does with that is not judged, so a result of the test earns no more than the evidence level `traced`. Raise the error again where it is caught.",
+                "{} ({}:{}) only stores that it failed. What {to} does with that is not judged, so a result of the test earns no more than the evidence level `traced`. Raise the error again where it is caught, or assert in the test on what it stores.",
                 t.name, t.file, t.line
             ));
         } else if let Some(by) = by {
