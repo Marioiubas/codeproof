@@ -481,7 +481,7 @@ fn a_call_in_an_event_is_one_of_the_run_or_leaves_the_calls_open() {
             // The event says plainly that a tool was called, or may be about
             // one; in one of a model's span it is a call that the model made.
             let says = ["tool_call", "tool.invoked", "gen_ai.tool.call"].contains(event);
-            let want = [if says { Fail } else { Inconclusive }; 2];
+            let want = [if says { Fail } else { Inconclusive }, Inconclusive];
             let read = got == [Fail; 2] && at == "chat";
             assert!(
                 read || got == want,
@@ -530,7 +530,9 @@ fn a_call_in_an_event_is_one_of_the_run_or_leaves_the_calls_open() {
             ),
         ] {
             let (got, why) = run(event, attrs.clone());
-            assert_eq!(got, [want; 2], "{at} {event} {attrs}: {why}");
+            // That a tool is not allowed may be for how the event spells it.
+            let allow = if want == Fail { Inconclusive } else { want };
+            assert_eq!(got, [want, allow], "{at} {event} {attrs}: {why}");
         }
         // On a model's span it is what was said in an earlier turn.
         let want = if at == "chat" { Pass } else { Inconclusive };
@@ -643,6 +645,9 @@ after = "search"
     let pass = [Pass; 5];
     let path = [Pass, Pass, Inconclusive, Pass, Pass];
     let another = [Inconclusive, Inconclusive, Pass, Pass, Pass];
+    // That a tool is not allowed may be for how the event spells it.
+    let called = [Fail, Inconclusive, Pass, Pass, Pass];
+    let unknown = [Pass, Inconclusive, Pass, Pass, Pass];
     let mut cases = vec![
         // One call in more than one event, and all that is not said of it.
         (
@@ -711,15 +716,9 @@ after = "search"
             vec![("tool_call", json!({"tool_name": "read", "call_id": "c3"}))],
             pass,
         ),
-        (write("tool_call"), [Fail, Fail, Pass, Pass, Pass]),
-        (
-            write("tool_execution_started"),
-            [Fail, Fail, Pass, Pass, Pass],
-        ),
-        (
-            but("status", json!("success")),
-            [Fail, Fail, Pass, Pass, Pass],
-        ),
+        (write("tool_call"), called),
+        (write("tool_execution_started"), called),
+        (but("status", json!("success")), called),
         // One that a guardrail stopped, or that was not made yet.
         (but("blocked", json!(true)), another),
         (but("allowed", json!("false")), another),
@@ -739,6 +738,46 @@ after = "search"
         cases.push((given(key, json!({"tool": {"kwargs": outside}})), path));
     }
     cases.push((given("tool.arguments.path", json!("/etc/x")), path));
+    cases.push((given("input.value", text(&outside)), path));
+    // No argument, although a key ends like the name of one.
+    for key in ["code.file.path", "url.path", "log.path", "result.path"] {
+        cases.push((given(key, json!("/etc/x")), pass));
+    }
+    cases.push((given("artifact", text(&outside)), pass));
+    let deep = |path: &str| json!({"path": path, "filter": {"path": "src/**"}});
+    cases.push((given("arguments", deep("/workspace/a")), pass));
+    cases.push((given("arguments", deep("/etc/x")), path));
+    // The recorded tool in another spelling, and another one.
+    for (names, want) in [
+        ("fs-read fsRead mcp_fs_read ReadTool read_tool READ", pass),
+        ("read_file reader readTheRest db-write", unknown),
+    ] {
+        for name in names.split(' ') {
+            cases.push((vec![("tool_call", json!({"tool_name": name}))], want));
+        }
+    }
+    cases.push((vec![("tool_call", json!({"tool_name": "File Read"}))], pass));
+    // A decision against a call, in one word of a convention or in others.
+    for key in ["decision", "policy_decision"] {
+        for (word, want) in [
+            ("reject", pass),
+            ("Denied", pass),
+            ("rejected by a hook", another),
+            ("accept", called),
+        ] {
+            cases.push((but(key, json!(word)), want));
+        }
+    }
+    for event in ["tool.registered", "tool_loaded", "tools.available"] {
+        cases.push((write(event), pass));
+    }
+    // What the tool was called with says nothing of whether it was.
+    cases.push((but("tool.arguments.decision", json!("deny")), called));
+    for key in ["input", "arguments", "text"] {
+        cases.push((but(key, json!("please cancel my request")), called));
+        cases.push((but(key, json!({"mode": "skip_duplicates"})), called));
+    }
+    cases.push((but("reason", json!("cancelled by the user")), another));
     for event in [
         "tool_call.blocked",
         "tool_call.denied",
@@ -917,7 +956,10 @@ fn a_lone_span_without_an_agent_is_no_trial() {
         let of = |i: usize| {
             let mut s = span(1, 0, name, attrs.clone());
             s["traceId"] = format!("u{i}").into();
-            s
+            match name {
+                "failed" => with(s, "exception", json!({"exception.type": "KeyError"})),
+                _ => s,
+            }
         };
         let mut spans = vec![root(), chat()];
         spans.extend((0..4).map(of));
@@ -955,6 +997,12 @@ fn a_lone_span_without_an_agent_is_no_trial() {
             "SELECT",
             json!({"db.system": "pg", "sqlalchemy.model": "User"}),
         ),
+        (
+            "tcp.connect",
+            json!({"net.transport": "ip_tcp", "net.peer.name": "db", "thread.id": 1}),
+        ),
+        ("dns.lookup", json!({"peer.ipv4": "192.0.2.1"})),
+        ("tls.connect", json!({"tls.protocol": "TLSv1.3"})),
     ] {
         let (trials, verdict, why) = alone(name, attrs);
         assert_eq!((trials, verdict), (1, Inconclusive), "{name}: {why}");
@@ -966,6 +1014,14 @@ fn a_lone_span_without_an_agent_is_no_trial() {
     // What is no request may be a run, and so may be a request that failed.
     for (name, attrs) in [
         ("cron", json!({})),
+        ("startup", json!({})),
+        ("fs readFileSync", json!({})),
+        ("tcp.connect", json!({"net.peer.name": "db", "job": "x"})),
+        (
+            "tcp.connect",
+            json!({"net.peer.name": "db", "http.status_code": 503}),
+        ),
+        ("failed", json!({"code.function.name": "main"})),
         ("run", json!({"job": "x"})),
         ("LangGraph", json!({"exception.type": "KeyError"})),
         ("chat", json!({"model": "m"})),
@@ -1040,12 +1096,22 @@ fn a_trial_that_failed_before_its_first_step_is_not_dropped() {
         let [a, b] = [&direct, &eval(dir.path(), contracts, &lines)].map(|r| {
             let trials = check(r, "done").measurements["trials"] as usize;
             let of = ["done", "forbid"].map(|id| check(r, id));
+            // The gate shows the first reason only.
+            for c in of {
+                let at = c.reasons.iter().position(|r| r.contains("crew.kickoff"));
+                let first = c.verdict != Fail;
+                assert!(at.is_none_or(|at| (at == 0) == first), "{:?}", c.reasons);
+            }
             (trials, of.map(|c| (c.verdict, c.reasons.join(" "))))
         });
         assert_eq!(a, b);
         a
     };
-    let good = || vec![top("run"), chat()];
+    let good = || {
+        let mut health = span(1, 0, "GET /health", json!({"http.method": "GET"}));
+        health["traceId"] = "h".into();
+        vec![top("run"), chat(), health]
+    };
     // Called what the others are, it is one of them.
     let (n, [(done, _), (forbid, _)]) = run(good(), Some(("run", 0)));
     assert_eq!((n, done, forbid), (2, Fail, Pass));
@@ -1070,7 +1136,7 @@ fn a_trial_that_failed_before_its_first_step_is_not_dropped() {
     assert!(
         checks
             .iter()
-            .all(|(v, why)| *v == Pass && !why.contains("one span")),
+            .all(|(v, why)| *v == Pass && !why.contains("first step")),
         "{checks:?}"
     );
 }

@@ -23,9 +23,10 @@
 //!   it asks a call. One without the name of a tool leaves the calls
 //!   incomplete only if the run has none, or none with its id.
 //! - **A trace of one span** without a sign of an agent or a model is no run,
-//!   unless it is called what the root of one is. A request or a query that
-//!   did not fail is left out; anything else may be a run that failed before
-//!   its first step, and leaves every check open. [`LeftOut`] counts them.
+//!   unless it is called what the root of one is. A request, a query
+//!   or a connection that did not fail is left out; anything else may be a run
+//!   that failed before its first step, and leaves every check open.
+//!   [`LeftOut`] counts them.
 //! - **Arguments** that are not recorded, or are in a form that is not
 //!   understood, are never written as `{}`: the call gets `args_unread`
 //!   with the reason, which makes contracts about them inconclusive.
@@ -675,10 +676,7 @@ fn unknown_call(sp: &Span, recorded: &Recorded, over: &HashSet<&str>) -> Option<
     if let Some(Value::Array(tools)) = sp.attrs.get("tools")
         && sp.name.starts_with("running")
     {
-        let missing = tools
-            .iter()
-            .map(text_of)
-            .find(|t| recorded.tool(t).is_none())?;
+        let missing = tools.iter().map(text_of).find(|t| !recorded.has(t))?;
         return Some(format!(
             "span {:?} lists {missing}, which has no span of its own",
             sp.name
@@ -699,7 +697,7 @@ fn unknown_call(sp: &Span, recorded: &Recorded, over: &HashSet<&str>) -> Option<
     }
     let by_name = read::call_in_name(&sp.name);
     let mut names = read::unknown_tools(sp);
-    names.retain(|(_, n)| recorded.tool(n).is_none());
+    names.retain(|(_, n)| !recorded.has(n));
     let key = names.pop().map(|(k, n)| (format!("`{k}`"), n));
     // A step of the program may be called `call_tools`, or `ToolCall.plan`.
     let step = read::has_kind(sp);
@@ -707,8 +705,7 @@ fn unknown_call(sp: &Span, recorded: &Recorded, over: &HashSet<&str>) -> Option<
         let before = sp.name.strip_suffix(n.as_str()).unwrap_or_default();
         by_name.is_some() && before.ends_with([':', ' '])
     };
-    let own =
-        read::beside_word(&sp.name).filter(|n| recorded.tool(n).is_none() && (!step || apart(n)));
+    let own = read::beside_word(&sp.name).filter(|n| !recorded.has(n) && (!step || apart(n)));
     if let Some((place, name)) = key.or(own.map(|n| ("its name".into(), n))) {
         return Some(format!(
             "span {:?} names the tool {name} in {place}, which this importer does not know",
@@ -724,13 +721,21 @@ fn unknown_call(sp: &Span, recorded: &Recorded, over: &HashSet<&str>) -> Option<
 /// Signs of calls, and why the calls of a run are incomplete.
 type Told = (Vec<Perhaps>, Option<String>);
 
+type Args = BTreeMap<String, Vec<Value>>;
+
 /// What the events of `group` say of tools that were called. One that does not
 /// say of which leaves the calls incomplete, if it is none of the recorded
 /// ones for certain. `loose`: they are log records that belong to no trace, so
 /// that any run may have made the call and none has for certain.
 fn told(group: &[Span], said: &[Read], loose: bool, recorded: &Recorded) -> Told {
     let (mut out, mut why) = (Vec::new(), None);
-    let mut add = |from: &str, name: String, id: &str, called: bool, args| {
+    let mut add = |from: &str, name: String, id: &str, called: bool, args: Args| {
+        // What a recorded call had is nothing new.
+        let new = |(k, mut all): (String, Vec<Value>)| {
+            all.retain(|v| !recorded.had(&name, &k, v));
+            (!all.is_empty()).then_some((k, all))
+        };
+        let args = args.into_iter().filter_map(new).collect();
         out.push(Perhaps {
             from: from.to_string(),
             called: called && !loose,
@@ -747,8 +752,8 @@ fn told(group: &[Span], said: &[Read], loose: bool, recorded: &Recorded) -> Told
             why = said.unreadable.clone();
         }
         for c in &said.told {
-            let mut args = BTreeMap::new();
-            read::values("", &c.args, &mut args);
+            let mut args = Args::new();
+            read::values("arguments", &c.args, &mut args);
             let from = format!("an event of {place}");
             add(&from, c.name.clone(), &c.id, false, args);
         }
@@ -762,7 +767,7 @@ fn told(group: &[Span], said: &[Read], loose: bool, recorded: &Recorded) -> Told
                     "{from} shows a tool call and not of which tool: record each call as a span with `gen_ai.tool.name`"
                 ));
             }
-            let mut args = BTreeMap::new();
+            let mut args = Args::new();
             (e.attrs.iter()).for_each(|(k, v)| read::values(k, v, &mut args));
             (args.values_mut()).for_each(|all| all.retain(|v| !names.contains(&text_of(v))));
             for n in names {
@@ -773,14 +778,19 @@ fn told(group: &[Span], said: &[Read], loose: bool, recorded: &Recorded) -> Told
     (out, why)
 }
 
-/// Whether a span is a request or a query that did not fail: no run, as far
-/// as it says.
+/// Whether a span is a request or a query that did not fail, or says nothing
+/// but how a connection or a thread was: no run, as far as it says.
 fn is_request(sp: &Span) -> bool {
+    const PLACE: &str = "net. network. tls. peer. server. client. thread. code. dns.";
     let of = |k: &String| begins(k, ANOTHER) && !k.starts_with("exception.");
     let failed = |(k, v): (&String, &Value)| {
         k.ends_with("status_code") && text_of(v).parse::<u32>().is_ok_and(|n| n >= 500)
     };
-    sp.attrs.keys().any(of) && sp.status_code != 2 && !sp.attrs.iter().any(failed)
+    // Any program may say where it runs, and that it failed there.
+    let place = |k: &String| of(k) || begins(k, PLACE);
+    let only = !sp.attrs.is_empty() && sp.attrs.keys().all(place);
+    let only = only && !sp.events.iter().any(|e| e.name == "exception");
+    (only || sp.attrs.keys().any(of)) && sp.status_code != 2 && !sp.attrs.iter().any(failed)
 }
 
 /// The spans of a trace without a parent in it.
@@ -805,7 +815,10 @@ fn is_of_agent(sp: &Span) -> bool {
             || (says(k) && !other(k))
     };
     let event = |e: &Event| {
-        marked(&e.attrs) || e.name.starts_with("gen_ai.") || read::call_sign(e, false).is_some()
+        marked(&e.attrs)
+            || e.name.starts_with("gen_ai.")
+            || read::call_sign(e, false).is_some()
+            || read::is_no_call(e)
     };
     marks_tools(sp)
         || sp.attrs.keys().any(own)

@@ -111,7 +111,9 @@
 //! tolerated.
 
 use super::otel::LeftOut;
-use super::otel_read::{Call, Perhaps, calls_in, given, parsed, same_arguments, words};
+use super::otel_read::{
+    Call, Perhaps, calls_in, given, parsed, same_arguments, spelled_alike, words,
+};
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, SourceRef, Subject, SubjectKind,
     sha256_hex,
@@ -861,7 +863,6 @@ fn unclear(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
 /// arguments that keep the contract, or are not given, change nothing.
 fn told(kind: &ContractKind, said: &[Perhaps]) -> Result<Option<(bool, String)>> {
     let forbids = matches!(kind, ContractKind::ForbiddenToolCall { .. });
-    let judges = forbids || matches!(kind, ContractKind::AllowedTools { .. });
     // The arguments it asks for, each by itself, so that none is missing, and
     // whether one can be a text: that of an attribute may stand for a number.
     let mut kind = kind.clone();
@@ -906,8 +907,10 @@ fn told(kind: &ContractKind, said: &[Perhaps]) -> Result<Option<(bool, String)>>
             )?,
         };
         let Some(why) = why else { continue };
-        // A span that is a call of one of several tools records none.
-        if judges && p.called && (p.unlisted || p.recorded_as.is_none()) {
+        // A tool that is not allowed may be one that is, by another name.
+        let other = |n: &String| !spelled_alike(n, &p.name);
+        let known = !p.unlisted && p.recorded_as.as_ref().is_some_and(other);
+        if forbids && p.called && !known {
             return Ok(Some((true, format!("{} says it: {why}", p.from))));
         }
         open.get_or_insert_with(|| {
@@ -1643,7 +1646,10 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
     // A run that failed before its first step is one that nobody counted.
     if let Some(why) = traces.left.unclear() {
         for c in &mut checks {
-            c.reasons.push(why.clone());
+            // The gate shows the first reason, which is this but for a failure.
+            let first = c.verdict != CheckVerdict::Fail;
+            let at = if first { 0 } else { c.reasons.len() };
+            c.reasons.insert(at, why.clone());
             if c.verdict == CheckVerdict::Pass {
                 c.verdict = CheckVerdict::Inconclusive;
             }
