@@ -395,10 +395,10 @@ pub(super) struct RustTree {
     ids: BTreeMap<String, String>,
     /// (module id, child name) → the child's module id, or why not.
     children: BTreeMap<(String, String), Result<String, &'static str>>,
-    /// (file, child name) → each file that a `mod` of that name may mean: more
-    /// than one where it is written twice, under conditions. `None` where one
-    /// of them is not known.
-    beneath: BTreeMap<(String, String), Option<Vec<String>>>,
+    /// (file, child name) → how often there is a `mod` of that name, and each
+    /// file that it may mean: more than one where it is written twice, under
+    /// conditions. `None` where one of them is not known.
+    beneath: BTreeMap<(String, String), Beneath>,
     /// Library crate name → its root module id, `None` when two packages
     /// share the name.
     crates: BTreeMap<String, Option<String>>,
@@ -416,14 +416,15 @@ pub(super) struct RustTree {
     roots: BTreeMap<String, bool>,
 }
 
+type Beneath = (usize, Option<Vec<String>>);
 type Beside = BTreeMap<String, Option<String>>;
 
 /// Which files the `mod` declarations of each Rust file name.
 #[derive(Debug, Default)]
 pub(crate) struct RustFiles {
-    /// By file and by the name of the module, all that it may be; `None` where
-    /// that is not known.
-    pub children: BTreeMap<String, BTreeMap<String, Option<Vec<String>>>>,
+    /// By file and by the name of the module, how often it is written, and all
+    /// that it may be; `None` where that is not known.
+    pub children: BTreeMap<String, BTreeMap<String, Beneath>>,
     /// The libraries of the repository, by the name of the crate.
     pub crates: BTreeMap<String, Option<String>>,
     /// The directory of each `Cargo.toml` → the dependencies it has by a
@@ -742,14 +743,10 @@ impl RustTree {
             } else {
                 in_dir(dir, name.trim_end_matches(".rs"))
             };
-            // One that the build leaves out is none where another has its name.
             let mods = &input.symbols.rust_mods;
             let there = mods.iter().filter(|m| !m.left_out);
             let there: BTreeSet<&str> = there.map(|m| m.name.as_str()).collect();
             for m in mods {
-                if m.left_out && there.contains(m.name.as_str()) {
-                    continue;
-                }
                 let key = (id.clone(), m.name.clone());
                 let found: Result<String, &'static str> = if m.nested {
                     Err("module declared inside an inline module")
@@ -768,10 +765,14 @@ impl RustTree {
                     }
                 };
                 let known = (t.beneath.entry((rel.clone(), m.name.clone())))
-                    .or_insert_with(|| Some(Vec::new()));
-                match (&found, known.as_mut()) {
+                    .or_insert_with(|| (0, Some(Vec::new())));
+                known.0 += 1;
+                match (&found, known.1.as_mut()) {
+                    // One that the build leaves out is none where another has
+                    // its name.
+                    _ if m.left_out && there.contains(m.name.as_str()) => {}
                     (Ok(file), Some(all)) if !all.contains(file) => all.push(file.clone()),
-                    (Err(_), _) => *known = None,
+                    (Err(_), _) => known.1 = None,
                     _ => {}
                 }
                 let child = found.map(|file| match t.ids.get(&file) {

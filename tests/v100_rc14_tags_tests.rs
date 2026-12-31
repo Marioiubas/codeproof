@@ -582,15 +582,50 @@ fn cfg_test_holds_for_the_tests_of_the_crate_itself() {
     const NOTHING: &str = "let _ = (got, want);";
     // The package is a dependency of its own tests: then there are two of the
     // library, and its name is for the one without `test`.
-    let itself = |usings: &str, call: &str, top: &str| {
-        let with = under(("test", REAL), ("not(test)", NOTHING));
-        let mut of = rust("", &[("src/testing.rs", &with)]);
+    let itself_by = |helpers: &str, usings: &str, call: &str, top: &str| {
+        let mut of = rust("", &[("src/testing.rs", helpers)]);
         of[0].1 += "[dev-dependencies]\nshop = { path = \".\" }\n";
         of[1].1 = format!(
             "{top}{PAY}pub mod testing;\n#[cfg(test)]\nmod tests {{\n    {usings}\n    // @req(R1)\n    #[test]\n    fn refunds() {{\n        {call}(super::refund(5, 2), 3);\n    }}\n}}\n"
         );
         told(&of)
     };
+    let itself = |usings: &str, call: &str, top: &str| {
+        let with = under(("test", REAL), ("not(test)", NOTHING));
+        itself_by(&with, usings, call, top)
+    };
+    // A path that starts in the crate can lead to the other one of the two.
+    const AS_T: &str = "#[cfg(test)]\nuse shop::testing as t;\n";
+    const PRELUDE: &str = "#[cfg(test)]\nmod prelude {\n    pub use shop::testing::check;\n}\n";
+    let renamed = [
+        ("", "super::t::check", AS_T),
+        ("", "crate::t::check", AS_T),
+        ("use super::t;", "t::check", AS_T),
+        (
+            "",
+            "super::check",
+            "#[cfg(test)]\nuse shop::testing::check;\n",
+        ),
+        ("", "crate::prelude::check", PRELUDE),
+        ("", "other::testing::check", "extern crate shop as other;\n"),
+    ];
+    let mut cases = Vec::new();
+    for (usings, call, top) in renamed {
+        let name = format!("{call} {usings}");
+        cases.push(case(&name, itself(usings, call, top), EMPTY));
+        let one = format!("pub fn check(got: i64, want: i64) {{ {REAL} }}\n");
+        cases.push(case(&name, itself_by(&one, usings, call, top), ""));
+    }
+    // Three, of which the run may have the empty one.
+    let three = format!(
+        "#[cfg(not(test))]\npub fn check(got: i64, want: i64) {{ {NOTHING} }}\n{}",
+        under(
+            ("all(test, feature = \"full\")", REAL),
+            ("all(test, not(feature = \"full\"))", NOTHING)
+        )
+    );
+    let of = itself_by(&three, "", "crate::testing::check", "");
+    cases.push(case("three", of, EMPTY));
     let both = under(("test", REAL), ("not(test)", REAL));
     let with = under(("test", REAL), ("not(test)", NOTHING));
     let without = under(("test", NOTHING), ("not(test)", REAL));
@@ -598,7 +633,7 @@ fn cfg_test_holds_for_the_tests_of_the_crate_itself() {
         ("any(test, feature = \"full\")", REAL),
         ("not(any(test, feature = \"full\"))", NOTHING),
     );
-    each([
+    cases.extend([
         case("the library, with it", library(&with), EMPTY),
         case("its own test, with it", unit(&with), ""),
         case("its own test, without it", unit(&without), EMPTY),
@@ -620,12 +655,43 @@ fn cfg_test_holds_for_the_tests_of_the_crate_itself() {
             itself("use shop as s;", "s::testing::check", ""),
             EMPTY,
         ),
-        case("the crate", itself("", "crate::testing::check", ""), ""),
+        // It has the real one: that is not told from the others.
+        case("the crate", itself("", "crate::testing::check", ""), EMPTY),
         case(
             "the crate by its name",
             itself("", "shop::testing::check", "extern crate self as shop;\n"),
-            "",
+            EMPTY,
         ),
+    ]);
+    each(cases);
+}
+
+// @req(CP-80)
+// A helper that a module passes on from one of two that a build has was found
+// to check nothing. That two disagree is said in place of a credit, not of a
+// finding: it stays.
+#[cfg(unix)]
+#[test]
+fn a_helper_that_is_passed_on_from_two_modules_is_still_reported() {
+    let passed = |one: &str, two: &str| {
+        let (full, not) = ("feature = \"full\"", "not(feature = \"full\")");
+        let of = |on: &str, body: &str| {
+            format!(
+                "#[cfg({on})]\nmod m {{\n    pub fn check(got: i64, want: i64) {{ {body} }}\n}}\n"
+            )
+        };
+        let helpers = format!("{}{}pub use m::check;\n", of(full, one), of(not, two));
+        told(&rust(
+            "mod support;\n\n// @req(R1)\n#[test]\nfn refunds() {\n    support::check(shop::refund(5, 2), 3);\n}\n",
+            &[("tests/support/mod.rs", &helpers)],
+        ))
+    };
+    each([
+        case("one is empty", passed(REAL, ""), EMPTY),
+        case("the other is", passed("", REAL), EMPTY),
+        case("both are", passed("", ""), EMPTY),
+        // Not told from the others: the way out is one definition.
+        case("none is", passed(REAL, REAL), EMPTY),
     ]);
 }
 
@@ -676,6 +742,8 @@ fn a_condition_on_the_system_is_settled_for_this_one() {
         "cargo test --target x86_64-pc-windows-gnu --manifest-path none",
         "CARGO_BUILD_TARGET=x86_64-pc-windows-gnu cargo test --manifest-path none",
         "cargo test --manifest-path none; true",
+        "cargo test --manifest-path none\\ntrue",
+        "RUSTUP_TOOLCHAIN=stable cargo test --manifest-path none",
     ] {
         cases.push(case(command, seen(&pair, command, &[]), SPLIT));
     }
@@ -690,6 +758,16 @@ fn a_condition_on_the_system_is_settled_for_this_one() {
     ] {
         let of = seen(&pair, PLAIN, &[(".cargo/config.toml", config)]);
         cases.push(case(config, of, want));
+    }
+    for (toolchain, want) in [
+        (
+            "[toolchain]\nchannel = \"stable-x86_64-pc-windows-gnu\"\n",
+            SPLIT,
+        ),
+        ("[toolchain]\nchannel = \"stable\"\n", ""),
+    ] {
+        let of = seen(&pair, PLAIN, &[("rust-toolchain.toml", toolchain)]);
+        cases.push(case(toolchain, of, want));
     }
     cases.extend([
         case(

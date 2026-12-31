@@ -1159,6 +1159,7 @@ pub struct SymbolIndex {
     /// file → what each of its calls that names a function of the
     /// repository does ([`crate::dataflow::nearest`]).
     pub(crate) verdicts: BTreeMap<String, crate::dataflow::nearest::Verdicts>,
+    pub(crate) splits: BTreeMap<String, crate::dataflow::nearest::Splits>,
     /// The files that are test code ([`is_judged_as_test_code`]).
     pub(crate) test_code: BTreeSet<String>,
     /// The Rust files in each other, for the paths that a call writes.

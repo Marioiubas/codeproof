@@ -116,10 +116,6 @@ pub struct Verdict {
     /// Rust: a macro that leaves out all it is given, assertions too.
     #[serde(default)]
     pub drops: bool,
-    /// All that it checks, it checks only if one definition of a name is meant
-    /// and not another: both, as the report says it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub split: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -164,9 +160,12 @@ pub(crate) struct Scope {
     pub hooked: bool,
     /// Go: it embeds testify's suite.
     pub suite: bool,
-    /// Rust: which builds have what is written in it.
+    /// Rust: which builds have what is written in it, and whether it has a
+    /// condition of its own other than `test`.
     #[serde(default)]
     pub builds: Builds,
+    #[serde(default)]
+    pub under: bool,
 }
 
 /// A parameter that nothing is known of. Before a type, one of Python's that
@@ -215,9 +214,16 @@ pub(crate) struct Def {
     pub gives: String,
     /// Go: which of its parameters it calls, or has a subtest call.
     pub runs: BTreeSet<u8>,
-    /// Rust: which builds have it, by the `#[cfg]` on it and on what holds it.
+    /// Rust: only a test build has it, by a `#[cfg(test)]` on it or on what
+    /// holds it. Whatever its file is, it is no code under test.
+    pub for_tests: bool,
+    /// Rust: which builds have it, by the `#[cfg]` on it and on what holds it,
+    /// and whether it, or its `impl`, has one other than `test`. Python: what
+    /// is written for a type checker is in none.
     #[serde(default)]
     pub builds: Builds,
+    #[serde(default)]
+    pub under: bool,
     /// Where the whole of it is written; `(0, 0)` for one without a body and
     /// for an alias.
     pub span: (u32, u32),
@@ -340,12 +346,12 @@ pub struct Defs {
 
 impl Defs {
     /// Rust: the names of which each function the file has is one for tests
-    /// ([`for_tests`]): a second one, that is not, may be meant.
+    /// ([`Def::for_tests`]): a second one, that is not, may be meant.
     pub(crate) fn only_for_tests(&self) -> BTreeSet<&str> {
         // `use super::check;` in a module stands for another function.
         let is = |ids: &Vec<u32>| {
             let mut own = ids.iter().map(|d| &self.defs[*d as usize]);
-            own.all(|d| for_tests(&d.builds) || !d.of.is_empty())
+            own.all(|d| d.for_tests || !d.of.is_empty())
         };
         let all = || self.scopes.iter().flat_map(|s| s.names.iter());
         let mut out: BTreeSet<&str> = all()
@@ -480,8 +486,11 @@ struct At {
     body: bool,
     /// Kotlin: in a declaration that has been read.
     declared: bool,
-    /// Rust: which builds have what this is in.
+    /// Rust: in what only a test build has, which builds have what this is in,
+    /// and whether it is in an `impl` with a condition.
+    for_tests: bool,
     builds: Builds,
+    under: bool,
 }
 
 /// A parameter of a Go function: that one, if it has a name, and the places it
@@ -682,10 +691,12 @@ fn stops(mut body: Node<'_>, source: &str) -> bool {
     })
 }
 
-/// Rust: whether only a build for tests has something. Whatever its file is,
-/// it is no code under test.
-pub(crate) fn for_tests(builds: &Builds) -> bool {
-    builds[0] == Has::No && builds[1] != Has::No
+/// Rust: whether one of these attributes sets a condition other than `test`.
+fn under(notes: &[&str]) -> bool {
+    notes.iter().any(|t| {
+        let t = as_written(t);
+        t.starts_with("#[cfg_attr(") || t.starts_with("#[cfg(") && !t.starts_with("#[cfg(test)")
+    })
 }
 
 /// What is in something is there where both are.
@@ -799,7 +810,9 @@ impl Defs {
             entered: false,
             body: false,
             declared: false,
+            for_tests: false,
             builds: Builds::default(),
+            under: false,
         };
         crate::walk::preorder_with(root, start, |n, at| r.node(n, at));
         let Reader {
@@ -979,16 +992,25 @@ impl<'s> Reader<'s> {
         both(both(at.builds, own), crate::language::rust_builds(notes))
     }
 
-    /// The same for the attributes at the top of a file or a module:
+    /// Whether one of these attributes keeps a declaration of Rust's out of
+    /// every build but that of the tests.
+    fn is_for_tests(&self, notes: &[&str]) -> bool {
+        self.family == Family::Rust && notes.iter().any(|t| crate::language::rust_cfg_is_test(t))
+    }
+
+    /// Both for the attributes at the top of a file or a module:
     /// `#![cfg(test)]`.
-    fn builds_inside(&self, holder: Node<'_>) -> Builds {
+    fn inside(&self, holder: Node<'_>, at: &mut At) {
         let mut w = holder.walk();
         let inner = holder
             .named_children(&mut w)
             .take_while(|c| c.kind() == "inner_attribute_item" || c.kind().ends_with("comment"))
             .filter(|c| c.kind() == "inner_attribute_item");
-        let inner: Vec<&str> = inner.map(|a| self.text(a)).collect();
-        crate::language::rust_builds(&inner)
+        for a in inner.into_iter() {
+            let outer = self.text(a).replacen("#!", "#", 1);
+            at.for_tests |= crate::language::rust_cfg_is_test(&outer);
+            at.builds = both(at.builds, crate::language::rust_builds(&[outer]));
+        }
     }
 
     /// Opens a type that is declared by `n`.
@@ -999,7 +1021,9 @@ impl<'s> Reader<'s> {
         let id = self.open(Kind::Type, name, at.scope, bases);
         let decorated = self.family == Family::JavaScript && !notes.is_empty()
             || (at.decorators.iter().flat_map(|d| d.iter())).any(|d| !leaves_as_is(self.family, d));
-        self.d.scopes[id as usize].unclear = at.unsure || decorated;
+        let s = &mut self.d.scopes[id as usize];
+        s.unclear = at.unsure || decorated;
+        s.under = self.family == Family::Rust && (at.under || under(&notes));
         id
     }
 
@@ -1042,6 +1066,7 @@ impl<'s> Reader<'s> {
             Family::Python | Family::JavaScript | Family::Ruby
         );
         let unsure = def.unsure;
+        let shadows = !unsure && !def.under;
         self.d.defs.push(def);
         let s = &mut self.d.scopes[scope as usize];
         let all = s.names.entry(name.to_string()).or_default();
@@ -1049,7 +1074,7 @@ impl<'s> Reader<'s> {
             all.clear();
         }
         all.push(id);
-        if !unsure {
+        if shadows {
             s.vars.remove(name);
         }
         id
@@ -1063,6 +1088,7 @@ impl<'s> Reader<'s> {
             of: as_written(of),
             unsure: at.unsure,
             builds: at.builds,
+            under: at.under,
             ..Def::default()
         }
     }
@@ -1685,7 +1711,9 @@ impl<'s> Reader<'s> {
             decorators: at.decorators.as_deref().unwrap_or_default().to_vec(),
             unsure: at.unsure,
             opaque,
+            for_tests: at.for_tests || self.is_for_tests(&notes),
             builds: self.builds(at, &notes),
+            under: self.family == Family::Rust && (at.under || under(&notes)),
             span: body.map_or((0, 0), |_| (n.start_byte() as u32, n.end_byte() as u32)),
             line: n.start_position().row as u32 + 1,
             stops: body.is_some_and(|b| stops(b, self.source)),
@@ -1882,7 +1910,9 @@ impl<'s> Reader<'s> {
                 let never = super::py_names::only_for_types(n, self.source);
                 self.never = never.map(|b| b.id()).or(self.never);
             }
-            "block" | "else_clause" | "elif_clause" if self.never == Some(n.id()) => return None,
+            "block" | "else_clause" | "elif_clause" if self.never == Some(n.id()) => {
+                down.builds = [Has::No; 2];
+            }
             "global_statement" | "nonlocal_statement" => {
                 let mut w = n.walk();
                 let names = n.named_children(&mut w).map(|c| self.text(c).to_string());
@@ -3421,18 +3451,20 @@ impl<'s> Reader<'s> {
         };
         match n.kind() {
             "source_file" => {
-                down.builds = self.builds_inside(n);
+                self.inside(n, &mut down);
                 self.d.scopes[0].builds = down.builds;
             }
             // `mod common;` is a file of its own.
             "mod_item" if n.child_by_field_name("body").is_some() => {
                 let notes = self.notes(n);
+                down.for_tests |= self.is_for_tests(&notes);
                 down.builds = self.builds(at, &notes);
                 if let Some(body) = n.child_by_field_name("body") {
-                    down.builds = both(down.builds, self.builds_inside(body));
+                    self.inside(body, &mut down);
                 }
                 down.scope = self.open(Kind::Module, self.field(n, "name"), at.scope, Vec::new());
-                self.d.scopes[down.scope as usize].builds = down.builds;
+                let s = &mut self.d.scopes[down.scope as usize];
+                (s.builds, s.under) = (down.builds, under(&notes));
             }
             "use_declaration" => {
                 let line = n.start_position().row + 1;
@@ -3477,12 +3509,15 @@ impl<'s> Reader<'s> {
                     self.d.scopes[t as usize].bases.push(of);
                 }
                 let notes = self.notes(n);
+                down.under = under(&notes);
+                down.for_tests |= self.is_for_tests(&notes);
                 down.builds = self.builds(at, &notes);
                 down.scope = t;
             }
             "trait_item" => {
                 down.scope = self.type_in(at.scope, self.field(n, "name"));
                 let notes = self.notes(n);
+                down.for_tests |= self.is_for_tests(&notes);
                 down.builds = self.builds(at, &notes);
             }
             "function_item" => {
@@ -3495,7 +3530,7 @@ impl<'s> Reader<'s> {
                 };
                 if let Some(d) = self.last(inner) {
                     d.returns = returns;
-                    down.builds = d.builds;
+                    (down.for_tests, down.builds) = (d.for_tests, d.builds);
                 }
                 down.scope = inner;
                 self.d.scopes[inner as usize].builds = down.builds;
@@ -3505,18 +3540,15 @@ impl<'s> Reader<'s> {
                 let notes = self.notes(n);
                 let def = Def {
                     opaque: self.is_opaque(&notes),
+                    for_tests: at.for_tests || self.is_for_tests(&notes),
                     builds: self.builds(at, &notes),
+                    under: under(&notes),
                     scope: at.scope,
                     takes: (0, ANY),
                     judged,
                     line: n.start_position().row as u32 + 1,
                     ..Def::default()
                 };
-                // One of the same name around it is meant.
-                if def.builds == [Has::No; 2] {
-                    self.d.defs.push(def);
-                    return None;
-                }
                 let name = self.field(n, "name");
                 let id = self.declare(at.scope, &format!("{name}!"), def);
                 // Known at the top of the crate, whatever module it is in.

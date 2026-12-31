@@ -178,8 +178,19 @@ fn is_specification<'t>(function: Node<'t>, fam: &Links<'t>, source: &str) -> bo
 /// checker of what is written elsewhere.
 pub(super) fn is_for_types<'t>(function: Node<'t>, fam: &Links<'t>, source: &str) -> bool {
     fam.ancestors(function).any(|a| {
-        crate::dataflow::py_names::only_for_types(a, source)
-            .is_some_and(|b| b.byte_range().contains(&function.start_byte()))
+        a.kind() == "if_statement"
+            && a.child_by_field_name("condition").is_some_and(|c| {
+                // `t.TYPE_CHECKING`, of `import typing as t`.
+                let of_module =
+                    c.child_by_field_name("object").map(|o| o.kind()) == Some("identifier");
+                let text = node_text(c, source).trim();
+                match c.kind() {
+                    "attribute" => of_module && text.ends_with(".TYPE_CHECKING"),
+                    _ => text == "TYPE_CHECKING",
+                }
+            })
+            && a.child_by_field_name("consequence")
+                .is_some_and(|b| b.end_byte() >= function.end_byte())
     })
 }
 

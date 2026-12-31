@@ -345,6 +345,8 @@ pub struct FileHelpers {
     /// they are, and what that function does ([`super::nearest`]). Per file.
     #[serde(skip)]
     pub calls_to: super::nearest::Verdicts,
+    #[serde(skip)]
+    pub splits: super::nearest::Splits,
     /// `calls_to` was worked out from the whole repository.
     #[serde(skip)]
     pub indexed: bool,
@@ -1030,10 +1032,14 @@ impl FileHelpers {
         match package {
             Some(p) if p.indexed => {
                 self.calls_to = p.calls_to.clone();
+                self.splits = p.splits.clone();
                 self.pack_checks = p.pack_checks.clone();
                 self.indexed = true;
             }
-            _ => self.calls_to = super::nearest::alone(&defs, &|c| self.is_asserting_call(c)),
+            _ => {
+                let by_name = |c: &str| self.is_asserting_call(c);
+                (self.calls_to, self.splits) = super::nearest::alone(&defs, &by_name);
+            }
         }
         self
     }

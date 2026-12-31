@@ -795,15 +795,16 @@ fn placeholder_lost_to_syntax_errors(root: Node<'_>, source: &str) -> Option<Str
 }
 
 /// Notes each test all of whose assertions only store that they fail, or check
-/// something by one of two definitions and nothing by the other (`calls`), and
+/// something by one of two definitions and nothing by the other (`splits`), and
 /// says of one that has none where a failure is lost. `counted` are the
 /// assertions of the file, as [`stored::COUNTED`] has them.
 fn doubt_stored(
     mut counted: Vec<stored::Counted>,
-    calls: Option<&crate::dataflow::nearest::Verdicts>,
+    splits: &[((u32, u32), String)],
     analysis: &mut crate::model::FileAnalysis,
 ) {
-    let split = |span| calls?.get(span)?.split.as_ref();
+    let splits: std::collections::HashMap<_, _> =
+        splits.iter().map(|(at, two)| (at, two)).collect();
     counted.sort_unstable();
     let mut caught = std::collections::HashSet::new();
     for t in &analysis.tests {
@@ -817,7 +818,7 @@ fn doubt_stored(
             let mut by = None;
             // By none of these is it certain that the test can fail.
             if of.all(|(stored, at)| {
-                let two = split(at);
+                let two = splits.get(&at).copied();
                 by = by.or(two);
                 stored || two.is_some()
             }) {
@@ -2548,7 +2549,8 @@ impl PackageIndex {
             .map(|(scope, h)| (scope, Shared::new(h)))
             .collect();
         if !reused && !crate::deadline::expired() {
-            symbols.verdicts = judge_calls(&calls, mixed, &scopes, &symbols, &symbols.test_code);
+            (symbols.verdicts, symbols.splits) =
+                judge_calls(&calls, mixed, &scopes, &symbols, &symbols.test_code);
         }
         if let Some((cache, key, probes)) = unstored
             && !crate::deadline::expired()
@@ -2793,6 +2795,8 @@ impl PackageIndex {
         if let Some(v) = self.symbols.verdicts.get(&file.rel_path) {
             out.calls_to = v.clone();
         }
+        let splits = self.symbols.splits.get(&file.rel_path);
+        out.splits = splits.cloned().unwrap_or_default();
         // The data flow of these languages resolves production names through
         // the index alone, never by guessing from the file.
         if matches!(
@@ -2945,7 +2949,10 @@ fn judge_calls(
     scopes: &std::collections::BTreeMap<String, crate::dataflow::shared::Shared>,
     index: &crate::index::SymbolIndex,
     support: &std::collections::BTreeSet<String>,
-) -> std::collections::BTreeMap<String, crate::dataflow::nearest::Verdicts> {
+) -> (
+    std::collections::BTreeMap<String, crate::dataflow::nearest::Verdicts>,
+    std::collections::BTreeMap<String, crate::dataflow::nearest::Splits>,
+) {
     let files = as_nearest(calls, index, support);
     let by_name = |i: usize, callee: &str| {
         let c = &calls[i];
@@ -2958,9 +2965,8 @@ fn judge_calls(
     crate::dataflow::nearest::verdicts(&files, mixed, &by_name)
         .into_iter()
         .zip(calls)
-        .filter(|(v, _)| !v.is_empty())
-        .map(|(v, c)| (c.path.to_string(), v))
-        .collect()
+        .map(|((v, splits), c)| ((c.path.to_string(), v), (c.path.to_string(), splits)))
+        .unzip()
 }
 
 /// The directories above the Python files, up to the scanned root, whose
@@ -3179,8 +3185,8 @@ fn analyze_whole(
             );
         }
     }
-    let calls = package.map(|p| &p.calls_to);
-    doubt_stored(stored::COUNTED.replace(around), calls, &mut analysis);
+    let splits = package.map_or(&[][..], |p| &p.splits);
+    doubt_stored(stored::COUNTED.replace(around), splits, &mut analysis);
     stored::doubt_callers(root, source, language, &mut analysis);
     // What was read is still reported; what was lost makes the file partial.
     analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests)

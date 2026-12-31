@@ -313,7 +313,7 @@ impl Setup {
 /// not known.
 fn is_built_here(command: &str, root: &Path) -> bool {
     static PLAIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        let plain = r"^\s*(\w+=[\w./:-]*\s+)*cargo\s+(\+\w+\s+)?(test|t|nextest\s+run)(\s+[\w./:=,*-]+)*\s*$";
+        let plain = r"^\s*(\w+=[\w./:-]*[ \t]+)*cargo[ \t]+(\+\w+[ \t]+)?(test|t|nextest[ \t]+run)([ \t]+[\w./:=,*-]+)*\s*$";
         regex::Regex::new(plain).expect("a constant pattern")
     });
     let home = std::env::var_os("CARGO_HOME").map(PathBuf::from);
@@ -333,8 +333,17 @@ fn is_built_here(command: &str, root: &Path) -> bool {
             })
         })
     };
+    // `channel = "stable-x86_64-pc-windows-gnu"`: a toolchain for another system.
+    let other_host = |dir: &Path| {
+        let of = ["rust-toolchain.toml", "rust-toolchain"].map(|name| read(&dir.join(name)));
+        let systems = ["-linux", "-windows", "-apple", "-unknown", "-pc-"];
+        of.iter()
+            .flatten()
+            .any(|text| systems.iter().any(|s| text.contains(s)))
+    };
     PLAIN.is_match(command)
-        && !["--target", "--config", "CARGO_", "-C"]
+        && !root.ancestors().any(other_host)
+        && !["--target", "--config", "CARGO_", "RUSTUP_", "-C"]
             .iter()
             .any(|w| command.contains(w))
         && std::env::var_os("CARGO_BUILD_TARGET").is_none()
