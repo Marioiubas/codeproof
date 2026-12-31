@@ -5,7 +5,8 @@
 //!
 //! Each test holds a table: a small repository, and what is found. For each
 //! form that checks nothing there is a control that does. No tool of these
-//! languages is needed.
+//! languages is needed. Where a command is run, that is one of a Unix shell.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use codeproof::model::RequirementResult;
 use codeproof::verifier::{VerifyOptions, scan_only, verify_project};
@@ -930,6 +931,7 @@ fn a_ruby_method_is_written_again_by_send_and_by_a_list() {
 // emptied what its tests call, so they stay in doubt (as in 1.0.0-rc.13). Without
 // `TestCase` the base is no test by itself, and nothing has to be deleted.
 // @req(CP-81)
+#[cfg(unix)]
 #[test]
 fn a_base_class_that_is_deleted_leaves_its_tests_in_doubt() {
     let base = |of: &str| {
@@ -961,6 +963,7 @@ fn a_base_class_that_is_deleted_leaves_its_tests_in_doubt() {
 // A check that one of two definitions leaves out, and one that a release build
 // leaves out, vouched for each other: in such a build neither checks.
 // @req(CP-81)
+#[cfg(unix)]
 #[test]
 fn two_checks_that_may_be_left_out_do_not_vouch_for_each_other() {
     let two = "#[cfg(feature = \"strict\")]\nfn check(a: i64, b: i64) {\n    assert_eq!(a, b);\n}\n#[cfg(not(feature = \"strict\"))]\nfn check(_a: i64, _b: i64) {}\n";
