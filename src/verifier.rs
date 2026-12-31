@@ -2305,7 +2305,7 @@ fn evaluate_single_requirement(
         }
         if beside.unread_checks.contains(&(t.file.clone(), t.line)) {
             limitations.push(format!(
-                "{} ({}:{}) checks only by a call that may check nothing: what is named as an assertion was not found or not followed, or not every arm of a macro checks something. Assert in the test as well: `assert_eq!(price(2), 4)`.",
+                "{} ({}:{}) checks only by a call that may check nothing: what is named as an assertion was not found or not followed, is a `debug_assert!`, which a release build leaves out, or not every arm of a macro checks something. Assert in the test as well: `assert_eq!(price(2), 4)`.",
                 t.name, t.file, t.line
             ));
         }

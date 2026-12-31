@@ -66,7 +66,13 @@ impl Unasserted {
             Some(value.trim_start_matches('=').to_string())
         };
         let is_off = |v: String| matches!(&*v, "off" | "no" | "n" | "false");
-        let mut flags = files[..2].iter().flatten().flat_map(|t| words(t));
+        // The flags of `.cargo/config.toml`; its profiles are read below.
+        let flags = files[..2].iter().flatten().filter_map(|t| {
+            let mut config: toml::Table = t.parse().ok()?;
+            config.remove("profile");
+            Some(words(&config.to_string()))
+        });
+        let mut flags = flags.flatten();
         if flags.any(|w| set(&w).is_some_and(is_off)) {
             return true;
         }
