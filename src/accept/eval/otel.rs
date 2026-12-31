@@ -894,6 +894,15 @@ fn roots(group: &[Span]) -> Vec<&Span> {
     group.iter().filter(root).collect()
 }
 
+/// Whether a span has what a run is given and gives back.
+fn has_content(sp: &Span) -> bool {
+    const TEXTS: &str = "input inputs output outputs result answer completion message messages \
+        model usage tokens";
+    let of = |k: &String| read::words(k).iter().any(|w| read::is_one_of(w, TEXTS));
+    let mut keys = sp.attrs.keys();
+    keys.any(|k| of(k) && !begins(k, ANOTHER) && !begins(k, EITHER))
+}
+
 /// Whether a span says something of an agent or a model, or may have before
 /// it lost attributes.
 fn is_of_agent(sp: &Span) -> bool {
@@ -1122,7 +1131,7 @@ pub fn convert(text: &str) -> Result<Converted> {
         let one = match &group[..] {
             [one] if is_of_agent(one) => None,
             [one] if is_request(one) => Some(OneSpan::Request),
-            [one] if !named.contains(&one.name) => Some(OneSpan::Unclear),
+            [one] if !named.contains(&one.name) && !has_content(one) => Some(OneSpan::Unclear),
             _ => None,
         };
         match one {

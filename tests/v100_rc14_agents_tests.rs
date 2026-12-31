@@ -1207,7 +1207,6 @@ fn a_lone_span_without_an_agent_is_no_trial() {
         ),
         ("run", json!({"job": "x"})),
         ("LangGraph", json!({"exception.type": "KeyError"})),
-        ("chat", json!({"model": "m"})),
     ] {
         let (trials, verdict, why) = alone(name, attrs);
         assert_eq!((trials, verdict), (5, Inconclusive), "{name}: {why}");
@@ -1225,6 +1224,8 @@ fn a_lone_span_without_an_agent_is_no_trial() {
         ("run", json!({"codeproof.scenario": "s"})),
         ("my-agent run", json!({})),
         ("answer", json!({"llm.model": "m"})),
+        ("chat", json!({"model": "m"})),
+        ("answer", json!({"input": "q", "output": "a"})),
         ("answer", json!({"mlflow.spanType": "\"AGENT\""})),
         (
             "POST /ask",
