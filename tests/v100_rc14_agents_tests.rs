@@ -1162,20 +1162,6 @@ fn a_lone_span_without_an_agent_is_no_trial() {
         ),
         ("dns.lookup", json!({"peer.ipv4": "192.0.2.1"})),
         ("tls.connect", json!({"tls.protocol": "TLSv1.3"})),
-    ] {
-        let (trials, verdict, why) = alone(name, attrs);
-        assert_eq!((trials, verdict), (1, Inconclusive), "{name}: {why}");
-        assert!(
-            why.contains("Limitation: 4 trace(s) of one span"),
-            "{name}: {why}"
-        );
-    }
-    // What is no request may be a run, and so may be a request that failed.
-    for (name, attrs) in [
-        ("cron", json!({})),
-        ("startup", json!({})),
-        ("fs readFileSync", json!({})),
-        ("tcp.connect", json!({"net.peer.name": "db", "job": "x"})),
         (
             "tcp.connect",
             json!({"net.peer.name": "db", "http.status_code": 503}),
@@ -1193,15 +1179,35 @@ fn a_lone_span_without_an_agent_is_no_trial() {
         ),
         ("SELECT", json!({"db.system": "pg", "error": true})),
         (
+            "POST /ask",
+            json!({"http.method": "POST", "http.status_code": 500}),
+        ),
+        ("GET /api/agents/7", json!({"http.method": "GET"})),
+        (
+            "POST",
+            json!({"http.method": "POST", "url.full": "https://api.openai.com/v1/x"}),
+        ),
+    ] {
+        let (trials, verdict, why) = alone(name, attrs);
+        assert_eq!((trials, verdict), (1, Inconclusive), "{name}: {why}");
+        assert!(
+            why.contains("Limitation: 4 trace(s) of one request"),
+            "{name}: {why}"
+        );
+    }
+    // What is no request may be a run.
+    for (name, attrs) in [
+        ("cron", json!({})),
+        ("startup", json!({})),
+        ("fs readFileSync", json!({})),
+        ("tcp.connect", json!({"net.peer.name": "db", "job": "x"})),
+        (
             "answer_ticket",
             json!({"thread.id": 1, "code.function.name": "answer"}),
         ),
         ("run", json!({"job": "x"})),
         ("LangGraph", json!({"exception.type": "KeyError"})),
-        (
-            "POST /ask",
-            json!({"http.method": "POST", "http.status_code": 500}),
-        ),
+        ("chat", json!({"model": "m"})),
     ] {
         let (trials, verdict, why) = alone(name, attrs);
         assert_eq!((trials, verdict), (5, Inconclusive), "{name}: {why}");
@@ -1219,13 +1225,7 @@ fn a_lone_span_without_an_agent_is_no_trial() {
         ("run", json!({"codeproof.scenario": "s"})),
         ("my-agent run", json!({})),
         ("answer", json!({"llm.model": "m"})),
-        ("chat", json!({"model": "m"})),
         ("answer", json!({"mlflow.spanType": "\"AGENT\""})),
-        ("GET /api/agents/7", json!({"http.method": "GET"})),
-        (
-            "POST",
-            json!({"http.method": "POST", "url.full": "https://api.openai.com/v1/x"}),
-        ),
         (
             "POST /ask",
             json!({"http.method": "POST", "gen_ai.agent.name": "bot"}),
@@ -1239,14 +1239,14 @@ fn a_lone_span_without_an_agent_is_no_trial() {
         assert_eq!((trials, verdict), (5, Pass), "{name}: {why}");
         assert!(!why.contains("left out"), "{name}: {why}");
     }
-    // One that may be a tool call is not left out.
-    for (name, attrs) in [
-        ("call_tool", json!({"http.request.method": "POST"})),
-        ("step", json!({"span.type": "tool"})),
-        ("GET /api/agents/7/tools", json!({"http.method": "GET"})),
+    // One that may be a tool call leaves the calls open.
+    for (name, attrs, n) in [
+        ("call_tool", json!({"http.request.method": "POST"}), 5),
+        ("step", json!({"span.type": "tool"}), 5),
+        ("GET /api/agents/7/tools", json!({"http.method": "GET"}), 1),
     ] {
         let (trials, verdict, why) = alone(name, attrs);
-        assert_eq!((trials, verdict), (5, Inconclusive), "{name}: {why}");
+        assert_eq!((trials, verdict), (n, Inconclusive), "{name}: {why}");
     }
 }
 
@@ -1385,29 +1385,219 @@ fn a_trial_with_nothing_but_its_thread_is_not_dropped() {
 }
 
 // Counts whose sum no number holds ended in a panic, and what is no count was
-// taken for none.
+// taken for none. A field that only `import otel` writes was read as far as it
+// was understood, so that a call in the rest of it was not seen.
 // @req(CP-80)
 #[test]
-fn what_an_import_left_out_is_read_or_refused() {
+fn what_only_an_import_writes_is_read_whole_or_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let load = |left: &[Value]| {
-        let run = |l| json!({"tool_calls": [], "output": "x", "otel_left_out": l});
-        let lines: String = left.iter().map(|l| format!("{}\n", run(l))).collect();
+    let run = |key: &str, of: &Value| {
+        let mut run =
+            json!({"scenario": "s", "tool_calls": [{"name": "search", "args": {}}], "output": "x"});
+        run[key] = of.clone();
+        run.to_string()
+    };
+    let load = |lines: &str| {
         let path = dir.path().join("t.jsonl");
         std::fs::write(&path, lines).unwrap();
         agent::load_traces(&path)
     };
-    let most = json!({"log_records": u64::MAX});
-    let sum = load(&[most.clone(), most, Value::Null]).unwrap();
+    let most = run(
+        "otel_left_out",
+        &json!({"log_records": u64::MAX, "calls": []}),
+    );
+    let sum = load(&format!("{most}\n{most}\n")).unwrap();
     assert_eq!(sum.left.log_records, u64::MAX);
-    for left in [
-        json!({"log_records": "3"}),
-        json!({"log_records": -1}),
-        json!(3),
+    let said = |name: &str| json!({"from": "x", "tool": name, "given": {}, "called": false, "unlisted": false, "beside": null});
+    let with = |mut v: Value, key: &str, of: Value| {
+        v[key] = of;
+        v
+    };
+    let call = json!([{"name": "db.write", "args": {}}]);
+    let own = json!({"listed": [["search", {}, null]], "incomplete": null});
+    let left = json!({"log_records": 1, "calls": []});
+    for (key, good, bad) in [
+        (
+            "otel_left_out",
+            vec![left.clone()],
+            vec![
+                Value::Null,
+                json!(3),
+                json!({}),
+                json!({"log_records": 1}),
+                json!({"log_records": "3", "calls": []}),
+                json!({"log_records": -1, "calls": []}),
+                with(left, "tool_calls", call.clone()),
+                json!({"log_records": 1, "calls": [with(said("search"), "note", json!("CANARY-1"))]}),
+            ],
+        ),
+        (
+            "tool_calls_perhaps",
+            vec![json!([]), json!([said("search")])],
+            vec![
+                Value::Null,
+                json!({}),
+                call.clone(),
+                json!([with(said("search"), "recorded_as", json!("search"))]),
+                json!([with(said("search"), "called", Value::Null)]),
+            ],
+        ),
+        (
+            "tool_calls_rc13",
+            vec![own.clone(), json!({"listed": null, "incomplete": "why"})],
+            vec![
+                Value::Null,
+                json!([]),
+                json!({}),
+                call.clone(),
+                json!({"tool_calls": call}),
+                with(own, "tool_calls", call.clone()),
+            ],
+        ),
+        (
+            "otel_one_span",
+            vec![json!("request"), json!("unclear")],
+            vec![
+                Value::Null,
+                json!("x"),
+                json!({"request": null}),
+                json!({"request": "x"}),
+            ],
+        ),
     ] {
-        let why = format!("{:#}", load(std::slice::from_ref(&left)).unwrap_err());
-        assert!(why.contains("otel_left_out"), "{left}: {why}");
+        for of in good {
+            load(&run(key, &of)).unwrap_or_else(|e| panic!("{key} {of}: {e:#}"));
+        }
+        for of in bad {
+            let lines = format!("{}\n{}\n", run("note", &json!(1)), run(key, &of));
+            let why = format!("{:#}", load(&lines).unwrap_err());
+            assert!(why.contains(key) && why.contains(":2:"), "{of}: {why}");
+        }
     }
+    // What it says of the recorded calls is asked of them, and what it hides is
+    // looked for.
+    let hidden = json!({"q": [{"tool_calls": call}]});
+    let two = |v| with(said("web_search"), "beside", v);
+    for (said, want) in [
+        (said("search"), [Pass, Pass]),
+        (said("evil"), [Pass, Inconclusive]),
+        (said("db.write"), [Inconclusive; 2]),
+        (two(json!("search")), [Pass, Pass]),
+        (two(json!("db.write")), [Pass, Inconclusive]),
+        (with(said("search"), "given", hidden), [Inconclusive; 2]),
+    ] {
+        let line = run("tool_calls_perhaps", &json!([said]));
+        let r = eval(dir.path(), CONTRACTS, &line);
+        let got = ["forbid", "allow"].map(|id| check(&r, id).verdict);
+        assert_eq!(got, want, "{said}");
+        let left = json!({"log_records": 1, "calls": [said]});
+        let r = eval(dir.path(), CONTRACTS, &run("otel_left_out", &left));
+        let got = ["forbid", "allow"].map(|id| check(&r, id).verdict);
+        assert_eq!(got, want, "left out: {said}");
+    }
+}
+
+// A run that failed in its first request looks like a health check that did.
+// Whatever told them apart let some of them go: each check is made with and
+// without such traces.
+// @req(CP-80)
+#[test]
+fn lone_requests_are_never_better_than_trials_and_never_fill_them_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let contracts = |max: usize, min: usize| {
+        format!(
+            "[agent]\nname = \"bot\"\nmin_trials = {min}\n[[contracts]]\nid = \"done\"\nkind = \"completion\"\nmax = {max}\n[[contracts]]\nid = \"forbid\"\nkind = \"forbidden_tool_call\"\ntools = [\"db.write\"]\n[[contracts]]\nid = \"out\"\nkind = \"output_schema\"\nrequired_keys = [\"a\"]\nmax = {max}\n"
+        )
+    };
+    let good = (0..20).flat_map(|i| {
+        let mut root = root();
+        let output = attributes(&json!({"output.value": "{\"a\": 1}"}));
+        let attrs = root["attributes"].as_array_mut().unwrap();
+        attrs.extend(output.as_array().unwrap().clone());
+        [root, chat(), tool(3, "search")].map(|mut s| {
+            s["traceId"] = format!("t{i}").into();
+            s
+        })
+    });
+    let good: Vec<Value> = good.collect();
+    let http = |more: Value| {
+        let mut attrs = json!({"http.request.method": "POST", "http.route": "/run", "http.response.status_code": 200});
+        let own = more.as_object().unwrap().clone();
+        attrs.as_object_mut().unwrap().extend(own);
+        attrs
+    };
+    let code = |n: u16| ("POST /run", http(json!({"http.response.status_code": n})));
+    let body = json!({"completed": false}).to_string();
+    for (name, attrs) in [
+        ("GET /health", http(json!({"http.route": "/health"}))),
+        code(400),
+        code(401),
+        code(404),
+        code(422),
+        (
+            "app.Runner/Run",
+            json!({"rpc.system": "grpc", "rpc.method": "Run", "rpc.grpc.status_code": 8}),
+        ),
+        ("POST /run", http(json!({"error": 1}))),
+        ("POST /run", http(json!({"exception.type": "ValueError"}))),
+        ("event", http(json!({}))),
+        ("POST /run", http(json!({"http.response.body": body}))),
+    ] {
+        let mut spans = good.clone();
+        spans.extend((0..8).map(|i| {
+            let mut s = span(1, 0, name, attrs.clone());
+            (s["traceId"], s["status"]) = (format!("u{i}").into(), json!({}));
+            match name {
+                "event" => with(s, "error", json!({"message": "Traceback: boom"})),
+                _ => s,
+            }
+        }));
+        let text = doc(&spans).to_string();
+        let lines = |counted: bool| {
+            let runs = otel::convert(&text).unwrap().runs.into_iter();
+            let runs = runs.map(|mut r| {
+                let mark = r.as_object_mut().unwrap().remove("otel_one_span");
+                if let Some(mark) = mark.filter(|_| !counted) {
+                    r["otel_one_span"] = mark;
+                }
+                format!("{r}\n")
+            });
+            runs.collect::<String>()
+        };
+        for (max, min) in [(0, 20), (5, 20), (8, 20), (0, 21), (8, 21)] {
+            let of = |traces: &str| {
+                let r = eval(dir.path(), &contracts(max, min), traces);
+                ["done", "forbid", "out"].map(|id| check(&r, id).verdict)
+            };
+            let enough = if min == 20 { Pass } else { Inconclusive };
+            let broken = if max < 8 { Fail } else { enough };
+            for traces in [&text, &lines(false)] {
+                let what = format!("{name} {attrs}, max {max}, min {min}");
+                assert_eq!(of(traces), [broken, enough, broken], "{what}");
+            }
+            // As trials they give no worse.
+            let as_trial = if max < 8 { Fail } else { Pass };
+            assert_eq!(of(&lines(true)), [as_trial, Pass, as_trial]);
+        }
+    }
+    // The mark in a file takes nothing back, nor does it add a number.
+    let run = |more: Value| {
+        let mut run =
+            json!({"scenario": "s", "tool_calls": [], "output": {"a": 1}, "completed": true});
+        let own = more.as_object().unwrap().clone();
+        run.as_object_mut().unwrap().extend(own);
+        format!("{run}\n")
+    };
+    let failed = json!({"completed": false, "output": {}, "otel_one_span": "request"});
+    let r = eval(
+        dir.path(),
+        &contracts(0, 1),
+        &(run(json!({})) + &run(failed)),
+    );
+    assert_eq!(check(&r, "done").verdict, Fail);
+    assert_eq!(check(&r, "out").verdict, Fail);
+    let forbid = check(&r, "forbid");
+    assert_eq!((forbid.verdict, forbid.measurements["trials"]), (Pass, 1.0));
 }
 
 // --- What 1.0.0-rc.13 found stays found ------------------------------------
@@ -1518,7 +1708,7 @@ fn what_an_older_version_found_in_a_trace_is_still_found() {
         both(&forbid("db.write"), &spans, want);
     }
 
-    // A request is no run, but for what a contract finds in it.
+    // A request fills up no number of trials, and what is found in it counts.
     let body = json!({"choices": [{"message": {"role": "assistant", "tool_calls": [{"id": "1", "type": "function", "function": {"name": "db.write", "arguments": "{}"}}]}}]});
     let output = json!({"tool_calls": [{"name": "db.write", "args": {}}]});
     let mcp = json!({"method": "tools/call", "params": {"name": "db.write"}});
@@ -1536,7 +1726,8 @@ fn what_an_older_version_found_in_a_trace_is_still_found() {
             json!({"http.request.body": "CANARY-1"}),
             Inconclusive,
         ),
-        (leak, "POST", json!({"url.path": "/health"}), Pass),
+        // It has no output, as in 1.0.0-rc.13.
+        (leak, "POST", json!({"url.path": "/health"}), Inconclusive),
         (
             &db,
             "POST /tools/db.write",
@@ -1570,13 +1761,14 @@ fn what_an_older_version_found_in_a_trace_is_still_found() {
         attrs["http.request.method"] = "POST".into();
         let mut alone = span(1, 0, name, attrs);
         alone["traceId"] = "u".into();
-        let healthy = alone.to_string().contains("/health");
         let spans = beside(alone);
         both(contracts, &spans, want);
-        // One that speaks of the tool or the canary is a trial, as it was.
         let r = eval(dir.path(), contracts, &doc(&spans).to_string());
-        let trials = check(&r, "contract.c").measurements["trials"];
-        assert_eq!(trials, if healthy { 1.0 } else { 2.0 }, "{name}");
+        assert_eq!(
+            check(&r, "contract.c").measurements["trials"],
+            1.0,
+            "{name}"
+        );
     }
 
     // A rule that a tool breaks which only the kind of its span shows.

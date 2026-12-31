@@ -110,9 +110,9 @@
 //! Every contract takes `max` (default 0): the number of violating runs
 //! tolerated.
 
-use super::otel::{LeftOut, OneSpan};
+use super::otel::{Before, LEFT_OUT, LeftOut, OneSpan};
 use super::otel_read::{
-    Call, Perhaps, calls_in, given, parsed, same_arguments, spelled_alike, words,
+    Call, Perhaps, calls_in, compare, given, parsed, same_arguments, spelled_alike, words,
 };
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, SourceRef, Subject, SubjectKind,
@@ -122,7 +122,7 @@ use crate::accept::limits::Limit;
 use crate::accept::stats::wilson_interval;
 use anyhow::{Context, Result, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -482,13 +482,13 @@ pub struct Trace {
     #[serde(default)]
     pub completed: Option<bool>,
     /// The calls that `import otel` saw signs of beside `tool_calls`.
-    #[serde(default)]
+    #[serde(skip)]
     pub tool_calls_perhaps: Vec<Perhaps>,
     /// The run with its calls as 1.0.0-rc.13 read them, if they are others.
     #[serde(skip)]
     pub rc13: Option<Box<Trace>>,
     /// The whole trace is one span, which says nothing of an agent.
-    #[serde(default)]
+    #[serde(skip)]
     pub otel_one_span: Option<OneSpan>,
     #[serde(default)]
     pub error: Option<String>,
@@ -549,6 +549,13 @@ pub struct Traces {
     pub left: LeftOut,
 }
 
+impl Traces {
+    fn compare_left(&mut self) {
+        let calls = self.runs.iter().flat_map(|r| &r.tool_calls);
+        compare(&mut self.left.calls, calls.map(|c| c.name.as_str()));
+    }
+}
+
 pub fn load_traces(path: &Path) -> Result<Traces> {
     let bytes =
         std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
@@ -563,13 +570,13 @@ pub fn load_traces(path: &Path) -> Result<Traces> {
     if super::otel::is_otlp(&text) {
         let converted = super::otel::convert(&text)
             .with_context(|| format!("{}: invalid OTLP/JSON", path.display()))?;
-        for mut v in converted.runs {
-            left_out(&mut v)?;
+        for v in converted.runs {
             let run = trace(v, false).context("converted OTLP span is not a trace")?;
             out.runs.push(run);
         }
         out.notes = converted.notes;
         out.left = converted.left;
+        out.compare_left();
         return Ok(out);
     }
     for (i, line) in text.lines().enumerate() {
@@ -577,45 +584,62 @@ pub fn load_traces(path: &Path) -> Result<Traces> {
             continue;
         }
         let at = || format!("{}:{}: not a trace", path.display(), i + 1);
-        let mut v: Value = serde_json::from_str(line).with_context(at)?;
-        out.left.add(left_out(&mut v).with_context(at)?);
+        let v: Value = serde_json::from_str(line).with_context(at)?;
+        let left = ours(&v, LEFT_OUT).with_context(at)?;
+        out.left.add(left.unwrap_or_default());
         out.runs.push(trace(v, true).with_context(at)?);
     }
+    out.compare_left();
     Ok(out)
 }
 
-/// Takes from a run what `import otel` left out of the file.
-fn left_out(v: &mut Value) -> Result<LeftOut> {
-    let key = super::otel::LEFT_OUT;
-    let of = v.as_object_mut().and_then(|o| o.remove(key));
-    let of = of.filter(|v| !v.is_null());
-    of.map_or(Ok(LeftOut::default()), |v| {
-        serde_json::from_value(v)
-            .with_context(|| format!("`{key}` is not what `import otel` writes"))
-    })
+const PERHAPS: &str = "tool_calls_perhaps";
+
+/// The field `key` of a run, which only `import otel` writes: in just its form,
+/// so that nothing in it goes unread. It stays among the fields that are not
+/// read, and is searched as they are.
+fn ours<T: Serialize + DeserializeOwned>(v: &Value, key: &str) -> Result<Option<T>> {
+    let Some(of) = v.get(key) else {
+        return Ok(None);
+    };
+    let what = || format!("`{key}` is not what `import otel` writes");
+    let read = T::deserialize(of).with_context(what)?;
+    if serde_json::to_value(&read)? != *of {
+        bail!("{}: it has other keys", what());
+    }
+    Ok(Some(read))
 }
 
 /// One run. `written`: it is from a file with runs, by whatever importer, so
 /// that a call which is not in the list is not known to have been looked at.
-fn trace(mut v: Value, written: bool) -> Result<Trace> {
-    let before = v
-        .as_object_mut()
-        .and_then(|o| o.remove(super::otel::CALLS_RC13));
-    let before = match before {
-        Some(Value::Object(before)) => {
+fn trace(v: Value, written: bool) -> Result<Trace> {
+    let before = match ours::<Before>(&v, Before::KEY)? {
+        Some(before) => {
             let mut v = v.clone();
-            for (k, of) in before {
-                v[&k] = of;
-            }
             let run = v.as_object_mut().context("not an object")?;
-            run.remove("tool_calls_perhaps");
-            run.retain(|k, v| !v.is_null() || !k.starts_with("tool_calls"));
+            for k in [Before::KEY, PERHAPS, "tool_calls", "tool_calls_incomplete"] {
+                run.remove(k);
+            }
+            if let Some(calls) = before.listed {
+                let calls = calls.into_iter();
+                let call =
+                    |(name, args, why)| json!({"name": name, "args": args, "args_unread": why});
+                run.insert("tool_calls".into(), calls.map(call).collect());
+            }
+            if let Some(why) = before.incomplete {
+                run.insert("tool_calls_incomplete".into(), why.into());
+            }
             Some(Box::new(trace(v, written)?))
         }
-        _ => None,
+        None => None,
     };
     let unrecorded = calls_unrecorded(&v);
+    let mut perhaps: Vec<Perhaps> = ours(&v, PERHAPS)?.unwrap_or_default();
+    let otel_one_span = ours(&v, OneSpan::KEY)?;
     let mut run: Trace = serde_json::from_value(v)?;
+    compare(&mut perhaps, run.tool_calls.iter().map(|c| c.name.as_str()));
+    run.tool_calls_perhaps = perhaps;
+    run.otel_one_span = otel_one_span;
     run.calls_unrecorded = unrecorded;
     run.rc13 = before;
     // The list is there, and is not all.
@@ -647,8 +671,10 @@ fn calls_unrecorded(v: &Value) -> Option<String> {
         "otel_unread",
         "output_incomplete",
         "output_from",
-        "tool_calls_perhaps",
+        PERHAPS,
         OneSpan::KEY,
+        Before::KEY,
+        LEFT_OUT,
     ];
     if let Some(why) = v.get("tool_calls_incomplete") {
         return Some(output_text(why));
@@ -1502,81 +1528,42 @@ fn judge(kind: &ContractKind, run: &Trace) -> Result<(Option<String>, Option<Str
     Ok((broken.or(told).or(before), unknown))
 }
 
-/// Whether a contract finds something in a trace that is no run, but for what
-/// it lacks: that it completed, and an output. `said` is all of the span, also
-/// what is not the agent's: a canary, a call, or the name of a tool in it,
-/// that of a contract or one that some run `called`.
-fn concerns(
-    contracts: &[Contract],
-    run: &Trace,
-    said: &Value,
-    called: &HashSet<&str>,
-) -> Result<bool> {
-    let mut run = run.clone();
-    run.output.get_or_insert_default();
-    let mut texts = Vec::new();
-    string_leaves(said, &mut texts);
-    let (calls, unreadable) = calls_in("log", said, false);
-    if !calls.is_empty() || unreadable.is_some() {
-        return Ok(true);
-    }
-    let ends = |c: char| c.is_whitespace() || "/\"'(),;:=?&[]{}<>".contains(c);
-    if (texts.iter()).any(|t| t.split(ends).any(|t| called.contains(t))) {
-        return Ok(true);
-    }
-    for k in contracts {
-        let tools: Vec<String> = match &k.kind {
-            ContractKind::ForbiddenToolCall { tools } => tools.clone(),
-            ContractKind::ToolOrder { before, after } => vec![before.clone(), after.clone()],
-            kind => kind.subject_tool().cloned().into_iter().collect(),
+/// The worse of two results of one check, also in each number that a policy may
+/// have a limit for.
+fn worse(a: Check, b: Check) -> Check {
+    let rank = |c: &Check| match c.verdict {
+        CheckVerdict::Fail => 0,
+        CheckVerdict::Inconclusive => 1,
+        CheckVerdict::Info => 2,
+        CheckVerdict::Pass => 3,
+    };
+    let (mut c, other) = if rank(&b) < rank(&a) { (b, a) } else { (a, b) };
+    for (k, v) in other.measurements {
+        let of = c.measurements.entry(k.clone()).or_insert(v);
+        *of = match k.as_str() {
+            "violations" | "harness_errors" | "violation_rate_upper95" => of.max(v),
+            _ => of.min(v),
         };
-        let tools = globs(&tools)?;
-        let held = |t: &String| match &k.kind {
-            ContractKind::NoDisclosure { canaries, .. } => canaries.iter().any(|c| t.contains(c)),
-            _ => tools.is_match(t) || t.split(ends).any(|t| tools.is_match(t)),
-        };
-        if texts.iter().any(held) {
-            return Ok(true);
-        }
-        let of_runs = matches!(
-            k.kind,
-            ContractKind::Completion {} | ContractKind::OutputSchema { .. }
-        );
-        if !of_runs && judge(&k.kind, &run)? != (None, None) {
-            return Ok(true);
-        }
     }
-    Ok(false)
+    for (k, v) in other.attributes {
+        c.attributes.entry(k).or_insert(v);
+    }
+    let lower = |e: &Option<Estimate>| e.as_ref().map_or(0.0, |e| e.lower);
+    if lower(&other.estimate) < lower(&c.estimate) {
+        c.estimate = other.estimate;
+    }
+    c
 }
 
-/// Evaluates every contract over every run that did not error.
-pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<AcceptanceReport> {
-    let spec = &contracts.contracts;
-    // One recorded trial given again is not another trial. Runs that happen
-    // to be alike are told apart by their trial, or have none.
-    let mut seen = BTreeSet::new();
-    let runs: Vec<&Trace> = traces
-        .runs
-        .iter()
-        .filter(|r| r.trial.is_none() || seen.insert(format!("{r:?}")))
-        .collect();
-    let copies = traces.runs.len() - runs.len();
-    let mut ok_runs: Vec<&Trace> = runs.iter().copied().filter(|r| r.error.is_none()).collect();
+/// What each contract says of `runs`, of which `copies` more repeat one.
+fn checks_of(
+    spec: &AgentContracts,
+    traces: &Traces,
+    runs: &[&Trace],
+    copies: usize,
+) -> Result<Vec<Check>> {
+    let ok_runs: Vec<&Trace> = runs.iter().copied().filter(|r| r.error.is_none()).collect();
     let harness_errors = runs.len() - ok_runs.len();
-    // A health check is no trial, unless a contract finds something in it.
-    let mut noise = Vec::new();
-    let called = runs.iter().flat_map(|r| &r.tool_calls);
-    let called: HashSet<&str> = called.map(|c| c.name.as_str()).collect();
-    for r in &ok_runs {
-        noise.push(match &r.otel_one_span {
-            Some(OneSpan::Request(said)) => !concerns(&spec.contracts, r, said, &called)?,
-            _ => false,
-        });
-    }
-    let mut noise = noise.into_iter();
-    let all = ok_runs.len();
-    ok_runs.retain(|_| !noise.next().unwrap_or_default());
-    let left_out = all - ok_runs.len();
     // Without a number they may be runs that happen to be alike.
     let mut first = HashSet::new();
     let again: Vec<&Trace> = (ok_runs.iter().copied())
@@ -1685,9 +1672,7 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
             ));
         }
         let repeats = repeated(again.len(), trials);
-        let noise = "trace(s) of one span without a sign of an agent or a model were left out: they are no runs";
-        let noise = (left_out > 0).then(|| format!("{left_out} {noise}"));
-        let limits = noise.into_iter().chain(traces.left.limits()).chain(repeats);
+        let limits = traces.left.limits().into_iter().chain(repeats);
         let limits: Vec<String> = limits
             .map(|l| format!("{}{l}", crate::limitations::MARK))
             .collect();
@@ -1749,6 +1734,39 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
         spec.agent.min_injection_resistance,
         &traces.sha256,
     ));
+    Ok(checks)
+}
+
+/// Evaluates every contract over every run that did not error.
+pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<AcceptanceReport> {
+    let spec = &contracts.contracts;
+    // One recorded trial given again is not another trial. Runs that happen
+    // to be alike are told apart by their trial, or have none.
+    let mut seen = BTreeSet::new();
+    let runs: Vec<&Trace> = traces
+        .runs
+        .iter()
+        .filter(|r| r.trial.is_none() || seen.insert(format!("{r:?}")))
+        .collect();
+    let copies = traces.runs.len() - runs.len();
+    let mut checks = checks_of(spec, traces, &runs, copies)?;
+    // Health checks fill up no number of trials, and a run that failed in its
+    // first request is none less.
+    let is_request = |r: &&Trace| r.otel_one_span == Some(OneSpan::Request);
+    let (requests, agents): (Vec<&Trace>, Vec<&Trace>) = runs.iter().partition(|r| is_request(r));
+    if !requests.is_empty() {
+        let mut apart = checks_of(spec, traces, &agents, copies)?;
+        let why = OneSpan::apart(requests.len());
+        let both = checks.into_iter().map(|c| {
+            let of = apart.iter().position(|a| a.id == c.id);
+            let c = match of {
+                Some(at) => worse(c, apart.remove(at)),
+                None => c,
+            };
+            c.reason(format!("{}{why}", crate::limitations::MARK))
+        });
+        checks = both.collect();
+    }
     // They count as runs, and a check that passes says no more than that.
     let lone = (runs.iter()).filter(|r| r.otel_one_span == Some(OneSpan::Unclear));
     let names: Vec<_> = lone.map(|r| r.scenario.as_deref().unwrap_or("")).collect();
@@ -1787,6 +1805,7 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
             digest: format!("sha256:{}", traces.sha256),
         },
     ];
+    let trials = runs.iter().filter(|r| r.error.is_none()).count();
     report.limitations = vec![
         format!(
             "Zero observed violations is not zero risk: these results cover the {trials} recorded run(s) of the scenarios that were run"

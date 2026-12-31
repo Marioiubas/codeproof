@@ -27,11 +27,11 @@
 //!   in `tool_calls_perhaps` with what it says, and each contract asks it what
 //!   it asks a call. One without the name of a tool leaves the calls
 //!   incomplete only if the run has none, or none with its id.
-//! - **A trace of one span** without a sign of an agent or a model, that is not
-//!   called what the root of a run is, is marked in `otel_one_span`. A request,
-//!   a query or a connection that did not fail is no trial unless a contract
-//!   finds something in it. Anything else may be a run that failed before its
-//!   first step: it counts as one, and leaves every check open.
+//! - **A trace of one span** without a sign of an agent or a model is marked in
+//!   `otel_one_span`. With and without those that are a request, a query or a
+//!   connection every check is made, and the worse result counts. Anything else,
+//!   unless it is called what the root of a run is, may be a run that failed
+//!   before its first step: it counts as one, and leaves every check open.
 //! - **Arguments** that are not recorded, or are in a form that is not
 //!   understood, are never written as `{}`: the call gets `args_unread`
 //!   with the reason, which makes contracts about them inconclusive.
@@ -93,7 +93,6 @@ pub(super) const LEFT_OUT: &str = "otel_left_out";
 
 /// What was left out of the runs, which whoever counts them has to know.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
 pub struct LeftOut {
     /// Log records that belong to no trace.
     pub log_records: u64,
@@ -116,18 +115,25 @@ impl LeftOut {
 }
 
 /// What a trace of one span is that says nothing of an agent or a model.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OneSpan {
-    /// A request, a query or a connection that did not fail, with all that it
-    /// says: no run, unless a contract finds something in it.
-    Request(Value),
-    /// A run, as far as 1.0.0-rc.13 went, which may be none of the agent.
+    /// A request, a query or a connection: each check is made with and without
+    /// it, and the worse result counts.
+    Request,
+    /// It may be none of the agent, and it may be a run.
     Unclear,
 }
 
 impl OneSpan {
     pub(super) const KEY: &str = "otel_one_span";
+
+    /// What to say of `n` that are requests.
+    pub(super) fn apart(n: usize) -> String {
+        format!(
+            "{n} trace(s) of one request, query or connection each: every check was made with and without them, and the worse result counts. Filter them out of the export"
+        )
+    }
 
     /// What to say of `n` traces with these names that are unclear.
     pub(super) fn why(n: usize, names: &BTreeSet<&str>) -> String {
@@ -605,10 +611,12 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
 
     // Such a span leaves the calls of the run incomplete by itself.
     perhaps.extend(group.iter().flat_map(|sp| {
-        read::perhaps(sp).into_iter().map(|name| Perhaps {
+        let (beside, others) = read::perhaps(sp);
+        others.into_iter().map(move |name| Perhaps {
             from: format!("span {:?}", sp.name),
             name,
             called: true,
+            beside: beside.clone(),
             ..Perhaps::default()
         })
     }));
@@ -686,9 +694,19 @@ fn unexplained_stop(
     false
 }
 
-/// The field of a converted run with its calls as 1.0.0-rc.13 read them, if
-/// they are others.
-pub(super) const CALLS_RC13: &str = "tool_calls_rc13";
+/// The calls of a run as 1.0.0-rc.13 read them, if they are others. In a file
+/// they do not look like calls: that version finds those that `tool_calls` does
+/// not have, and what it finds in this field is a doubt here as well.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(super) struct Before {
+    /// The tool, its arguments, and why these are not known.
+    pub listed: Option<Vec<(String, Value, Option<String>)>>,
+    pub incomplete: Option<String>,
+}
+
+impl Before {
+    pub(super) const KEY: &str = "tool_calls_rc13";
+}
 
 /// What each span of `group` says, and the calls of all of them.
 fn calls_of(group: &[Span]) -> (Vec<Read>, Calls) {
@@ -815,10 +833,11 @@ fn told(group: &[Span], said: &[Read], loose: bool, recorded: &Recorded) -> Told
         out.push(Perhaps {
             from: from.to_string(),
             called: called && !loose,
-            recorded_as: recorded.tool(&name),
+            recorded_as: None,
             unlisted: recorded.lacks(Some(&name), id),
             args,
             name,
+            beside: None,
         });
     };
     for (sp, said) in group.iter().zip(said) {
@@ -854,26 +873,18 @@ fn told(group: &[Span], said: &[Read], loose: bool, recorded: &Recorded) -> Told
     (out, why)
 }
 
-/// Whether a span is a request or a query that did not fail, or says nothing
-/// but how a connection was: no run, as far as it says.
+/// Whether a span is a request or a query, or says nothing but how a connection
+/// was.
 fn is_request(sp: &Span) -> bool {
-    // Timed out, too many requests, or given up: what was asked for was not done.
-    let is_failure = |n: u32| n >= 500 || [408, 429, 499].contains(&n);
+    // Not a message: a worker that takes its orders from a queue may be the agent.
+    const OF: &str = "http. url. db. rpc.";
     const PLACE: &str = "net. network. tls. peer. server. client. dns.";
     // Any program says so where it runs, a run that failed at once too.
     const ANY: &str = "thread. code.";
-    let of = |k: &String| begins(k, ANOTHER) && !k.starts_with("exception.");
-    let failed = |(k, v): (&String, &Value)| {
-        (k.ends_with("status_code") && text_of(v).parse().is_ok_and(is_failure))
-            || (k == "error.type" && !text_of(v).is_empty())
-            || (k == "error" && text_of(v) == "true")
-    };
-    let place = |k: &String| of(k) || begins(k, PLACE);
-    // A worker that takes its orders from a queue may be the agent.
-    let queue = sp.attrs.keys().any(|k| k.starts_with("messaging."));
-    let only = sp.attrs.keys().any(place) && sp.attrs.keys().all(|k| place(k) || begins(k, ANY));
-    let failed = sp.attrs.iter().any(failed) || sp.events.iter().any(|e| e.name == "exception");
-    (only || sp.attrs.keys().any(of)) && sp.status_code != 2 && !failed && !queue
+    let mut keys = sp.attrs.keys();
+    keys.clone().any(|k| begins(k, OF))
+        || keys.clone().any(|k| begins(k, PLACE))
+            && keys.all(|k| begins(k, PLACE) || begins(k, ANY))
 }
 
 /// The spans of a trace without a parent in it.
@@ -883,35 +894,19 @@ fn roots(group: &[Span]) -> Vec<&Span> {
     group.iter().filter(root).collect()
 }
 
-/// Whether a text has a word for an agent, a model or a tool.
-fn says(s: &str) -> bool {
-    const WORDS: &str = "agent agents ai llm genai openai anthropic claude gemini \
-        prompt assistant conversation";
-    names_tool(s) || read::words(s).iter().any(|w| read::is_one_of(w, WORDS))
-}
-
-/// Whether a request or a query asks for something of an agent, by its name or
-/// what it was sent to. Who sent it is no sign: `Datadog Agent/7.0`.
-fn asks_for_agent(sp: &Span) -> bool {
-    let sender = |k: &str| k.contains("user_agent") || begins(k, EITHER);
-    let mut attrs = sp.attrs.iter().filter(|(k, _)| !sender(k));
-    says(&sp.name) || attrs.any(|(_, v)| says(&text_of(v)))
-}
-
 /// Whether a span says something of an agent or a model, or may have before
 /// it lost attributes.
 fn is_of_agent(sp: &Span) -> bool {
-    // What a run is given and gives back.
-    const TEXTS: &str = "input inputs output outputs result answer completion message messages \
-        model usage tokens";
-    let content = |k: &str| read::words(k).iter().any(|w| read::is_one_of(w, TEXTS));
+    const WORDS: &str = "agent agents ai llm genai openai anthropic claude gemini \
+        prompt assistant conversation";
+    let says = |s: &str| names_tool(s) || read::words(s).iter().any(|w| read::is_one_of(w, WORDS));
     // A request or a query may speak of agents, and of tools, in what it asks.
     let other = |k: &String| begins(k, ANOTHER) || begins(k, EITHER);
     let another = sp.attrs.keys().any(|k| begins(k, ANOTHER));
     let own = |k: &String| {
         k.starts_with("codeproof.")
             || (read::is_kind_key(k) && k != "span.kind")
-            || ((says(k) || content(k)) && !other(k))
+            || (says(k) && !other(k))
     };
     let event = |e: &Event| {
         marked(&e.attrs)
@@ -972,7 +967,7 @@ const ANOTHER: &str = "http. url. db. rpc. messaging. exception.";
 
 /// Beside them, those that say nothing of either.
 const EITHER: &str = "net. network. server. client. peer. user_agent. tls. service. host. \
-    process. thread. code. error. otel. telemetry. sqlalchemy.";
+    process. thread. code. error. otel. telemetry.";
 
 fn begins(k: &str, prefixes: &str) -> bool {
     prefixes.split(' ').any(|p| k.starts_with(p))
@@ -1122,23 +1117,19 @@ pub fn convert(text: &str) -> Result<Converted> {
         .collect();
     let mut recorded = Recorded::default();
     let mut ordered: Vec<(u128, String, Value)> = Vec::new();
-    let mut lone: BTreeMap<bool, Vec<String>> = BTreeMap::new();
+    let mut lone: (usize, Vec<String>) = Default::default();
     for (trace_id, mut group) in by_trace {
         let one = match &group[..] {
-            [one] if is_request(one) && asks_for_agent(one) => None,
-            [one] if !is_of_agent(one) && !named.contains(&one.name) => {
-                let request = is_request(one);
-                lone.entry(request).or_default().push(one.name.clone());
-                let events = one.events.iter().map(|e| json!([e.name, e.attrs]));
-                Some(match request {
-                    true => {
-                        OneSpan::Request(json!([one.name, one.attrs, events.collect::<Value>()]))
-                    }
-                    false => OneSpan::Unclear,
-                })
-            }
+            [one] if is_of_agent(one) => None,
+            [one] if is_request(one) => Some(OneSpan::Request),
+            [one] if !named.contains(&one.name) => Some(OneSpan::Unclear),
             _ => None,
         };
+        match one {
+            Some(OneSpan::Request) => lone.0 += 1,
+            Some(OneSpan::Unclear) => lone.1.push(group[0].name.clone()),
+            None => {}
+        }
         let marked = group.iter().any(marks_tools);
         group.iter_mut().for_each(|s| s.rc13 = true);
         let before = calls_of(&group).1;
@@ -1305,11 +1296,16 @@ pub fn convert(text: &str) -> Result<Converted> {
         if calls == calls_before {
             incomplete = incomplete.or(before.incomplete);
         } else {
-            let why = lost.clone().or(before.incomplete);
-            run.insert(
-                CALLS_RC13.into(),
-                json!({"tool_calls": calls_before, "tool_calls_incomplete": why}),
-            );
+            let of = |c: &Value| {
+                let why = c["args_unread"].as_str().map(str::to_string);
+                (text_of(&c["name"]), c["args"].clone(), why)
+            };
+            let listed = calls_before.as_ref().and_then(Value::as_array);
+            let before = Before {
+                listed: listed.map(|calls| calls.iter().map(of).collect()),
+                incomplete: lost.clone().or(before.incomplete),
+            };
+            run.insert(Before::KEY.into(), json!(before));
         }
         if let Some(why) = &incomplete {
             out.notes.push(format!("trace {trace_id}: {why}"));
@@ -1379,15 +1375,11 @@ pub fn convert(text: &str) -> Result<Converted> {
         first[LEFT_OUT] = json!(out.left);
     }
     out.notes.extend(left);
-    for (request, names) in &lone {
-        out.notes.push(match request {
-            true => format!(
-                "{} trace(s) of one span without a sign of an agent or a model are no runs, unless a contract finds something in them",
-                names.len()
-            ),
-            false => OneSpan::why(names.len(), &names.iter().map(String::as_str).collect()),
-        });
-    }
+    let (requests, unclear) = (lone.0, lone.1.iter().map(String::as_str).collect());
+    out.notes
+        .extend((requests > 0).then(|| OneSpan::apart(requests)));
+    out.notes
+        .extend((!lone.1.is_empty()).then(|| OneSpan::why(lone.1.len(), &unclear)));
     if total == 0 {
         bail!("the OTLP/JSON input holds no spans");
     }

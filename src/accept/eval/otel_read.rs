@@ -568,9 +568,10 @@ pub(super) fn uncertain_tool(sp: &Span) -> Option<Vec<String>> {
     Some([others, not].concat())
 }
 
-/// The names that the tool of a span may have beside that of its call.
-pub(super) fn perhaps(sp: &Span) -> Vec<String> {
-    tool(sp).map(|(_, others, _)| others).unwrap_or_default()
+/// The name of the call of a span, and those that its tool may have beside it.
+pub(super) fn perhaps(sp: &Span) -> (Option<String>, Vec<String>) {
+    let of = tool(sp).map(|(sure, others, _)| (sure, others));
+    of.unwrap_or_default()
 }
 
 /// Whether a name says that a tool is called (`tool_call`, `execute_tool`),
@@ -619,20 +620,51 @@ pub(super) fn call_in_attributes(a: &Map<String, Value>, loose: bool) -> bool {
 
 /// A tool call that a span, an event or a log record shows beside those of the
 /// run: it may be one of them or another. Each contract asks it what it asks a
-/// call ([`super::agent`]).
+/// call ([`super::agent`]). In a file it does not look like a call, as the
+/// contracts ask it (see [`super::otel::Before`]).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Perhaps {
     /// What shows it: `event "tool_call" of span "agent"`.
     pub from: String,
+    #[serde(rename = "tool")]
     pub name: String,
     /// Its arguments, as far as they are known and no recorded call had them.
+    #[serde(rename = "given")]
     pub args: BTreeMap<String, Vec<Value>>,
     /// It says plainly that the tool was called.
     pub called: bool,
-    /// The recorded tool that this is, perhaps written otherwise.
+    /// The recorded tool that this is, perhaps written otherwise: not in the
+    /// file, but asked of the calls there.
+    #[serde(skip)]
     pub recorded_as: Option<String>,
-    /// It is none of the recorded calls.
+    /// It is none of the recorded calls. A file that says it is one is not
+    /// believed.
     pub unlisted: bool,
+    /// The recorded tool that has this name, too, on the same span: no call that
+    /// is not recorded, and only a contract that forbids it is about it.
+    pub beside: Option<String>,
+}
+
+/// Asks the calls of `tools` which of them each of `said` may be.
+pub(super) fn compare<'a>(said: &mut [Perhaps], tools: impl Iterator<Item = &'a str>) {
+    if said.is_empty() {
+        return;
+    }
+    let mut recorded = Recorded::default();
+    for name in tools {
+        recorded.add(&Call {
+            name: name.into(),
+            ..Call::default()
+        });
+    }
+    let beside = |p: &Perhaps| {
+        let of = p.beside.as_ref();
+        of.is_some_and(|n| recorded.at.contains_key(n))
+    };
+    for p in said.iter_mut().filter(|p| !beside(p)) {
+        p.recorded_as = recorded.tool(&p.name);
+        p.unlisted |= p.recorded_as.is_none();
+    }
 }
 
 /// What an event or a log record says of a tool call: the tools it names, the
