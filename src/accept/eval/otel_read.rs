@@ -438,9 +438,15 @@ pub(super) fn spelled_alike(a: &str, b: &str) -> bool {
     ToolName::of(a).whole == ToolName::of(b).whole
 }
 
-/// Whether two names on one span are of one tool, or one is `search_2`.
+/// Whether two names on one span are of one tool. They describe one call, so
+/// that one may have any word before the other (`srv_search`), or a number
+/// behind it. A contract that forbids a tool is asked of both ([`perhaps`]).
 fn agree(a: &str, b: &str) -> bool {
-    ToolName::of(a).is(&ToolName::of(b)) || is_again(a, b) || is_again(b, a)
+    let longer = |a: &str, b: &str| {
+        let (x, y) = (words(a), words(b));
+        is_again(a, b) || (!y.is_empty() && x.ends_with(&y))
+    };
+    ToolName::of(a).is(&ToolName::of(b)) || longer(a, b) || longer(b, a)
 }
 
 /// `search_2`, as MLflow calls the second span of one name in a trace.

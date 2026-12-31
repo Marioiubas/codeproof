@@ -335,14 +335,8 @@ fn a_tool_span_is_a_call_of_the_tool_it_names_or_leaves_the_calls_open() {
         ),
         (
             "execute_tool srv__search",
-            json!({"gen_ai.tool.name": "search", "mcp.tool.name": "srv__search"}),
+            json!({"gen_ai.tool.name": "search", "mcp.tool.name": "srv_search"}),
             [Pass; 2],
-        ),
-        // A word before a name makes another tool, `srv_` or `web_`.
-        (
-            "execute_tool search",
-            json!({"gen_ai.tool.name": "search", "mcp.tool.name": "web_search"}),
-            open,
         ),
         (
             "execute_tool db.write",
@@ -889,7 +883,22 @@ fn a_tool_with_another_word_in_its_name_is_another_tool() {
         let got = run(recorded, event, event);
         assert_eq!(got, [Fail, Inconclusive], "{event} beside {recorded}");
     }
-    // The same for a span that lists tools without a span of their own.
+    // Two names on one span are of one call, which must be neither if it is
+    // forbidden.
+    for (name, other) in [("search", "web_search"), ("web_search", "search")] {
+        let attrs = json!({"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name, "mcp.tool.name": other});
+        let one = span(3, 1, &format!("execute_tool {name}"), attrs);
+        let traces = doc(&[root(), chat(), one]).to_string();
+        for (forbidden, want) in [("other", Pass), (name, Fail), (other, Fail)] {
+            let contracts = CONTRACTS
+                .replace("\"db.write\"", &format!("{forbidden:?}"))
+                .replace("\"search\"", &format!("{name:?}"));
+            let r = eval(dir.path(), &contracts, &traces);
+            let got = ["forbid", "allow"].map(|id| check(&r, id).verdict);
+            assert_eq!(got, [want, Pass], "{name} and {other}, not {forbidden}");
+        }
+    }
+    // Another tool for a span that lists tools without a span of their own.
     let listed = |names: Value| {
         let attrs = json!({"gen_ai.system": "x", "tools": names});
         let spans = [root(), chat(), span(3, 1, "running tools", attrs), {
