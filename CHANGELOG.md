@@ -53,7 +53,8 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - Requirement CP-81: the fixes of this audit, with its tests in `tests/v100_rc14_{accept,agents,runs,match,static,tags}_tests.rs`.
 
 ### Fixed
-- Time that grew with the square for very many Rust modules (new in rc.13) and for calls in a `TestMain`.
+- Time that grew with the square for very many Rust modules (new in rc.13), for calls in a `TestMain`, and for the tool calls of a long agent trace.
+- **A report of JUnit 5 could end the run with an internal error** (exit code 2): one that has only the repetitions of a `@RepeatedTest` of a class without their test, where a tag is on a row of another test of that class. Since 1.0.0-rc.10. Nothing was accepted by it.
 - The name of a contract could forge a line in the output of `doctor`.
 - `mocha --dry-run=false` was taken for a dry run.
 - A sentence in the entry for rc.13, on remediations that are about models only.
@@ -69,7 +70,7 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - **Some valid tests earn `traced` only,** such as those that give a caught failure to a helper that raises another error, or those of a base class behind `del Base` (since rc.13; write the base without `TestCase`, and extend both).
 - All others are in [docs/AUDIT_1.0_RC13.md](docs/AUDIT_1.0_RC13.md#known-limitations).
 
-Test suite growth: 731 to 2077 tests (+184.1%) in 121 binaries, almost all of it regression tests for the twelve audits and the reviews of their fixes.
+Test suite growth: 731 to 2078 tests (+184.3%) in 121 binaries, almost all of it regression tests for the twelve audits and the reviews of their fixes.
 
 ## [1.0.0-rc.13] - 2026-12-30
 
