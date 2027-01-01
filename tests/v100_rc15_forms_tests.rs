@@ -62,3 +62,34 @@ fn a_form_counts_only_where_it_can_fail() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+// Each test read its whole file again for these: 2000 fields took over a minute.
+// @req(CP-82)
+#[test]
+fn what_a_file_says_is_read_once() {
+    let many = |n: usize, one: &dyn Fn(usize) -> String| (0..n).map(one).collect::<String>();
+    let java = format!(
+        "class PayTest {{\n{}{}}}\n",
+        many(2000, &|i| format!(
+            "  private SoftAssertions s{i} = new SoftAssertions();\n"
+        )),
+        many(500, &|i| format!(
+            "  @Test void t{i}() {{ s{i}.assertThat(new Pay().refund({i})).isEqualTo({i}); }}\n"
+        )),
+    );
+    let python = format!(
+        "from asyncio import gather, create_task\nERRS = (KeyError,)\n{}",
+        many(3000, &|i| format!(
+            "def test_{i}():\n    try:\n        assert f({i}) == {i}\n    except ERRS:\n        raise\n"
+        ))
+    );
+    for (file, text) in [("PayTest.java", java), ("test_pay.py", python)] {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "codeproof.toml", "[project]\nname = \"x\"\n");
+        write(d.path(), file, &text);
+        let began = std::time::Instant::now();
+        found(d.path(), file);
+        let took = began.elapsed();
+        assert!(took.as_secs() < 30, "{file}: {took:?}");
+    }
+}

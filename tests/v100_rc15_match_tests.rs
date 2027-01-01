@@ -206,9 +206,7 @@ fn a_subtest_that_a_function_starts_has_to_have_run() {
         (
             "a check beside skipped rows",
             go(
-                &format!(
-                    "\tfor _, c := range []row{{{{\"a\", 9}}}} {{\n\t\tt.Run(c.name, func(t *testing.T) {{ t.Skip(\"later\") }})\n\t}}\n\t// @req(R1)\n\tcheck(t, Refund(2), 2)"
-                ),
+                "\tfor _, c := range []row{{\"a\", 9}} {\n\t\tt.Run(c.name, func(t *testing.T) { t.Skip(\"later\") })\n\t}\n\t// @req(R1)\n\tcheck(t, Refund(2), 2)",
                 &go_ran(&[("a", "SKIP")]),
             ),
             "tested",

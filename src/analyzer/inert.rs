@@ -39,11 +39,13 @@
 
 use super::decl::{encloses, outermost};
 use super::node_text;
+use super::per_file::{Last, of_file, placed_words};
 use super::rejected::{self, Does};
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
 use crate::walk::{Visit, preorder, preorder_with};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -1503,44 +1505,68 @@ fn types_by_name<'s>(n: Node<'_>, source: &'s str) -> Option<&'s str> {
     if n.kind() != "identifier" || name.ends_with("Error") || name.ends_with("Exception") {
         return None;
     }
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    let mut given = None;
-    for (at, _) in source.match_indices(name) {
-        let (before, after) = (&source[..at], &source[at + name.len()..]);
-        if before.ends_with(|c| word(c) || c == '.') || after.starts_with(word) {
-            continue;
-        }
-        let line = before.rsplit('\n').next().unwrap_or("").trim_start();
-        let sets = after
-            .trim_start_matches([' ', '\t'])
-            .strip_prefix('=')
-            .filter(|rest| !rest.starts_with('='));
-        match sets {
-            Some(rest) if before.is_empty() || before.ends_with('\n') => {
-                if given.replace(rest).is_some() {
-                    return None;
-                }
-            }
-            Some(_) => return None,
-            // A parameter, or what a loop or an import gives.
-            None if ["def ", "async def ", "lambda", "for ", "from ", "import "]
-                .iter()
-                .any(|w| line.starts_with(w) || line.contains(&format!(" {w}"))) =>
-            {
-                return None;
-            }
-            None => {}
+    thread_local!(static LAST: Last<HashMap<String, (usize, usize)>> = const { RefCell::new(None) });
+    let known = LAST.with(|last| of_file(last, source, read_types));
+    known.get(name).map(|&(from, to)| &source[from..to])
+}
+
+/// The names that a file gives a list of types, or one, at its top, and where
+/// that is.
+fn read_types(source: &str) -> HashMap<String, (usize, usize)> {
+    let blank = [' ', '\t'];
+    let value = |at: usize| {
+        let after = source[at..].trim_start_matches(blank).strip_prefix('=')?;
+        (!after.starts_with('=')).then(|| source.len() - after.len())
+    };
+    let mut given: HashMap<&str, Option<usize>> = HashMap::new();
+    for (at, name) in placed_words(source) {
+        if (at == 0 || source[..at].ends_with('\n'))
+            && let Some(from) = value(at + name.len())
+        {
+            let first = !given.contains_key(name);
+            given.insert(name, first.then_some(from));
         }
     }
-    let given = given?.trim_start_matches([' ', '\t']);
-    let end = match given.starts_with('(') {
-        true => given.find(')')? + 1,
-        false => given.find('\n').unwrap_or(given.len()),
+    if given.is_empty() {
+        return HashMap::new();
+    }
+    // What follows one of these on its line is a parameter, or what a loop or
+    // an import gives.
+    let (mut before, mut gives) = (0, false);
+    for (at, name) in placed_words(source) {
+        gives &= !source[before..at].contains('\n');
+        before = at;
+        if matches!(name, "def" | "lambda" | "for" | "from" | "import") {
+            gives = true;
+            continue;
+        }
+        let Some(from) = given.get_mut(name).filter(|from| from.is_some()) else {
+            continue;
+        };
+        let sets = value(at + name.len()).is_some();
+        let at_top = at == 0 || source[..at].ends_with('\n');
+        if (gives || sets && !at_top) && !source[..at].ends_with('.') {
+            *from = None;
+        }
+    }
+    let plain = |c: char| {
+        c.is_alphanumeric() || c.is_whitespace() || matches!(c, '_' | '.' | ',' | '(' | ')')
     };
-    let rest = given[end..].split('\n').next().unwrap_or("").trim();
-    let types = given[..end].trim();
-    let plain = |c: char| word(c) || c.is_whitespace() || matches!(c, '.' | ',' | '(' | ')');
-    (rest.is_empty() && !types.is_empty() && types.chars().all(plain)).then_some(types)
+    let types = |from: usize| {
+        let text = source[from..].trim_start_matches(blank);
+        let from = source.len() - text.len();
+        let end = match text.starts_with('(') {
+            true => text.find(')')? + 1,
+            false => text.find('\n').unwrap_or(text.len()),
+        };
+        let rest = text[end..].split('\n').next().unwrap_or("").trim();
+        let types = text[..end].trim_end();
+        (rest.is_empty() && !types.is_empty() && types.chars().all(plain))
+            .then_some((from, from + types.len()))
+    };
+    let all = given.into_iter();
+    all.filter_map(|(name, from)| Some((name.to_string(), types(from?)?)))
+        .collect()
 }
 
 /// Whether an assertion says only that there is an error, or that it is of

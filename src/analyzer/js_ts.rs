@@ -1195,14 +1195,15 @@ fn is_awaited_by_name<'t>(
     let text = node_text(name, source);
     // `p = other()` would be what is awaited then.
     let given_again = || {
-        let mut found = false;
-        crate::walk::preorder(callback, |n, _| {
-            let left = n.child_by_field_name("left");
-            found |= n.kind().contains("assignment")
-                && left.is_some_and(|l| node_text(l, source) == text);
-            crate::walk::Visit::Descend
-        });
-        found
+        let (whole, own) = (node_text(callback, source), name.end_byte());
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        whole.match_indices(text).any(|(at, _)| {
+            let (before, after) = (&whole[..at], &whole[at + text.len()..]);
+            let sets = after.trim_start().strip_prefix('=');
+            callback.start_byte() + at + text.len() != own
+                && !before.ends_with(|c| word(c) || c == '.')
+                && sets.is_some_and(|rest| !rest.starts_with(['=', '>']))
+        })
     };
     let own = |n: Node<'t>| {
         let mut at = links.parent(n);
@@ -1232,6 +1233,7 @@ fn is_awaited_by_name<'t>(
     // Up to where the test may have ended.
     let may_end = |s: &Node<'t>| {
         s.kind() != "return_statement"
+            && node_text(*s, source).contains("return")
             && node_text(*s, source)
                 .split(|c: char| !c.is_alphanumeric() && c != '_')
                 .any(|w| w == "return")

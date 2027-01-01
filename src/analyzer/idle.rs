@@ -9,11 +9,14 @@
 
 use super::inert::{Span, brief, callee, is, is_block, is_closure, named, said, short, span, tail};
 use super::node_text;
+use super::per_file::{Last, of_file, placed_words};
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::{FileHelpers, js_dealias};
 use crate::dataflow::py_names::canonical;
 use crate::walk::{Visit, preorder};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use tree_sitter::Node;
 
 /// What waits for work a test started elsewhere, in lower case.
@@ -841,14 +844,13 @@ impl<'t> Idle<'t> {
             };
             let fields = match self.statements.iter().any(soft) {
                 true => soft_fields(source),
-                false => Vec::new(),
+                false => Rc::default(),
             };
-            for name in fields {
-                // One of the test's own, of the same name.
-                if self.soft.contains(&name) {
-                    continue;
-                }
-                let own = self.statements.iter().filter(|(_, at)| of(at).0 == name);
+            if !fields.is_empty() {
+                // Not one of the test's own, of the same name.
+                let fields: HashSet<&str> = fields.iter().map(String::as_str).collect();
+                let is = |name: &str| fields.contains(name) && !self.soft.contains(&name);
+                let own = self.statements.iter().filter(|(_, at)| is(of(at).0));
                 dead.extend(own.map(|(_, s)| *s));
             }
         }
@@ -860,7 +862,12 @@ impl<'t> Idle<'t> {
 /// The fields of a file that hold AssertJ's `SoftAssertions`, where nothing in
 /// the file ever asks for what they found and nothing else can: no extension or
 /// rule does it, they are private, and they are handed to nobody.
-fn soft_fields(source: &str) -> Vec<&str> {
+fn soft_fields(source: &str) -> Rc<Vec<String>> {
+    thread_local!(static LAST: Last<Vec<String>> = const { RefCell::new(None) });
+    LAST.with(|last| of_file(last, source, read_soft_fields))
+}
+
+fn read_soft_fields(source: &str) -> Vec<String> {
     let known = |w: &str| source.contains(w);
     if !known("SoftAssert")
         || [
@@ -880,7 +887,7 @@ fn soft_fields(source: &str) -> Vec<&str> {
     {
         return Vec::new();
     }
-    let mut out = Vec::new();
+    let mut out: Vec<&str> = Vec::new();
     for line in source.lines().filter(|l| l.contains("private ")) {
         let Some((declared, made)) = line.split_once('=') else {
             continue;
@@ -893,18 +900,20 @@ fn soft_fields(source: &str) -> Vec<&str> {
         }
         let name = declared.split(':').next().unwrap_or("").trim_end();
         let name = name.rsplit([' ', '\t']).next().unwrap_or("");
-        let handed = source.match_indices(name).any(|(at, _)| {
-            let word = |c: char| c.is_alphanumeric() || c == '_';
-            let (before, after) = (&source[..at], &source[at + name.len()..]);
-            !before.ends_with(word)
-                && !after.starts_with(word)
-                && after.trim_start().starts_with([',', ')', ';'])
-        });
-        if !name.is_empty() && !handed {
+        if !name.is_empty() {
             out.push(name);
         }
     }
-    out
+    let mut handed: HashSet<&str> = HashSet::new();
+    if !out.is_empty() {
+        let given = |(at, w): &(usize, &str)| {
+            let after = source[at + w.len()..].trim_start();
+            after.starts_with([',', ')', ';'])
+        };
+        handed.extend(placed_words(source).filter(given).map(|(_, w)| w));
+    }
+    out.retain(|name| !handed.contains(name));
+    out.into_iter().map(str::to_string).collect()
 }
 
 /// Rust: the handles of the threads and tasks a test starts, by the variable

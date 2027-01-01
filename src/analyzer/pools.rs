@@ -18,7 +18,9 @@
 
 use super::inert::{Span, callee, is_closure, named, short, span, tail};
 use super::node_text;
+use super::per_file::{Last, of_file, placed_words};
 use crate::walk::preorder_with;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -441,20 +443,25 @@ fn of_futures(call: Node<'_>, source: &str) -> bool {
 
 /// Whether the file has `from asyncio import … name …`.
 fn imported(name: &str, source: &str) -> bool {
+    thread_local!(static LAST: Last<HashSet<String>> = const { RefCell::new(None) });
+    LAST.with(|last| of_file(last, source, read_imported))
+        .contains(name)
+}
+
+fn read_imported(source: &str) -> HashSet<String> {
     ["from asyncio import", "from concurrent.futures import"]
         .iter()
         .flat_map(|from| source.split(from).skip(1))
-        .any(|rest| {
+        .flat_map(|rest| {
             let end = if rest.trim_start().starts_with('(') {
                 ')'
             } else {
                 '\n'
             };
             let names = rest.split(end).next().unwrap_or("");
-            names
-                .split(|c: char| !c.is_alphanumeric() && c != '_')
-                .any(|w| w == name)
+            placed_words(names).map(|(_, w)| w.to_string())
         })
+        .collect()
 }
 
 /// Whether what fails in this is kept, though it is awaited, and by what:
