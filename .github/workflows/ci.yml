@@ -156,10 +156,12 @@ jobs:
         run: cargo run --locked -- check-proof .
 
       - name: Generate SARIF report
+        # From the report of the self-verify run, whose seal is checked above: the
+        # same file as a second `verify` makes, without another run of the suite.
         # Exit 3 accepted on Windows only; the self-verify step checks why.
         run: |
           set +e
-          cargo run --locked -- verify . --no-artifact --format sarif --output codeproof.sarif
+          cargo run --locked -- render --from .codeproof/report.json --format sarif --output codeproof.sarif
           code=$?
           set -e
           if [ "$code" -ne 0 ] && ! { [ "$code" -eq 3 ] && [ "$RUNNER_OS" = Windows ]; }; then
