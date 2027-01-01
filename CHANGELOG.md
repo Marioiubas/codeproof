@@ -39,7 +39,6 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - `render --from` of a workspace report says on the terminal and in Markdown that nothing checks it: such a report has no digest. The reports of the members have one.
 - The name of a file could forge a line in the output of `discover`.
 - The advice for Mocha names its own reporter: `mocha-junit-reporter` does not run with Mocha 12.
-- Two tests of CodeProof had a date in them that passed.
 
 ### Known limits
 - **Results that the code under test forges** are not noticed, as in 1.0.0-rc.14. Neither is a results file that contradicts what the runner prints about skipped tests, nor one that the tests write over.
