@@ -220,7 +220,8 @@ of the signal.
 
 ## Known limitations
 
-**Static analysis.** Still credited, though the test cannot fail:
+**Static analysis.** Still credited, though the test cannot fail. (1.0.0-rc.15 closes the
+two forms of `StepVerifier` and `SoftAssertions`, and the first two of the async ones.)
 
 - a flag set in a handler and asserted afterwards when any error sets it;
 - tables that are empty through a class attribute, a fixture's `params=[]`, a

@@ -1,5 +1,54 @@
 # Changelog
 
+## [1.0.0-rc.15] - 2027-01-01
+
+Before another audit, two tests of the audits themselves. In one, defects were planted in a private copy of CodeProof and the internal auditors looked for them without knowing of them: **they found 3 of 20.** So a small number of findings in one of our audits says little about how many defects are left, and the next audit will use another method, with planted defects of its own. In the other, tests and code tried to forge the results of their own run; what CodeProof cannot prevent there is the limit that 1.0.0-rc.14 states. This release fixes what both found in CodeProof: **three serious defects, all older than rc.14,** twelve medium ones and the low ones. No audit has looked at it yet.
+
+### Security
+- **`gate --changed-files` could run a program that the settings of the clone name.** With `log.showSignature` and `gpg.program` in `.git/config`, git started that program when the gate asked the history for a file and a signed commit was in it. The settings of a clone do not come with a `git clone` or a pull request, so this needs someone who can write to `.git`, such as an earlier step of the same job. Git is now told not to check signatures there.
+
+### Changed
+These can change a verdict or an exit code. **After the upgrade, make a new baseline report for `codeproof compare`.**
+
+**Whose result it is**
+- **A subtest that a helper starts has to have run.** A tag above `integration(t, "partial", …)` was judged by the whole test, which also passes when that subtest is skipped, so a requirement whose check never ran was `tested`. This holds for Go, `node:test` and Python's `subTest`. **Action needed** where it is `traced` now: run the subtest, or put the tag where the check is.
+
+**Static analysis**
+- **Python: what a task keeps counts only where it is asked.** `gather(…, return_exceptions=True)`, `asyncio.wait(…)` and a task that nobody awaits keep a failed assertion to themselves. A test that did not look at it had full credit. **Action needed:** await the task, or read its `result()`.
+- **Java:** soft assertions kept in a field of the class count only if something calls `assertAll()` (an extension or a rule does).
+- **C#:** an `Assert.ThrowsAsync(…)` or `Should().ThrowAsync()` that nobody awaits is a finding. Not for NUnit, whose form does not return a task.
+- **Go:** assertions given to a `testing.T` of their own (`assert.New(&testing.T{})`) fail nobody.
+- **Rust:** threads that are collected in a `vec![…]` and never joined.
+- **Python:** `assert [x == 1]`, and a handler that catches the failure by a name from a tuple or an alias.
+- **Kotlin:** `return@runTest` before the assertions.
+
+**Evaluation and imports**
+- **An item of a data set that has several vectors is compared with all of them.** The last one stood for the item, and could hide that it is in the training corpus.
+- **Items that a judge gives no label count as not agreed.** They were left out, so a judge that fails on the hard ones looked better than it is.
+- **One report from a cluster no longer makes the others `observed`** that `kyverno apply` wrote from files.
+- **Coverage:** lines past the end of a file, or of a file that is not there, count only where they were missed; and a total that is smaller than the lines listed is not believed.
+
+### Added
+- **A strict gate names a changed file that a test runner or a build tool loads by itself and that no path of `[protect]` covers.** It is a warning and changes no exit code. The known files are those under ["What to protect"](docs/EVIDENCE_INTEGRITY.md#what-to-protect), which now also has `Gemfile`, `mvnw`, `gradlew`, `gradle/wrapper/`, `buildSrc/`, `go.work`, `global.json` and `nuget.config`. **If you copied the list, extend yours.**
+- Where only the first tests are measured one by one for coverage, `limitations` say how many were left out.
+- Requirement CP-82, with its tests in `tests/v100_rc15_{exec,match,static,accept,forms,gate,outputs}_tests.rs`.
+
+### Fixed
+- **Fewer false findings:** AVA's `test.macro`, a `StepVerifier` in a variable that is verified later, an assertion of a promise in JavaScript that is awaited by its name, a test helper under `#[cfg(test)]` that returns a `Result`, and `flunk` behind a condition.
+- A signed report said among its `limitations` that it has no signature. The signature itself was right.
+- `render --from` of a workspace report says that nothing checks it: such a report has no digest. The reports of the members have one.
+- The name of a file could forge a line in the output of `discover`.
+- The advice for Mocha names its own reporter: `mocha-junit-reporter` does not run with Mocha 12.
+- Two tests of CodeProof had a date in them that passed.
+
+### Known limits
+- **Results that the code under test forges** are not noticed, as in 1.0.0-rc.14. Neither is a results file that contradicts what the runner prints about skipped tests, nor one that the tests write over.
+- The table of files that a runner loads has those known to us and is not complete.
+- A Kotlin test whose `@Throws` names the exception in full, and not by an import, can still be refused.
+- All others are in [docs/AUDIT_1.0_RC13.md](docs/AUDIT_1.0_RC13.md#known-limitations).
+
+Test suite growth: 731 to @@N@@ tests (+@@P@@%) in @@B@@ binaries, almost all of it regression tests for the audits and the reviews of their fixes.
+
 ## [1.0.0-rc.14] - 2026-12-31
 
 Twelfth audit closure. The follow-up audit of rc.13, over the same four areas and with every finding re-checked by an independent verifier, confirmed three high-severity defects. **rc.13 did not meet the first 1.0 criterion.** All three are fixed with regression tests; the medium and low findings are fixed or documented. One of the three came with rc.13. Findings, method and what is not covered: [docs/AUDIT_1.0_RC13.md](docs/AUDIT_1.0_RC13.md). The fixes are new code, so the criterion stays open until an audit of rc.14 finds no high-severity issue. The soak and the external review have not started.

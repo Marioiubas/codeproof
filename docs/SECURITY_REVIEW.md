@@ -1,6 +1,6 @@
 # Security review package
 
-This is what an external reviewer needs to review CodeProof's security-relevant code, as of 0.39. CodeProof is a single binary that an organisation runs itself. Nothing here depends on a service run by the authors.
+This is what an external reviewer needs to review CodeProof's security-relevant code, as of 1.0.0-rc.15. CodeProof is a single binary that an organisation runs itself. Nothing here depends on a service run by the authors.
 
 ## 1. What CodeProof decides, and why it matters
 
@@ -15,7 +15,9 @@ CodeProof is an acceptance layer. It decides whether a change is accepted, and r
 
 | Area | Entry points | Code | Operator docs |
 |---|---|---|---|
-| **Gate and evidence** | `codeproof gate`, `verify`, `evidence`, `seal`, `check-decision` | `src/accept/gate.rs`, `src/accept/policy.rs`, `src/accept/evidence.rs`, `src/accept/stats.rs`, `src/accept/intelos.rs`, `src/accept/import/` | [EVIDENCE_MODEL.md](EVIDENCE_MODEL.md), [EVIDENCE_INTEGRITY.md](EVIDENCE_INTEGRITY.md) |
+| **Gate and evidence** | `codeproof gate`, `verify`, `evidence`, `seal`, `check-decision` | `src/accept/gate.rs`, `src/accept/policy.rs`, `src/accept/evidence.rs`, `src/accept/stats.rs`, `src/accept/intelos.rs`, `src/accept/import/`, `src/accept/runner_files.rs` | [EVIDENCE_MODEL.md](EVIDENCE_MODEL.md), [EVIDENCE_INTEGRITY.md](EVIDENCE_INTEGRITY.md) |
+| **Whether a test ran, and whose result it is** | `verify` (reading the output and the results files of a run) | `src/verifier.rs`, `src/run_outcome.rs`, `src/run_config.rs`, `src/zero_tests.rs`, `src/results_import.rs`, `src/observed_match/` | [RUNTIME_EVIDENCE.md](RUNTIME_EVIDENCE.md), [EVIDENCE_MODEL.md](EVIDENCE_MODEL.md) |
+| **Evaluations** | `eval`, `evidence import` | `src/accept/eval/` | [EVIDENCE_MODEL.md](EVIDENCE_MODEL.md) |
 | **Approvals and attestations** | `approve`, `check-proof`, `attest` | `src/accept/attest.rs`, `src/artifact.rs`, `src/signer.rs` | [CRYPTOGRAPHIC_ATTESTATION.md](CRYPTOGRAPHIC_ATTESTATION.md), [ARTIFACT_SPEC.md](ARTIFACT_SPEC.md) |
 | **Sandboxing** | `verify` (test, coverage and contract commands), `mutate`, `--exec-mode isolated`, brokered execution | `src/exec.rs`, `src/runner.rs`, `src/confined.rs`, `src/interrupt.rs`, `src/mutation/`, `src/contracts/`, `src/broker_exec.rs`, `src/git.rs` | [ISOLATED_EXECUTION.md](ISOLATED_EXECUTION.md), [BROKERED_EXECUTION.md](BROKERED_EXECUTION.md) |
 | **Server mode** | `codeproof api` (HTTP), `mcp`, `lsp` | `src/api_http.rs`, `src/api.rs`, `src/sched.rs`, `src/oidc.rs`, `src/mcp.rs`, `src/lsp.rs` | [OPERATIONS.md](OPERATIONS.md) |
@@ -74,9 +76,23 @@ Security-focused test files:
 - `tests/v072_security_tests.rs`, `tests/v221_fail_closed_tests.rs`, `tests/v250_hostile_tests.rs`;
 - `tests/v320_enterprise_tests.rs`, `tests/v330_keys_tests.rs`, `tests/v340_service_tests.rs`;
 - `tests/v380_robustness_tests.rs`, `tests/v380_fuzz_regressions_tests.rs`;
-- `tests/v390_security_tests.rs`, `tests/v390_evidence_kind_tests.rs`.
+- `tests/v390_security_tests.rs`, `tests/v390_evidence_kind_tests.rs`;
+- `tests/v100_rc*_exec*_tests.rs`, `tests/v100_rc*_accept*_tests.rs`, `tests/v100_rc*_runs_tests.rs`: the regression tests of the internal audits since 1.0.0-rc.1.
 
-## 5. Known limitations
+## 5. What has been looked at, and what that is worth
+
+There were twelve internal audits, the first of 0.39 and the last of 1.0.0-rc.13, each run by the authors with the help of AI agents. Every confirmed high of theirs is fixed; findings, method and limits are in `docs/AUDIT_1.0_*.md`. They are no independent review.
+
+Before 1.0.0-rc.15 their method was tested: of 20 defects planted in a private copy, the auditors found 3. So an area that an audit calls clean is not shown to be clean. Areas where serious defects kept turning up, and where an outside look is worth most:
+
+- whether the result of a run belongs to the test that a requirement names (skipped tests, neighbouring projects, subtests, titles made by loops);
+- runs that look complete and are not (dry runs, runs that end themselves, silent commands);
+- what git, and the settings of a clone, can make CodeProof do;
+- whether evidence is about the commit that the gate judges.
+
+No one outside the project has reviewed this code.
+
+## 6. Known limitations
 
 Each is also stated, with its reasoning, where the threat model covers it:
 
@@ -88,10 +104,10 @@ Each is also stated, with its reasoning, where the threat model covers it:
 - **Revocation and key windows** are checked against times that records state. They bound honest use, not a compromised key.
 - **The HTTP server has no TLS.** The per-address connection cap sees a load balancer's address.
 - **Isolated mode on Windows** copies the tree by path, so a directory swapped for a link during the copy can still be read through.
-- **Static analysis misses some weak tests.** The 1.0.0-rc.1 audit left four medium or low findings open: Ginkgo is not modelled; some JVM and .NET assertion forms are credited without checking anything; JS namespace helpers can borrow another helper's credit; and an `expect` in an unreturned callback counts. They are listed, with what each does, in [AUDIT_1.0_RC1.md](AUDIT_1.0_RC1.md) and under CP003 in [RULES.md](RULES.md). The 1.0.0-rc.2 audit added narrower ones, such as a failure swallowed inside a helper: see [AUDIT_1.0_RC2.md](AUDIT_1.0_RC2.md#known-limitations). So did the 1.0.0-rc.3 audit, such as a test that returns early under a real condition: see [AUDIT_1.0_RC3.md](AUDIT_1.0_RC3.md#known-limitations).
+- **Static analysis misses some weak tests.** The 1.0.0-rc.1 audit left four medium or low findings open: Ginkgo is not modelled; some JVM and .NET assertion forms are credited without checking anything; JS namespace helpers can borrow another helper's credit; and an `expect` in an unreturned callback counts. They are listed, with what each does, in [AUDIT_1.0_RC1.md](AUDIT_1.0_RC1.md) and under CP003 in [RULES.md](RULES.md). The 1.0.0-rc.2 audit added narrower ones, such as a failure swallowed inside a helper: see [AUDIT_1.0_RC2.md](AUDIT_1.0_RC2.md#known-limitations). So did the 1.0.0-rc.3 audit, such as a test that returns early under a real condition: see [AUDIT_1.0_RC3.md](AUDIT_1.0_RC3.md#known-limitations). Every later audit has such a list; the newest is that of [AUDIT_1.0_RC13.md](AUDIT_1.0_RC13.md#known-limitations).
 - **Stale-evidence binding** in `gate` applies to a report about the gated repository (its root inside the work tree, or its commit known to it). A sealed report about another repository is judged on its seal alone.
 
-## 6. Reporting findings
+## 7. Reporting findings
 
 - **Exploitable issues** (gate bypass, sandbox escape, signature forgery, log rewrite): use GitHub's private security advisory reporting on this repository, as [SECURITY.md](../SECURITY.md) says.
 - **Everything else:** open an issue titled `security review: <area>: <summary>` with a severity label: `severity:high`, `severity:medium` or `severity:low`.

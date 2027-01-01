@@ -13,7 +13,7 @@ Each `verify` run (unless `--no-artifact`) atomically writes `.codeproof/report.
 - `input_tree_digest` (since v0.23, optional): SHA-256 over every file under the root that git tracks or does not ignore, taken before the tests run (without the files that `[project] results` matches and that changed since): relative path (its bytes, when it is not UTF-8) plus content digest, or link target for a symlink. `.git/` and `.codeproof/` are skipped. The other default excludes (`target/`, `node_modules/`, `dist/`, `build/`, `.venv/`, `__pycache__/` and tool caches such as `.pytest_cache/`) apply only to files git does not track. It covers test data, fixtures and build configuration that `source_tree_hash` does not. See [EVIDENCE_INTEGRITY.md](EVIDENCE_INTEGRITY.md).
 - `git_commit`: Full 40-character `git rev-parse HEAD` (if inside a git repository).
 - `git_dirty`: `Option<bool>` from `git status --porcelain`.
-- `authenticity`: `"unsigned_sha256_integrity_only"`.
+- `authenticity`: `"unsigned_sha256_integrity_only"`, or `"ed25519_signed_sha256"` in a report that was signed (`--sign-key`). Until 1.0.0-rc.14 the `limitations` of a signed report still said that it has no signature.
 - `environment`: OS, architecture, `tool_version`, `rustc --version`, `execution_mode`, and deterministic `fingerprint` SHA-256.
 
 ### Integrity vs Authenticity
