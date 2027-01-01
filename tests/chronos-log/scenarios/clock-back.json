@@ -1,0 +1,22 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "clock-back",
+  "model": "codeproof-log-1.0.0-rc.5",
+  "scenario": "clock-back",
+  "seed": 1,
+  "conditions": {"jitter": 3, "loss": 0},
+  "cluster": {"writers": 1, "lock_wait": 2000},
+  "horizon": 5000,
+  "workload": [
+    {"at": 1, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 200, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 400, "node": "n1", "verify": {}},
+    {"at": 600, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 800, "node": "n1", "verify": {}}
+  ],
+  "faults": [
+    {"at": 150, "kind": "clock", "node": "n1", "by": -60000},
+    {"at": 350, "kind": "clock", "node": "n1", "by": 60000}
+  ],
+  "description": "Known from trial T1. One append while the clock is set back; then the clock is right again."
+}

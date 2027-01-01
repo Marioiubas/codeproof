@@ -1,0 +1,60 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "clocks-that-differ",
+  "model": "codeproof-log-1.0.0-rc.14",
+  "scenario": "clocks-that-differ",
+  "seed": 1,
+  "conditions": {
+    "jitter": 3,
+    "loss": 0
+  },
+  "cluster": {
+    "writers": 2,
+    "lock_wait": 2000
+  },
+  "horizon": 6000,
+  "workload": [
+    {
+      "at": 300,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 310,
+      "node": "n2",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 700,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 705,
+      "node": "n2",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 1400,
+      "node": "n1",
+      "verify": {}
+    }
+  ],
+  "faults": [
+    {
+      "at": 1,
+      "kind": "clock",
+      "node": "n2",
+      "by": -100
+    }
+  ],
+  "description": "Not tried. One writer's clock is a second behind the other's."
+}

@@ -1,0 +1,67 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "clock-too-far-back",
+  "model": "codeproof-log-1.0.0-rc.14",
+  "scenario": "clock-too-far-back",
+  "seed": 1,
+  "conditions": {
+    "jitter": 3,
+    "loss": 0
+  },
+  "cluster": {
+    "writers": 1,
+    "lock_wait": 2000
+  },
+  "horizon": 6000,
+  "workload": [
+    {
+      "at": 300,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 400,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 600,
+      "node": "n1",
+      "gate": {
+        "verdict": "accept",
+        "key": "k1"
+      }
+    },
+    {
+      "at": 1000,
+      "node": "n1",
+      "verify": {}
+    },
+    {
+      "at": 1200,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    }
+  ],
+  "faults": [
+    {
+      "at": 350,
+      "kind": "clock",
+      "node": "n1",
+      "by": -6000
+    },
+    {
+      "at": 1100,
+      "kind": "clock",
+      "node": "n1",
+      "by": 6000
+    }
+  ],
+  "description": "Not tried. The clock is a minute behind the last entry. The append is refused before it writes."
+}

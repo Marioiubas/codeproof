@@ -1,0 +1,22 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "clock-corrected",
+  "model": "codeproof-log-1.0.0-rc.5",
+  "scenario": "clock-corrected",
+  "seed": 1,
+  "conditions": {"jitter": 3, "loss": 0},
+  "cluster": {"writers": 1, "lock_wait": 2000},
+  "horizon": 5000,
+  "workload": [
+    {"at": 1, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 200, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 400, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 600, "node": "n1", "verify": {}},
+    {"at": 800, "node": "n1", "append": {"kind": "policy"}}
+  ],
+  "faults": [
+    {"at": 150, "kind": "clock", "node": "n1", "by": 60000},
+    {"at": 350, "kind": "clock", "node": "n1", "by": -60000}
+  ],
+  "description": "Not tried. One append while the clock runs ahead. The append after the correction is the one that spoils the log."
+}

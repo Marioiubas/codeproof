@@ -1,0 +1,23 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "two-takeovers",
+  "model": "codeproof-log-1.0.0-rc.5",
+  "scenario": "two-takeovers",
+  "seed": 1,
+  "conditions": {"jitter": 3, "loss": 0},
+  "cluster": {"writers": 3, "lock_wait": 2000},
+  "horizon": 5000,
+  "workload": [
+    {"at": 1, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 200, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 400, "node": "n2", "append": {"kind": "policy"}},
+    {"at": 500, "node": "n3", "append": {"kind": "policy"}},
+    {"at": 1600, "node": "n1", "verify": {}}
+  ],
+  "faults": [
+    {"at": 200, "kind": "kill", "node": "n1", "before": "write-entry"},
+    {"at": 400, "kind": "pause", "node": "n2", "before": "take-over", "ticks": 400},
+    {"at": 500, "kind": "pause", "node": "n3", "before": "write-entry", "ticks": 800}
+  ],
+  "description": "Known from trial T4. Two writers take over one dead lock. The paused one removes the other's live lock."
+}

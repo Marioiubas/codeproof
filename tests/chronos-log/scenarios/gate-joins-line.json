@@ -1,0 +1,20 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "gate-joins-line",
+  "model": "codeproof-log-1.0.0-rc.5",
+  "scenario": "gate-joins-line",
+  "seed": 1,
+  "conditions": {"jitter": 3, "loss": 0},
+  "cluster": {"writers": 1, "lock_wait": 2000},
+  "horizon": 5000,
+  "workload": [
+    {"at": 1, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 200, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 400, "node": "n1", "gate": {"verdict": "accept", "key": "k1"}},
+    {"at": 600, "node": "n1", "verify": {}}
+  ],
+  "faults": [
+    {"at": 200, "kind": "kill", "node": "n1", "after": "write-entry"}
+  ],
+  "description": "Not tried. T2 with a gate as the next writer: it accepts and its decision cannot be read."
+}

@@ -1,0 +1,21 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "no-delay-takeovers",
+  "model": "codeproof-log-1.0.0-rc.5",
+  "scenario": "no-delay-takeovers",
+  "seed": 1,
+  "conditions": {"jitter": 20, "loss": 0},
+  "cluster": {"writers": 3, "lock_wait": 2000},
+  "horizon": 5000,
+  "workload": [
+    {"at": 1, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 400, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 800, "node": "n2", "append": {"kind": "policy"}},
+    {"at": 800, "node": "n3", "append": {"kind": "policy"}},
+    {"at": 2500, "node": "n1", "verify": {}}
+  ],
+  "faults": [
+    {"at": 400, "kind": "kill", "node": "n1", "before": "write-entry"}
+  ],
+  "description": "Known in part: the trials' third control ran once and its log stayed valid. No delay but the kill: two writers find one dead lock together."
+}

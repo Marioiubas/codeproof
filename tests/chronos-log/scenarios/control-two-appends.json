@@ -1,0 +1,17 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "control-two-appends",
+  "model": "codeproof-log-1.0.0-rc.5",
+  "scenario": "control-two-appends",
+  "seed": 1,
+  "conditions": {"jitter": 3, "loss": 0},
+  "cluster": {"writers": 1, "lock_wait": 2000},
+  "horizon": 5000,
+  "workload": [
+    {"at": 1, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 200, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 400, "node": "n1", "verify": {}}
+  ],
+  "faults": [],
+  "description": "Known from the trials' first control. Two ordinary appends."
+}
