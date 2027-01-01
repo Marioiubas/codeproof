@@ -1,0 +1,61 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "nameless-creator",
+  "model": "codeproof-log-1.0.0-rc.14",
+  "scenario": "nameless-creator",
+  "seed": 1,
+  "conditions": {
+    "jitter": 3,
+    "loss": 0
+  },
+  "cluster": {
+    "writers": 2,
+    "lock_wait": 2000
+  },
+  "horizon": 6000,
+  "workload": [
+    {
+      "at": 1,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 200,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 300,
+      "node": "n2",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 2200,
+      "node": "n1",
+      "verify": {}
+    }
+  ],
+  "faults": [
+    {
+      "at": 200,
+      "kind": "pause",
+      "node": "n1",
+      "before": "write-lock",
+      "ticks": 800
+    },
+    {
+      "at": 300,
+      "kind": "pause",
+      "node": "n2",
+      "before": "write-entry",
+      "ticks": 500
+    }
+  ],
+  "description": "Not tried. A living writer stops for eight seconds before it names its file. Another takes the file after five, and holds it when the first writes its name."
+}

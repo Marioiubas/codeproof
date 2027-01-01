@@ -1,0 +1,63 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "gates-old-first",
+  "model": "codeproof-log-1.0.0-rc.14",
+  "scenario": "gates-old-first",
+  "seed": 1,
+  "conditions": {
+    "jitter": 3,
+    "loss": 0
+  },
+  "cluster": {
+    "writers": 2,
+    "lock_wait": 2000
+  },
+  "horizon": 6000,
+  "workload": [
+    {
+      "at": 1,
+      "node": "n1",
+      "gate": {
+        "verdict": "accept",
+        "key": "k1",
+        "layer": "org",
+        "serial": 3
+      }
+    },
+    {
+      "at": 200,
+      "node": "n1",
+      "gate": {
+        "verdict": "accept",
+        "key": "k1",
+        "layer": "org",
+        "serial": 4
+      }
+    },
+    {
+      "at": 300,
+      "node": "n2",
+      "gate": {
+        "verdict": "accept",
+        "key": "k1",
+        "layer": "org",
+        "serial": 5
+      }
+    },
+    {
+      "at": 1200,
+      "node": "n1",
+      "verify": {}
+    }
+  ],
+  "faults": [
+    {
+      "at": 200,
+      "kind": "pause",
+      "node": "n1",
+      "before": "prepare-decision",
+      "ticks": 400
+    }
+  ],
+  "description": "Not tried. The gate with the older layer has the lock first. Both are logged, in order."
+}

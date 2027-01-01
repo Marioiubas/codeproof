@@ -1,0 +1,67 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "no-delay-nameless",
+  "model": "codeproof-log-1.0.0-rc.14",
+  "scenario": "no-delay-nameless",
+  "seed": 1,
+  "conditions": {
+    "jitter": 20,
+    "loss": 0
+  },
+  "cluster": {
+    "writers": 3,
+    "lock_wait": 2000
+  },
+  "horizon": 6000,
+  "workload": [
+    {
+      "at": 1,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 400,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 800,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 800,
+      "node": "n2",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 800,
+      "node": "n3",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 2800,
+      "node": "n1",
+      "verify": {}
+    }
+  ],
+  "faults": [
+    {
+      "at": 400,
+      "kind": "kill",
+      "node": "n1",
+      "before": "write-lock"
+    }
+  ],
+  "description": "Not tried. No delay. Three writers wait for one file that names nobody, and start to look at the same time."
+}

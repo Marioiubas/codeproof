@@ -1,0 +1,60 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "one-patience-enough",
+  "model": "codeproof-log-1.0.0-rc.14",
+  "scenario": "one-patience-enough",
+  "seed": 1,
+  "conditions": {
+    "jitter": 3,
+    "loss": 0
+  },
+  "cluster": {
+    "writers": 2,
+    "lock_wait": 600
+  },
+  "horizon": 6000,
+  "workload": [
+    {
+      "at": 200,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 300,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 310,
+      "node": "n2",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 1500,
+      "node": "n1",
+      "verify": {}
+    }
+  ],
+  "faults": [
+    {
+      "at": 1,
+      "kind": "clock",
+      "node": "n2",
+      "by": -500
+    },
+    {
+      "at": 300,
+      "kind": "pause",
+      "node": "n1",
+      "before": "write-entry",
+      "ticks": 300
+    }
+  ],
+  "description": "Not tried. A writer waits three seconds for the lock and then two for its clock, and has six."
+}

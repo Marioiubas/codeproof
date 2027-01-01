@@ -1,0 +1,61 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "unlocked-creator",
+  "model": "codeproof-log-1.0.0-rc.14",
+  "scenario": "unlocked-creator",
+  "seed": 1,
+  "conditions": {
+    "jitter": 3,
+    "loss": 0
+  },
+  "cluster": {
+    "writers": 2,
+    "lock_wait": 2000
+  },
+  "horizon": 6000,
+  "workload": [
+    {
+      "at": 1,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 200,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 300,
+      "node": "n2",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 1500,
+      "node": "n1",
+      "verify": {}
+    }
+  ],
+  "faults": [
+    {
+      "at": 200,
+      "kind": "pause",
+      "node": "n1",
+      "before": "take-lock",
+      "ticks": 300
+    },
+    {
+      "at": 300,
+      "kind": "pause",
+      "node": "n2",
+      "before": "write-entry",
+      "ticks": 500
+    }
+  ],
+  "description": "Not tried. A living writer has named its file and not locked it. Another locks it first and works."
+}

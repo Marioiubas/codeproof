@@ -1,0 +1,65 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "no-delay-three-gates",
+  "model": "codeproof-log-1.0.0-rc.14",
+  "scenario": "no-delay-three-gates",
+  "seed": 1,
+  "conditions": {
+    "jitter": 20,
+    "loss": 0
+  },
+  "cluster": {
+    "writers": 3,
+    "lock_wait": 2000
+  },
+  "horizon": 6000,
+  "workload": [
+    {
+      "at": 1,
+      "node": "n1",
+      "gate": {
+        "verdict": "accept",
+        "key": "k1",
+        "layer": "org",
+        "serial": 3
+      }
+    },
+    {
+      "at": 400,
+      "node": "n1",
+      "gate": {
+        "verdict": "accept",
+        "key": "k1",
+        "layer": "org",
+        "serial": 4
+      }
+    },
+    {
+      "at": 400,
+      "node": "n2",
+      "gate": {
+        "verdict": "accept",
+        "key": "k1",
+        "layer": "org",
+        "serial": 5
+      }
+    },
+    {
+      "at": 400,
+      "node": "n3",
+      "gate": {
+        "verdict": "accept",
+        "key": "k1",
+        "layer": "org",
+        "serial": 6
+      }
+    },
+    {
+      "at": 2000,
+      "node": "n1",
+      "verify": {}
+    }
+  ],
+  "faults": [],
+  "description": "Not tried. No delay. Three gates with three layer serials start at the same time."
+}

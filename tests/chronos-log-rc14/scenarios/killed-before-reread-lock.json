@@ -1,0 +1,62 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "killed-before-reread-lock",
+  "model": "codeproof-log-1.0.0-rc.14",
+  "scenario": "killed-before-reread-lock",
+  "seed": 1,
+  "conditions": {
+    "jitter": 3,
+    "loss": 0
+  },
+  "cluster": {
+    "writers": 1,
+    "lock_wait": 2000
+  },
+  "horizon": 5000,
+  "workload": [
+    {
+      "at": 1,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 200,
+      "node": "n1",
+      "gate": {
+        "verdict": "accept",
+        "key": "k1"
+      }
+    },
+    {
+      "at": 400,
+      "node": "n1",
+      "gate": {
+        "verdict": "accept",
+        "key": "k1"
+      }
+    },
+    {
+      "at": 600,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 800,
+      "node": "n1",
+      "verify": {}
+    }
+  ],
+  "faults": [
+    {
+      "at": 200,
+      "kind": "kill",
+      "node": "n1",
+      "before": "reread-lock"
+    }
+  ],
+  "description": "Not tried. Also in the campaign of 1.0.0-rc.5 (ADR-0069), where the outcome was 1:0 2:killed 3:0 4:0 5:0 log:valid 0,1,2,3."
+}

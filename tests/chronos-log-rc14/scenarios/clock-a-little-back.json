@@ -1,0 +1,46 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "clock-a-little-back",
+  "model": "codeproof-log-1.0.0-rc.14",
+  "scenario": "clock-a-little-back",
+  "seed": 1,
+  "conditions": {
+    "jitter": 3,
+    "loss": 0
+  },
+  "cluster": {
+    "writers": 1,
+    "lock_wait": 2000
+  },
+  "horizon": 6000,
+  "workload": [
+    {
+      "at": 300,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 400,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 1000,
+      "node": "n1",
+      "verify": {}
+    }
+  ],
+  "faults": [
+    {
+      "at": 350,
+      "kind": "clock",
+      "node": "n1",
+      "by": -200
+    }
+  ],
+  "description": "Not tried. The clock is set back by two seconds. The append waits for it."
+}

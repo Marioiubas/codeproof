@@ -1,0 +1,53 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "half-name-dead",
+  "model": "codeproof-log-1.0.0-rc.14",
+  "scenario": "half-name-dead",
+  "seed": 1,
+  "conditions": {
+    "jitter": 3,
+    "loss": 0
+  },
+  "cluster": {
+    "writers": 1,
+    "lock_wait": 2000
+  },
+  "horizon": 6000,
+  "workload": [
+    {
+      "at": 1,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 200,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 400,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 1500,
+      "node": "n1",
+      "verify": {}
+    }
+  ],
+  "faults": [
+    {
+      "at": 200,
+      "kind": "kill",
+      "node": "n1",
+      "during": "write-lock"
+    }
+  ],
+  "description": "Not tried. A writer is killed halfway through its name. The next waits five seconds and goes on."
+}

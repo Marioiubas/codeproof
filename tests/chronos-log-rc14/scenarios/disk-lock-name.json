@@ -1,0 +1,53 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "disk-lock-name",
+  "model": "codeproof-log-1.0.0-rc.14",
+  "scenario": "disk-lock-name",
+  "seed": 1,
+  "conditions": {
+    "jitter": 3,
+    "loss": 0
+  },
+  "cluster": {
+    "writers": 1,
+    "lock_wait": 2000
+  },
+  "horizon": 6000,
+  "workload": [
+    {
+      "at": 1,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 200,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 400,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 600,
+      "node": "n1",
+      "verify": {}
+    }
+  ],
+  "faults": [
+    {
+      "at": 200,
+      "kind": "fail",
+      "node": "n1",
+      "step": "write-lock"
+    }
+  ],
+  "description": "Not tried. The disk is full when a writer names its file. It goes on, and so does the next."
+}

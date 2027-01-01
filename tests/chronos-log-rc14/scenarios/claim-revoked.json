@@ -1,0 +1,69 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "claim-revoked",
+  "model": "codeproof-log-1.0.0-rc.14",
+  "scenario": "claim-revoked",
+  "seed": 1,
+  "conditions": {
+    "jitter": 3,
+    "loss": 0
+  },
+  "cluster": {
+    "writers": 3,
+    "lock_wait": 2000
+  },
+  "horizon": 6000,
+  "workload": [
+    {
+      "at": 1,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 200,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 400,
+      "node": "n2",
+      "append": {
+        "kind": "revocation",
+        "key": "k1"
+      }
+    },
+    {
+      "at": 500,
+      "node": "n3",
+      "append": {
+        "kind": "approval",
+        "key": "k1"
+      }
+    },
+    {
+      "at": 1600,
+      "node": "n1",
+      "verify": {}
+    }
+  ],
+  "faults": [
+    {
+      "at": 200,
+      "kind": "kill",
+      "node": "n1",
+      "before": "write-entry"
+    },
+    {
+      "at": 400,
+      "kind": "pause",
+      "node": "n2",
+      "before": "take-over",
+      "ticks": 400
+    }
+  ],
+  "description": "Not tried. Two writers meet one dead lock. The first revokes a key; the second has an approval with that key."
+}

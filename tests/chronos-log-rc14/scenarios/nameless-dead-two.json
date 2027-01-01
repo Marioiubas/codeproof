@@ -1,0 +1,60 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "nameless-dead-two",
+  "model": "codeproof-log-1.0.0-rc.14",
+  "scenario": "nameless-dead-two",
+  "seed": 1,
+  "conditions": {
+    "jitter": 3,
+    "loss": 0
+  },
+  "cluster": {
+    "writers": 3,
+    "lock_wait": 2000
+  },
+  "horizon": 6000,
+  "workload": [
+    {
+      "at": 1,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 200,
+      "node": "n1",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 400,
+      "node": "n2",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 500,
+      "node": "n3",
+      "append": {
+        "kind": "policy"
+      }
+    },
+    {
+      "at": 2000,
+      "node": "n1",
+      "verify": {}
+    }
+  ],
+  "faults": [
+    {
+      "at": 200,
+      "kind": "kill",
+      "node": "n1",
+      "before": "write-lock"
+    }
+  ],
+  "description": "Not tried. Two writers wait for one file that names nobody."
+}
