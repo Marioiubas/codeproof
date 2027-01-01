@@ -51,7 +51,7 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - A Kotlin test whose `@Throws` names the exception in full, and not by an import, can still be refused.
 - All others are in [docs/AUDIT_1.0_RC13.md](docs/AUDIT_1.0_RC13.md#known-limitations).
 
-Test suite growth: 731 to @@N@@ tests (+@@P@@%) in @@B@@ binaries, almost all of it regression tests for the audits and the reviews of their fixes.
+Test suite growth: 731 to 2097 tests (+186.9%) in 128 binaries, almost all of it regression tests for the audits and the reviews of their fixes.
 
 ## [1.0.0-rc.14] - 2026-12-31
 
