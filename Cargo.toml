@@ -58,7 +58,7 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 # Job objects: the Windows counterpart of killing a test command's process group.
 # File system: which file a path leads to, through hard links too.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [features]
 # Each language family added in 0.30 links a large tree-sitter grammar (C# alone is
