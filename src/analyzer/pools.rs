@@ -14,7 +14,8 @@
 //! the results have to be read.
 //!
 //! Anything else done with a result reads it. To hand futures to `wait`, whose
-//! answer is dropped, does not, nor does a loop that never looks at them.
+//! answer is dropped, does not, nor does a loop that never looks at them, nor
+//! to ask whether it is `done()`.
 
 use super::inert::{Span, callee, is_closure, named, short, span, tail};
 use super::node_text;
@@ -239,6 +240,8 @@ pub(super) fn unread<'t>(body: Node<'t>, source: &'t str) -> (Vec<usize>, Vec<Sp
                     {
                         one(args, to)
                     }
+                    // That it ended, not how.
+                    "done" if object.is_some() => all(To::Nowhere),
                     _ => read,
                 }
             }
@@ -375,10 +378,41 @@ fn waits_for_a_signal(body: Node<'_>, source: &str, held: &dyn Fn(&str) -> bool)
         // `while not done.is_set():`
         if n.kind() == "while_statement" {
             let asked = n.child_by_field_name("condition");
-            found |= asked.is_some_and(|c| node_text(c, source).contains(".is_set()"));
+            let asked = asked.map_or("", |c| node_text(c, source));
+            let body = n.child_by_field_name("body");
+            let body = body.map_or("", |b| node_text(b, source));
+            // `while not seen: await asyncio.sleep(0.01)`: for ever, when
+            // nothing is. Not one that gives up, or that asks the task.
+            let gives_up = asked.contains(" and ")
+                || asked.contains("time")
+                || asked.contains("deadline")
+                || asked.contains(".done()");
+            found |= asked.contains(".is_set()")
+                || !gives_up
+                    && !matches!(asked, "True" | "1")
+                    && body.contains("await ")
+                    && body.contains("sleep(")
+                    && !body.contains("break")
+                    && !placed_words(asked).any(|(_, w)| held(w));
+        }
+        // `await asyncio.wait({result}); result.result()`
+        if n.kind() == "call" && last_name(n, source) == "result" {
+            let of = object_of(n).map_or("", |o| node_text(o, source));
+            let made = [
+                format!("{of} = loop.create_future()"),
+                format!("{of} = asyncio.Future()"),
+            ];
+            let text = node_text(body, source);
+            found |= !of.is_empty()
+                && (made.iter().any(|m| text.contains(m.as_str()))
+                    || text.contains(&format!(
+                        "{of} = asyncio.get_running_loop().create_future()"
+                    ))
+                    || text.contains(&format!("{of} = asyncio.get_event_loop().create_future()")));
         }
         if n.kind() == "await" {
             let mut of = n.named_child(0);
+            let mut limited = false;
             for _ in 0..4 {
                 let Some(call) = of.filter(|of| of.kind() == "call") else {
                     break;
@@ -386,6 +420,7 @@ fn waits_for_a_signal(body: Node<'_>, source: &str, held: &dyn Fn(&str) -> bool)
                 if !matches!(last_name(call, source), "wait_for" | "shield") {
                     break;
                 }
+                limited |= last_name(call, source) == "wait_for";
                 let args = call.child_by_field_name("arguments");
                 of = args.and_then(|a| a.named_child(0));
             }
@@ -393,7 +428,14 @@ fn waits_for_a_signal(body: Node<'_>, source: &str, held: &dyn Fn(&str) -> bool)
                 "identifier" => !held(node_text(of, source)),
                 "call" => {
                     let method = last_name(of, source);
-                    matches!(method, "wait" | "get" | "join" | "acquire") && !of_futures(of, source)
+                    // What the other end writes, and no longer than that.
+                    let reads = limited
+                        && matches!(
+                            method,
+                            "read" | "readline" | "readexactly" | "readuntil" | "recv" | "receive"
+                        );
+                    (reads || matches!(method, "wait" | "get" | "join" | "acquire"))
+                        && !of_futures(of, source)
                 }
                 _ => false,
             });

@@ -3331,7 +3331,7 @@ pub(crate) fn is_always_run(call: Node<'_>) -> bool {
             p.named_children(&mut w).any(|c| c.kind() == kind)
         };
         match p.kind() {
-            "method_declaration" => return true,
+            "method_declaration" => return !may_have_ended(p, call.start_byte()),
             "try_statement" | "try_with_resources_statement" if !has("catch_clause") => {}
             "expression_statement"
             | "block"
@@ -3346,6 +3346,24 @@ pub(crate) fn is_always_run(call: Node<'_>) -> bool {
         at = p.parent();
     }
     false
+}
+
+/// Whether a Java method may return before `at`: `if (!enabled) return;`.
+fn may_have_ended(method: Node<'_>, at: usize) -> bool {
+    let mut returns = false;
+    crate::walk::preorder(method, |n, _| {
+        returns |= n.kind() == "return_statement" && n.end_byte() <= at;
+        // No statement is in one of these but those of a lambda or a class.
+        let other = matches!(
+            n.kind(),
+            "expression_statement" | "local_variable_declaration"
+        );
+        match returns || other || n.start_byte() >= at {
+            true => crate::walk::Visit::Skip,
+            false => crate::walk::Visit::Descend,
+        }
+    });
+    returns
 }
 
 /// The variables of a Java file that check something when called (see

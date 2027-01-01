@@ -46,6 +46,8 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - **Results that the code under test forges** are not noticed, as in 1.0.0-rc.14. Neither is a results file that contradicts what the runner prints about skipped tests, nor one that the tests write over.
 - The table of files that a runner loads has those known to us and is not complete.
 - Python: what `gather(…, return_exceptions=True)` returns counts as asked where it is only printed or counted, and `assert not pending` for the result of each task. A test is refused wrongly where a function that is imported is handed to a pool, or the futures to a function that reads them.
+- Python: a test that waits for an event, a queue or a future counts as waiting for the task that gives it. Which task gives it, and whether before its assertions, is not looked at.
+- A helper that starts a subtest is found by its type, its package and its import. One that is held in a variable, a field or a column of a table is not, and the tag is then judged by the whole test, as before.
 - Java: a `StepVerifier` and another variable with a `verify` of its own need different names in a file; of two with one name, neither counts.
 - A Kotlin test whose `@Throws` names the exception in full, and not by an import, can still be refused.
 - All others are in [docs/AUDIT_1.0_RC13.md](docs/AUDIT_1.0_RC13.md#known-limitations).

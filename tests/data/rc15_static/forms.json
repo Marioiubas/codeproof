@@ -625,6 +625,90 @@
    "checks": true,
    "file": "tests/test_pay.py",
    "text": "import asyncio\nfrom shop.calc import refund\n\nERRS = (AssertionError,)\n\ndef test_total():\n    ERRS = (KeyError,)\n    try:\n        assert refund(5, 2) == 3\n    except ERRS:\n        pass\n"
+  },
+  {
+   "name": "js_dollar_name",
+   "checks": true,
+   "file": "test/pay.test.js",
+   "text": "const { refund, later } = require('../pay');\ntest('total', async () => {\n  const $p = expect(later(3)).resolves.toBe(3);\n  await $p;\n});\n"
+  },
+  {
+   "name": "js_two_names",
+   "checks": true,
+   "file": "test/pay.test.js",
+   "text": "const { refund, later } = require('../pay');\ntest('total', async () => {\n  const p = expect(later(3)).resolves.toBe(3);\n  const q = expect(later(4)).resolves.toBe(4);\n  return Promise.all([p, q]);\n});\n"
+  },
+  {
+   "name": "js_dollar_again",
+   "checks": false,
+   "file": "test/pay.test.js",
+   "text": "const { refund, later } = require('../pay');\ntest('total', async () => {\n  let $p = expect(later(3)).resolves.toBe(3);\n  $p = later(4);\n  await $p;\n});\n"
+  },
+  {
+   "name": "except_named_comment",
+   "checks": false,
+   "file": "tests/test_a.py",
+   "text": "import pytest\nfrom shop.calc import refund\nERRORS = (AssertionError, KeyError)  # what we swallow\n\ndef test_total():\n    try:\n        assert refund(5, 2) == 3\n    except ERRORS:\n        pass\n"
+  },
+  {
+   "name": "except_named_inner_comment",
+   "checks": false,
+   "file": "tests/test_a.py",
+   "text": "import pytest\nfrom shop.calc import refund\nERRORS = (\n    AssertionError,  # the test\n    KeyError,\n)\n\ndef test_total():\n    try:\n        assert refund(5, 2) == 3\n    except ERRORS:\n        pass\n"
+  },
+  {
+   "name": "except_named_typed",
+   "checks": false,
+   "file": "tests/test_a.py",
+   "text": "import pytest\nfrom shop.calc import refund\nERRORS: tuple = (AssertionError, KeyError)\n\ndef test_total():\n    try:\n        assert refund(5, 2) == 3\n    except ERRORS:\n        pass\n"
+  },
+  {
+   "name": "except_named_alias",
+   "checks": false,
+   "file": "tests/test_a.py",
+   "text": "import pytest\nfrom shop.calc import refund\nBASE = (AssertionError, KeyError)\nERRORS = BASE\n\ndef test_total():\n    try:\n        assert refund(5, 2) == 3\n    except ERRORS:\n        pass\n"
+  },
+  {
+   "name": "except_named_safe_comment",
+   "checks": true,
+   "file": "tests/test_a.py",
+   "text": "import pytest\nfrom shop.calc import refund\nERRORS = (\n    KeyError,  # not an AssertionError\n    ValueError,\n)\n\ndef test_total():\n    try:\n        assert refund(5, 2) == 3\n    except ERRORS:\n        pass\n"
+  },
+  {
+   "name": "py_poll",
+   "checks": true,
+   "file": "tests/test_pay.py",
+   "text": "import asyncio\nfrom shop.calc import refund\n\ndef test_total():\n    async def main():\n        seen = []\n        async def consumer():\n            assert refund(5, 2) == 3\n            seen.append(1)\n        _t = asyncio.create_task(consumer())\n        async with asyncio.timeout(0.3):\n            while not seen:\n                await asyncio.sleep(0.01)\n    asyncio.run(main())\n"
+  },
+  {
+   "name": "py_poll_task",
+   "checks": false,
+   "file": "tests/test_pay.py",
+   "text": "import asyncio\nfrom shop.calc import refund\n\ndef test_total():\n    async def main():\n        async def consumer():\n            assert refund(5, 2) == 3\n        t = asyncio.create_task(consumer())\n        while not t.done():\n            await asyncio.sleep(0.01)\n    asyncio.run(main())\n"
+  },
+  {
+   "name": "py_future_result",
+   "checks": true,
+   "file": "tests/test_pay.py",
+   "text": "import asyncio\nfrom shop.calc import refund\n\ndef test_total():\n    async def main():\n        done = asyncio.get_running_loop().create_future()\n        async def consumer():\n            assert refund(5, 2) == 3\n            done.set_result(None)\n        _t = asyncio.create_task(consumer())\n        await asyncio.wait({done}, timeout=0.3)\n        done.result()\n    asyncio.run(main())\n"
+  },
+  {
+   "name": "py_reader",
+   "checks": true,
+   "file": "tests/test_pay.py",
+   "text": "import asyncio\nfrom shop.calc import refund\n\ndef test_total():\n    async def main():\n        reader = asyncio.StreamReader()\n        async def consumer():\n            assert refund(5, 2) == 3\n            reader.feed_data(b'x\\n')\n        _t = asyncio.create_task(consumer())\n        await asyncio.wait_for(reader.readline(), 0.3)\n    asyncio.run(main())\n"
+  },
+  {
+   "name": "step_early_return",
+   "checks": false,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport org.junit.jupiter.api.Test;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    @Test void total() {\n        StepVerifier v = StepVerifier.create(new Pay().later(3)).expectNext(3).expectComplete();\n        if (!Pay.enabled()) return;\n        v.verify();\n    }\n}\n"
+  },
+  {
+   "name": "step_lambda_return",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport org.junit.jupiter.api.Test;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    @Test void total() {\n        StepVerifier v = StepVerifier.create(new Pay().later(3)).expectNext(3).expectComplete();\n        Runnable r = () -> { return; };\n        v.verify();\n    }\n}\n"
   }
  ]
 }

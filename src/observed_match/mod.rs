@@ -343,8 +343,7 @@ pub(crate) fn is_shown(
     test: &TestCase,
     spec: &RequirementSpec,
 ) -> bool {
-    let runs =
-        |f: &Focus| matches!(&f.row, crate::analyzer::subtests::Row::Handed(of) if !of.may_skip);
+    let runs = |f: &Focus| matches!(&f.row, crate::analyzer::subtests::Row::Handed(of) if !of.may_skip || of.perhaps);
     can.shown(test) && of_requirement(focuses, tests, test, spec).all(runs)
 }
 

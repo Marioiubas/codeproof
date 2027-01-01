@@ -21,7 +21,7 @@ pub(super) fn of_file<T>(last: &Last<T>, source: &str, read: impl FnOnce(&str) -
 
 /// The words of a text, and where each begins.
 pub(super) fn placed_words(source: &str) -> impl Iterator<Item = (usize, &str)> {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
     source
         .split(move |c: char| !word(c))
         .filter(|w| !w.is_empty())

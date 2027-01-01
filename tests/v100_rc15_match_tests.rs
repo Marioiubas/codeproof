@@ -354,6 +354,129 @@ fn a_call_that_starts_no_subtest_leaves_the_tag_to_the_test() {
     ]);
 }
 
+// A method of one type was taken for the helper of another that has its name, and a
+// `TODO` in a comment for something that skips. Helpers of a suite's base, of
+// another file and under another name were not found.
+// @req(CP-82)
+#[test]
+fn a_helper_is_found_by_its_type_and_its_import() {
+    let harness = "type harness struct{ t *testing.T }\n\nfunc (h *harness) Run(name string, f func(t *testing.T)) {\n\th.t.Run(name, func(t *testing.T) {\n\t\tif os.Getenv(\"PAY_DB\") == \"\" {\n\t\t\tt.Skip(\"no database\")\n\t\t}\n\t\tf(t)\n\t})\n}\n\ntype suite struct{ harness }\n";
+    let go = |body: &str, said: &str| {
+        let head = GO_HEAD.replace(
+            "\t\"os\"\n",
+            "\tkit \"ex.com/pay/pkg/store\"\n\t\"os\"\n\t\"os/exec\"\n",
+        );
+        let test = format!(
+            "{head}{harness}\nvar _ = exec.Command\nvar _ = kit.Case\n\nfunc TestRefund(t *testing.T) {{\n\tcheck(t, Refund(3), 3)\n{body}\n}}\n"
+        );
+        let files = [
+            ("go.mod", "module ex.com/pay\n\ngo 1.24\n"),
+            (
+                "pay.go",
+                "package pay\n\ntype App struct{}\n\nfunc (a *App) Run() error { return nil }\n\nfunc Refund(x int) int { return x }\n",
+            ),
+            (
+                "pkg/store/case.go",
+                "package store\n\nimport \"testing\"\n\nfunc Case(t *testing.T, name string, skip bool) {\n\tt.Run(name, func(t *testing.T) {\n\t\tif skip {\n\t\t\tt.Skip()\n\t\t}\n\t})\n}\n",
+            ),
+            ("pay_test.go", &test),
+        ];
+        let ran = match said {
+            "" => go_ran(&[]),
+            _ => go_ran(&[("partial", said)]),
+        };
+        level("go test -v ./...", &files, &ran)
+    };
+    let held = "\t// @req(R1)\n\th.Run(\"partial\", func(t *testing.T) { check(t, Refund(2), 2) })";
+    let python = |body: &str| {
+        let test = format!(
+            "import unittest\n\nfrom pay import App, Todo, refund\n\n\nclass TestRefund(unittest.TestCase):\n{body}"
+        );
+        let files = [
+            (
+                "pay.py",
+                "class App:\n    def check(self, x):\n        return x\n\n    def skip(self, x):\n        return x\n\n\nclass Todo:\n    pass\n\n\ndef refund(x):\n    return x\n",
+            ),
+            ("test_pay.py", test.as_str()),
+        ];
+        let ran = "test_refund (test_pay.TestRefund.test_refund) ... ok\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\n";
+        level("python3 -m unittest -v -b", &files, ran)
+    };
+    let sub = |first: &str, call: &str| {
+        python(&format!(
+            "    def check(self, name, got, want, todo=None):\n{first}        with self.subTest(name):\n            self.assertEqual(got, want)\n\n    def test_refund(self):\n        self.{call}  # @req(R1)\n"
+        ))
+    };
+    each(vec![
+        (
+            "a command beside a method of that name",
+            go(
+                "\tcmd := exec.Command(\"true\")\n\t// @req(R1)\n\tif err := cmd.Run(); err != nil {\n\t\tt.Fatal(err)\n\t}",
+                "",
+            ),
+            "tested",
+        ),
+        (
+            "an app of the package",
+            go(
+                "\tapp := &App{}\n\t// @req(R1)\n\tif err := app.Run(); err != nil {\n\t\tt.Fatal(err)\n\t}",
+                "",
+            ),
+            "tested",
+        ),
+        (
+            "the method itself, skipped",
+            go(&format!("\th := &harness{{t}}\n{held}"), "SKIP"),
+            "none",
+        ),
+        (
+            "the method itself, passed",
+            go(&format!("\th := &harness{{t}}\n{held}"), "PASS"),
+            "tested",
+        ),
+        (
+            "by a type that has it in it, skipped",
+            go(&format!("\th := &suite{{harness{{t}}}}\n{held}"), "SKIP"),
+            "none",
+        ),
+        (
+            "a package under another name, skipped",
+            go("\t// @req(R1)\n\tkit.Case(t, \"partial\", true)", "SKIP"),
+            "none",
+        ),
+        (
+            "a package under another name, passed",
+            go("\t// @req(R1)\n\tkit.Case(t, \"partial\", false)", "PASS"),
+            "tested",
+        ),
+        (
+            "a comment with a TODO",
+            sub(
+                "        # TODO: skip (this) for the currency\n",
+                "check(\"a\", refund(1), 1)",
+            ),
+            "tested",
+        ),
+        (
+            "an argument called so",
+            sub("", "check(\"a\", refund(1), 1, todo=Todo())"),
+            "tested",
+        ),
+        (
+            "a method of the app called so",
+            sub("        App().skip(3)\n", "check(\"a\", refund(1), 1)"),
+            "tested",
+        ),
+        (
+            "a method of the app beside a helper of that name",
+            python(
+                "    def check(self, got):\n        with self.subTest(got):\n            self.skipTest(\"later\")\n\n    def test_refund(self):\n        got = App().check(1)  # @req(R1)\n        self.assertEqual(got, refund(1))\n",
+            ),
+            "tested",
+        ),
+    ]);
+}
+
 // A Java class whose report has only the repetitions of another test was asked
 // for the cases that it does not have, and the run ended with an internal error.
 // @req(CP-82)

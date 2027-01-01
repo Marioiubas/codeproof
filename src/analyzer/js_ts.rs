@@ -1,10 +1,13 @@
 use super::decl::{JsDeclaration, JsFile, js_declaration};
+use super::per_file::{Last, of_file, placed_words};
 use super::{extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::assertion::{self, Family};
 use crate::dataflow::helpers::{FileHelpers, js_callee, js_callee_asserts, without_types};
 use crate::model::{FileAnalysis, Finding, FindingKind, Severity, TestCase, TestKind};
 use crate::walk::{Visit, preorder, preorder_with};
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 use tree_sitter::Node;
 
 /// What a file's tests can assert through.
@@ -1175,6 +1178,72 @@ fn macro_function<'t>(made: Node<'t>, source: &str) -> Option<Node<'t>> {
     })
 }
 
+/// What the statements of a block await by name, and where each begins.
+#[derive(Default)]
+struct Awaited {
+    names: HashMap<String, Vec<usize>>,
+    /// Those that return, and those that may: `if (x) return;`.
+    ends: Vec<usize>,
+    may_end: Vec<usize>,
+    /// Where the test gives a name something: `p = …`.
+    given: HashMap<String, Vec<usize>>,
+}
+
+impl Awaited {
+    fn read(block: Node<'_>, callback: Node<'_>, source: &str) -> Self {
+        let mut out = Self::default();
+        let whole = node_text(callback, source);
+        for (at, name) in placed_words(whole) {
+            let sets = whole[at + name.len()..].trim_start().strip_prefix('=');
+            if sets.is_some_and(|rest| !rest.starts_with(['=', '>'])) && !whole[..at].ends_with('.')
+            {
+                let of = out.given.entry(name.to_string()).or_default();
+                of.push(callback.start_byte() + at);
+            }
+        }
+        let text = |n: Node<'_>| node_text(n, source);
+        let mut w = block.walk();
+        for s in block.named_children(&mut w) {
+            let value = match s.kind() {
+                "return_statement" => {
+                    out.ends.push(s.start_byte());
+                    s.named_child(0)
+                }
+                "expression_statement" => s
+                    .named_child(0)
+                    .filter(|a| a.kind() == "await_expression")
+                    .and_then(|a| a.named_child(0)),
+                _ => None,
+            };
+            if s.kind() != "return_statement"
+                && text(s).contains("return")
+                && placed_words(text(s)).any(|(_, w)| w == "return")
+            {
+                out.may_end.push(s.start_byte());
+            }
+            let Some(value) = value else { continue };
+            let all = value
+                .child_by_field_name("function")
+                .is_some_and(|f| text(f) == "Promise.all");
+            let list = value
+                .child_by_field_name("arguments")
+                .filter(|_| all)
+                .and_then(|a| a.named_child(0))
+                .filter(|a| a.kind() == "array");
+            let mut w = list.unwrap_or(value).walk();
+            let names: Vec<Node<'_>> = match list {
+                Some(list) => list.named_children(&mut w).collect(),
+                None => vec![value],
+            };
+            for n in names.into_iter().filter(|n| n.kind() == "identifier") {
+                let of = out.names.entry(text(n).to_string()).or_default();
+                of.push(s.start_byte());
+            }
+        }
+        out
+    }
+}
+
 /// `const p = expect(load()).resolves.toBe(3); await p;`: whether the test
 /// itself waits for the variable that holds the assertion `node`, or returns
 /// it, by itself or in `Promise.all([p, q])`.
@@ -1193,18 +1262,6 @@ fn is_awaited_by_name<'t>(
         return false;
     };
     let text = node_text(name, source);
-    // `p = other()` would be what is awaited then.
-    let given_again = || {
-        let (whole, own) = (node_text(callback, source), name.end_byte());
-        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-        whole.match_indices(text).any(|(at, _)| {
-            let (before, after) = (&whole[..at], &whole[at + text.len()..]);
-            let sets = after.trim_start().strip_prefix('=');
-            callback.start_byte() + at + text.len() != own
-                && !before.ends_with(|c| word(c) || c == '.')
-                && sets.is_some_and(|rest| !rest.starts_with(['=', '>']))
-        })
-    };
     let own = |n: Node<'t>| {
         let mut at = links.parent(n);
         while let Some(p) = at {
@@ -1220,7 +1277,7 @@ fn is_awaited_by_name<'t>(
     };
     // In the same function as the `await`, so that this is surely reached
     // where the assertion is: not under a condition.
-    if !own(node) || given_again() {
+    if !own(node) {
         return false;
     }
     let Some(block) = links
@@ -1229,51 +1286,24 @@ fn is_awaited_by_name<'t>(
     else {
         return false;
     };
-    let mut w = block.walk();
-    // Up to where the test may have ended.
-    let may_end = |s: &Node<'t>| {
-        s.kind() != "return_statement"
-            && node_text(*s, source).contains("return")
-            && node_text(*s, source)
-                .split(|c: char| !c.is_alphanumeric() && c != '_')
-                .any(|w| w == "return")
+    type Blocks = RefCell<HashMap<(usize, usize), Rc<Awaited>>>;
+    thread_local!(static LAST: Last<Blocks> = const { RefCell::new(None) });
+    let known = LAST.with(|last| of_file(last, source, |_| RefCell::default()));
+    let read = || Rc::new(Awaited::read(block, callback, source));
+    let at = (callback.start_byte(), block.start_byte());
+    let block = known.borrow_mut().entry(at).or_insert_with(read).clone();
+    // `p = other()` would be what is awaited then.
+    let given = block.given.get(text).map_or(&[][..], Vec::as_slice);
+    if given.iter().any(|at| *at != name.start_byte()) {
+        return false;
+    }
+    let first = |all: &[usize]| {
+        let after = all.partition_point(|at| *at <= node.end_byte());
+        all.get(after).copied().unwrap_or(usize::MAX)
     };
-    let mut ended = false;
-    block
-        .named_children(&mut w)
-        .filter(|s| s.start_byte() > node.end_byte())
-        .take_while(|s| {
-            let before = ended;
-            ended |= s.kind() == "return_statement";
-            !before && !may_end(s)
-        })
-        .any(|s| {
-            let value = match s.kind() {
-                "return_statement" => s.named_child(0),
-                "expression_statement" => s
-                    .named_child(0)
-                    .filter(|a| a.kind() == "await_expression")
-                    .and_then(|a| a.named_child(0)),
-                _ => None,
-            };
-            let Some(value) = value else { return false };
-            if value.kind() == "identifier" {
-                return node_text(value, source) == text;
-            }
-            let all = value
-                .child_by_field_name("function")
-                .is_some_and(|f| node_text(f, source) == "Promise.all");
-            let list = value
-                .child_by_field_name("arguments")
-                .filter(|_| all)
-                .and_then(|a| a.named_child(0))
-                .filter(|a| a.kind() == "array");
-            list.is_some_and(|l| {
-                let mut w = l.walk();
-                l.named_children(&mut w)
-                    .any(|i| i.kind() == "identifier" && node_text(i, source) == text)
-            })
-        })
+    // Up to where the test may have ended.
+    let at = first(block.names.get(text).map_or(&[][..], Vec::as_slice));
+    at != usize::MAX && at < first(&block.may_end) && at <= first(&block.ends)
 }
 
 /// `expect(p).resolves.…` and `.rejects.…`: assertions on a promise.

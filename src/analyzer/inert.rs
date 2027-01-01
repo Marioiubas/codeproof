@@ -1515,7 +1515,16 @@ fn types_by_name<'s>(n: Node<'_>, source: &'s str) -> Option<&'s str> {
 fn read_types(source: &str) -> HashMap<String, (usize, usize)> {
     let blank = [' ', '\t'];
     let value = |at: usize| {
-        let after = source[at..].trim_start_matches(blank).strip_prefix('=')?;
+        let after = source[at..].trim_start_matches(blank);
+        // `ERRORS: tuple = …`
+        let after = match after.strip_prefix(':') {
+            Some(typed) => {
+                let line = typed.split('\n').next().unwrap_or("");
+                &typed[line.find('=')?..]
+            }
+            None => after,
+        };
+        let after = after.strip_prefix('=')?;
         (!after.starts_with('=')).then(|| source.len() - after.len())
     };
     let mut given: HashMap<&str, Option<usize>> = HashMap::new();
@@ -1553,20 +1562,32 @@ fn read_types(source: &str) -> HashMap<String, (usize, usize)> {
         c.is_alphanumeric() || c.is_whitespace() || matches!(c, '_' | '.' | ',' | '(' | ')')
     };
     let types = |from: usize| {
-        let text = source[from..].trim_start_matches(blank);
-        let from = source.len() - text.len();
-        let end = match text.starts_with('(') {
-            true => text.find(')')? + 1,
-            false => text.find('\n').unwrap_or(text.len()),
-        };
-        let rest = text[end..].split('\n').next().unwrap_or("").trim();
-        let types = text[..end].trim_end();
-        (rest.is_empty() && !types.is_empty() && types.chars().all(plain))
-            .then_some((from, from + types.len()))
+        let (mut at, mut open) = (from, 0usize);
+        for line in source[from..].split_inclusive('\n').take(200) {
+            let (code, comment) = line.split_once('#').unwrap_or((line, ""));
+            // A comment is no list, and must not read like one.
+            if !code.chars().all(plain) || open > 0 && comment.contains('E') {
+                return None;
+            }
+            open += code.matches('(').count();
+            open = open.saturating_sub(code.matches(')').count());
+            if open == 0 {
+                let (to, text) = (at + code.len(), source[from..at + code.len()].trim());
+                let to = to - (code.len() - code.trim_end().len());
+                let from = to.checked_sub(text.len())?;
+                return (!text.is_empty()).then_some((from, to));
+            }
+            at += line.len();
+        }
+        None
     };
-    let all = given.into_iter();
-    all.filter_map(|(name, from)| Some((name.to_string(), types(from?)?)))
-        .collect()
+    let all: HashMap<String, (usize, usize)> = given
+        .into_iter()
+        .filter_map(|(name, from)| Some((name.to_string(), types(from?)?)))
+        .collect();
+    // `ALIAS = ERRORS`
+    let of = |at: (usize, usize)| *all.get(&source[at.0..at.1]).unwrap_or(&at);
+    all.iter().map(|(n, at)| (n.clone(), of(*at))).collect()
 }
 
 /// Whether an assertion says only that there is an error, or that it is of
