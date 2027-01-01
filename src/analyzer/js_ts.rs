@@ -1193,6 +1193,17 @@ fn is_awaited_by_name<'t>(
         return false;
     };
     let text = node_text(name, source);
+    // `p = other()` would be what is awaited then.
+    let given_again = || {
+        let mut found = false;
+        crate::walk::preorder(callback, |n, _| {
+            let left = n.child_by_field_name("left");
+            found |= n.kind().contains("assignment")
+                && left.is_some_and(|l| node_text(l, source) == text);
+            crate::walk::Visit::Descend
+        });
+        found
+    };
     let own = |n: Node<'t>| {
         let mut at = links.parent(n);
         while let Some(p) = at {
@@ -1208,7 +1219,7 @@ fn is_awaited_by_name<'t>(
     };
     // In the same function as the `await`, so that this is surely reached
     // where the assertion is: not under a condition.
-    if !own(node) {
+    if !own(node) || given_again() {
         return false;
     }
     let Some(block) = links
@@ -1218,9 +1229,22 @@ fn is_awaited_by_name<'t>(
         return false;
     };
     let mut w = block.walk();
+    // Up to where the test may have ended.
+    let may_end = |s: &Node<'t>| {
+        s.kind() != "return_statement"
+            && node_text(*s, source)
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|w| w == "return")
+    };
+    let mut ended = false;
     block
         .named_children(&mut w)
         .filter(|s| s.start_byte() > node.end_byte())
+        .take_while(|s| {
+            let before = ended;
+            ended |= s.kind() == "return_statement";
+            !before && !may_end(s)
+        })
         .any(|s| {
             let value = match s.kind() {
                 "return_statement" => s.named_child(0),

@@ -1482,17 +1482,18 @@ impl<'s> Reader<'s, '_> {
             _ => None,
         };
         // Python: `ERRORS = (AssertionError, KeyError)`, by that name.
-        let node = match node.filter(|_| self.family == Family::Python) {
-            Some(n) => Some(types_by_name(n, self.source).unwrap_or(n)),
-            None => node,
-        };
+        let python = node.filter(|_| self.family == Family::Python);
+        if let Some(types) = python.and_then(|n| types_by_name(n, self.source)) {
+            return Some(types);
+        }
         node.map(|n| node_text(n, self.source).trim())
     }
 }
 
 /// Python: what the file gives the name `n`, or the name in `n as e`, where
-/// it gives it something once and that is a list of types, or one.
-fn types_by_name<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
+/// that is a list of types, or one, and nothing else has the name: no
+/// function gives it another meaning.
+fn types_by_name<'s>(n: Node<'_>, source: &'s str) -> Option<&'s str> {
     let n = match n.kind() {
         "as_pattern" => n.named_child(0)?,
         _ => n,
@@ -1502,26 +1503,44 @@ fn types_by_name<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
     if n.kind() != "identifier" || name.ends_with("Error") || name.ends_with("Exception") {
         return None;
     }
-    let mut root = n;
-    while let Some(p) = root.parent() {
-        root = p;
-    }
+    let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut given = None;
-    for s in named(root) {
-        let Some(a) = s.named_child(0).filter(|a| a.kind() == "assignment") else {
+    for (at, _) in source.match_indices(name) {
+        let (before, after) = (&source[..at], &source[at + name.len()..]);
+        if before.ends_with(|c| word(c) || c == '.') || after.starts_with(word) {
             continue;
-        };
-        let (Some(left), Some(right)) = (
-            a.child_by_field_name("left"),
-            a.child_by_field_name("right"),
-        ) else {
-            continue;
-        };
-        if node_text(left, source) == name && given.replace(right).is_some() {
-            return None;
+        }
+        let line = before.rsplit('\n').next().unwrap_or("").trim_start();
+        let sets = after
+            .trim_start_matches([' ', '\t'])
+            .strip_prefix('=')
+            .filter(|rest| !rest.starts_with('='));
+        match sets {
+            Some(rest) if before.is_empty() || before.ends_with('\n') => {
+                if given.replace(rest).is_some() {
+                    return None;
+                }
+            }
+            Some(_) => return None,
+            // A parameter, or what a loop or an import gives.
+            None if ["def ", "async def ", "lambda", "for ", "from ", "import "]
+                .iter()
+                .any(|w| line.starts_with(w) || line.contains(&format!(" {w}"))) =>
+            {
+                return None;
+            }
+            None => {}
         }
     }
-    given.filter(|g| matches!(g.kind(), "tuple" | "identifier" | "attribute"))
+    let given = given?.trim_start_matches([' ', '\t']);
+    let end = match given.starts_with('(') {
+        true => given.find(')')? + 1,
+        false => given.find('\n').unwrap_or(given.len()),
+    };
+    let rest = given[end..].split('\n').next().unwrap_or("").trim();
+    let types = given[..end].trim();
+    let plain = |c: char| word(c) || c.is_whitespace() || matches!(c, '.' | ',' | '(' | ')');
+    (rest.is_empty() && !types.is_empty() && types.chars().all(plain)).then_some(types)
 }
 
 /// Whether an assertion says only that there is an error, or that it is of

@@ -278,6 +278,9 @@ pub(super) fn unread<'t>(body: Node<'t>, source: &'t str) -> (Vec<usize>, Vec<Sp
     spread(&mut tasks);
     let mut targets = Vec::new();
     let mut dead = Vec::new();
+    let signalled = waits_for_a_signal(body, source, &|name| {
+        tasks.contains(name) || parts.contains_key(name)
+    });
     for (call, to, task) in calls {
         let lost = match to {
             To::Nowhere => true,
@@ -311,12 +314,16 @@ pub(super) fn unread<'t>(body: Node<'t>, source: &'t str) -> (Vec<usize>, Vec<Sp
                 args.first().filter(|_| lazy)
             }
             "to_thread" => args.first(),
+            "run_in_executor" if signalled => None,
             "run_in_executor" => args.get(1),
             // `gather(*map(check, rows), return_exceptions=True)`
             "map" if task && f.kind() == "identifier" => args.first(),
             "gather" | "wait" | "create_task" | "ensure_future" | "wait_for" | "shield"
             | "as_completed" => None,
             // `gather(check(1), return_exceptions=True)`
+            // `t = create_task(consume())`, and the test waits for what it does
+            // last: without that the test fails all the same.
+            _ if task && signalled && is_started(call, source) => None,
             _ if task => {
                 if f.kind() == "identifier" {
                     targets.push(f.start_byte());
@@ -345,6 +352,53 @@ pub(super) fn unread<'t>(body: Node<'t>, source: &'t str) -> (Vec<usize>, Vec<Sp
         }
     }
     (targets, dead)
+}
+
+/// Whether the call stands in `create_task(…)` or `ensure_future(…)`.
+fn is_started(call: Node<'_>, source: &str) -> bool {
+    let of = call.parent().and_then(|a| a.parent());
+    of.filter(|of| of.kind() == "call")
+        .is_some_and(|of| matches!(last_name(of, source), "create_task" | "ensure_future"))
+}
+
+/// Whether a test awaits an event, a queue or a future, which a task that
+/// failed does not set: `await done.wait()`, `await wait_for(result, 1)`.
+/// `held` says of a name that it is that of a task.
+fn waits_for_a_signal(body: Node<'_>, source: &str, held: &dyn Fn(&str) -> bool) -> bool {
+    let mut found = false;
+    crate::walk::preorder(body, |n, _| {
+        if found {
+            return crate::walk::Visit::Skip;
+        }
+        // `while not done.is_set():`
+        if n.kind() == "while_statement" {
+            let asked = n.child_by_field_name("condition");
+            found |= asked.is_some_and(|c| node_text(c, source).contains(".is_set()"));
+        }
+        if n.kind() == "await" {
+            let mut of = n.named_child(0);
+            for _ in 0..4 {
+                let Some(call) = of.filter(|of| of.kind() == "call") else {
+                    break;
+                };
+                if !matches!(last_name(call, source), "wait_for" | "shield") {
+                    break;
+                }
+                let args = call.child_by_field_name("arguments");
+                of = args.and_then(|a| a.named_child(0));
+            }
+            found = of.is_some_and(|of| match of.kind() {
+                "identifier" => !held(node_text(of, source)),
+                "call" => {
+                    let method = last_name(of, source);
+                    matches!(method, "wait" | "get" | "join" | "acquire") && !of_futures(of, source)
+                }
+                _ => false,
+            });
+        }
+        crate::walk::Visit::Descend
+    });
+    found
 }
 
 /// The calls of a file whose functions are lost so: see [`unread`].
@@ -425,7 +479,7 @@ pub(crate) fn keeps_failures(n: Node<'_>, source: &str) -> Option<&'static str> 
                         a.child_by_field_name(field)
                             .is_some_and(|p| node_text(p, source) == text)
                     };
-                    is("name", "return_exceptions") && !is("value", "False")
+                    is("name", "return_exceptions") && is("value", "True")
                 });
                 return keeps.then_some("gather");
             }

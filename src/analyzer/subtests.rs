@@ -425,7 +425,7 @@ fn handed(
         }
     }
     for ((i, f, _), marked) in open.iter().zip(found) {
-        let Some((_, starters)) = starters.iter().find(|(l, _)| *l == f.language) else {
+        let Some((_, starters)) = starters.iter_mut().find(|(l, _)| *l == f.language) else {
             continue;
         };
         for m in marked.handed.drain(..) {
@@ -492,6 +492,7 @@ fn of_file<'s>(file: &'s ScannedFile, tests: &[TestCase], of_tests: &[usize]) ->
     let start_of = |row: usize| lines.get(row).copied().unwrap_or(source.len());
     let mut known: HashMap<usize, OfTest> = HashMap::new();
     let mut tables: HashMap<(usize, Option<usize>), Table> = HashMap::new();
+    let mut reader = super::subtest_handed::Reader::new(file.language, source);
     for (t, row, ids) in marks {
         let test = &own[t];
         let (first, last) = (test.line - 1, test.end_line.max(test.line) - 1);
@@ -501,13 +502,7 @@ fn of_file<'s>(file: &'s ScannedFile, tests: &[TestCase], of_tests: &[usize]) ->
         let node = nodes.get(&row).copied();
         if let Some(n) = node
             && let Some(whole) = function_around(n, first)
-            && let Some(calls) = super::subtest_handed::calls(
-                file.language,
-                n,
-                table_around(n, source),
-                whole,
-                source,
-            )
+            && let Some(calls) = reader.calls(n, table_around(n, source), whole)
         {
             out.handed.push(HandedMark {
                 test: of_tests[t],
@@ -1226,7 +1221,7 @@ pub(super) fn statement_around(near: Node<'_>, span: Span, source: &str) -> Opti
     None
 }
 
-fn child_around(n: Node<'_>, span: Span) -> Option<Node<'_>> {
+pub(super) fn child_around(n: Node<'_>, span: Span) -> Option<Node<'_>> {
     let mut w = n.walk();
     n.named_children(&mut w)
         .find(|c| c.start_byte() <= span.0 && span.1 <= c.end_byte())

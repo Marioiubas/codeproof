@@ -93,6 +93,8 @@ pub(super) struct Idle<'t> {
     vague: Vec<(&'t str, Span)>,
     /// Reactor's `StepVerifier`, by variable.
     steps: Vec<(&'t str, Span)>,
+    /// The variables that a `v.verify();` is called on which always runs.
+    verified: HashSet<&'t str>,
     /// AssertJ's `SoftAssertions`, by variable.
     soft: Vec<&'t str>,
     /// What a variable that is never looked at would have said, by the
@@ -234,6 +236,12 @@ impl<'t> Idle<'t> {
                     .is_none_or(|s| s.1.0 != n.start_byte())
                 {
                     self.statements.push((head, span(n)));
+                    let text = node_text(n, source).get(head.len()..).unwrap_or("");
+                    if text.trim_start().starts_with(".verify")
+                        && crate::dataflow::helpers::is_always_run(n)
+                    {
+                        self.verified.insert(head);
+                    }
                 }
                 if head == "StepVerifier" && !node_text(n, source).contains(".verify") {
                     // `StepVerifier v = …; v.verify();`
@@ -745,11 +753,7 @@ impl<'t> Idle<'t> {
                 .map(|(_, s)| *s),
         );
         for (name, s) in &self.steps {
-            let runs = |(head, at): &(&str, Span)| {
-                let text = source.get(at.0..at.1).unwrap_or("");
-                head == name && text[head.len()..].trim_start().starts_with(".verify")
-            };
-            if !self.statements.iter().any(runs) {
+            if !self.verified.contains(name) {
                 dead.push(*s);
             }
         }
@@ -862,6 +866,7 @@ fn soft_fields(source: &str) -> Vec<&str> {
         || [
             "assertAll",
             "rrorsCollected",
+            "wasSuccess",
             "SoftAssertionsExtension",
             "InjectSoftAssertions",
         ]
@@ -1042,7 +1047,11 @@ impl<'t> Handles<'t> {
             _ => false,
         };
         if many {
-            if value.kind() == "macro_invocation" && text.contains("spawn(") {
+            // A scope raises what its threads do, and who waits for a message
+            // that a thread sends after its checks notices that none comes.
+            let scoped = |s: &&str| text.contains(&format!("{s}.spawn("));
+            let noticed = self.scopes.iter().any(scoped) || text.contains(".send(");
+            if value.kind() == "macro_invocation" && text.contains("spawn(") && !noticed {
                 self.held.push((name, span(value)));
                 self.listed.push((name, span(value)));
             }

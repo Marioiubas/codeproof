@@ -505,6 +505,126 @@
    "checks": true,
    "file": "test/pay.test.js",
    "text": "const test = require('ava');\nconst { refund } = require('../pay');\nconst same = test.macro({\n  exec: (t, input, want) => t.is(refund(input), want),\n  title: (g, i) => `${g} ${i}`,\n});\ntest('total', same, 3, 3);\n"
+  },
+  {
+   "name": "rs_cfg_latest",
+   "checks": false,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(not(feature = \"latest\"))]\npub fn store(x: i32) -> Result<(), String> {\n    if x < 0 { return Err(\"negative\".into()); }\n    let _ = refund(x);\n    Ok(())\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn total() -> Result<(), String> {\n        store(3)?;\n        Ok(())\n    }\n}\n"
+  },
+  {
+   "name": "rs_cfg_attestation",
+   "checks": false,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(feature = \"attestation\")]\npub fn store(x: i32) -> Result<(), String> {\n    if x < 0 { return Err(\"negative\".into()); }\n    let _ = refund(x);\n    Ok(())\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn total() -> Result<(), String> {\n        store(3)?;\n        Ok(())\n    }\n}\n"
+  },
+  {
+   "name": "rs_cfg_any_test",
+   "checks": false,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(any(test, feature = \"testing\"))]\npub fn store(x: i32) -> Result<(), String> {\n    if x < 0 { return Err(\"negative\".into()); }\n    let _ = refund(x);\n    Ok(())\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn total() -> Result<(), String> {\n        store(3)?;\n        Ok(())\n    }\n}\n"
+  },
+  {
+   "name": "rs_cfg_all_test",
+   "checks": true,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(all(test, unix))]\nfn same(x: i32) -> Result<(), String> {\n    if refund(x) != x { return Err(\"differs\".into()); }\n    Ok(())\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn total() -> Result<(), String> {\n        same(3)?;\n        Ok(())\n    }\n}\n"
+  },
+  {
+   "name": "rs_scope_vec",
+   "checks": true,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn total() {\n        std::thread::scope(|s| {\n            let _hs = vec![s.spawn(|| assert_eq!(refund(3), 3))];\n        });\n    }\n}\n"
+  },
+  {
+   "name": "rs_sent_vec",
+   "checks": true,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn total() {\n        let (tx, rx) = std::sync::mpsc::channel();\n        let _hs = vec![std::thread::spawn(move || { assert_eq!(refund(3), 3); tx.send(()).unwrap(); })];\n        rx.recv().unwrap();\n    }\n}\n"
+  },
+  {
+   "name": "step_if",
+   "checks": false,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport org.junit.jupiter.api.*;\nimport reactor.test.StepVerifier;\nimport org.assertj.core.api.SoftAssertions;\nclass PayTest {\n    @Test void total() {\n        StepVerifier v = StepVerifier.create(new Pay().flux()).expectNext(3).expectComplete();\n        if (false) { v.verify(); }\n    }\n}\n"
+  },
+  {
+   "name": "step_caught",
+   "checks": false,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport org.junit.jupiter.api.*;\nimport reactor.test.StepVerifier;\nimport org.assertj.core.api.SoftAssertions;\nclass PayTest {\n    @Test void total() {\n        StepVerifier v = StepVerifier.create(new Pay().flux()).expectNext(3).expectComplete();\n        try { v.verify(); } catch (AssertionError e) { }\n    }\n}\n"
+  },
+  {
+   "name": "step_finally",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport org.junit.jupiter.api.*;\nimport reactor.test.StepVerifier;\nimport org.assertj.core.api.SoftAssertions;\nclass PayTest {\n    @Test void total() {\n        StepVerifier v = StepVerifier.create(new Pay().flux()).expectNext(3).expectComplete();\n        try { v.verify(); } finally { new Pay().close(); }\n    }\n}\n"
+  },
+  {
+   "name": "step_other_verifier",
+   "checks": false,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport org.junit.jupiter.api.*;\nimport reactor.test.StepVerifier;\nimport org.assertj.core.api.SoftAssertions;\nclass PayTest {\n    @Test void total() {\n        StepVerifier v = StepVerifier.create(new Pay().flux()).expectNext(3).expectComplete();\n        v.verify();\n    }\n    @Test void token() { TokenVerifier v = new TokenVerifier(); v.verify(\"t\"); }\n}\n"
+  },
+  {
+   "name": "soft_field_asked",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport org.junit.jupiter.api.*;\nimport reactor.test.StepVerifier;\nimport org.assertj.core.api.SoftAssertions;\nclass PayTest {\n    private final SoftAssertions softly = new SoftAssertions();\n    @AfterEach void done() { if (!softly.wasSuccess()) { throw new AssertionError(\"soft\"); } }\n    @Test void total() { softly.assertThat(new Pay().refund(3)).isEqualTo(3); }\n}\n"
+  },
+  {
+   "name": "js_given_again",
+   "checks": false,
+   "file": "test/pay.test.js",
+   "text": "const { refund, later } = require('../pay');\ntest('total', async () => {\n  let p = expect(later(3)).resolves.toBe(3);\n  p = later(4);\n  await p;\n});\n"
+  },
+  {
+   "name": "js_returned_before",
+   "checks": false,
+   "file": "test/pay.test.js",
+   "text": "const { refund, later } = require('../pay');\ntest('total', async () => {\n  const p = expect(later(3)).resolves.toBe(3);\n  if (process.env.X) return;\n  await p;\n});\n"
+  },
+  {
+   "name": "py_event",
+   "checks": true,
+   "file": "tests/test_pay.py",
+   "text": "import asyncio\nfrom shop.calc import refund\n\ndef test_total():\n    async def main():\n        done = asyncio.Event()\n        async def consumer():\n            assert refund(5, 2) == 3\n            done.set()\n        _t = asyncio.create_task(consumer())\n        await asyncio.wait_for(done.wait(), 0.3)\n    asyncio.run(main())\n"
+  },
+  {
+   "name": "py_event_in_set",
+   "checks": true,
+   "file": "tests/test_pay.py",
+   "text": "import asyncio\nfrom shop.calc import refund\n\ndef test_total():\n    async def main():\n        done = asyncio.Event()\n        async def consumer():\n            assert refund(5, 2) == 3\n            done.set()\n        tasks = set()\n        tasks.add(asyncio.create_task(consumer()))\n        async with asyncio.timeout(0.3):\n            await done.wait()\n    asyncio.run(main())\n"
+  },
+  {
+   "name": "py_future",
+   "checks": true,
+   "file": "tests/test_pay.py",
+   "text": "import asyncio\nfrom shop.calc import refund\n\ndef test_total():\n    async def main():\n        done = asyncio.Future()\n        async def consumer():\n            assert refund(5, 2) == 3\n            done.set_result(None)\n        _t = asyncio.create_task(consumer())\n        await asyncio.wait_for(done, 0.3)\n    asyncio.run(main())\n"
+  },
+  {
+   "name": "py_queue",
+   "checks": true,
+   "file": "tests/test_pay.py",
+   "text": "import asyncio\nfrom shop.calc import refund\n\ndef test_total():\n    async def main():\n        done = asyncio.Queue()\n        async def consumer():\n            assert refund(5, 2) == 3\n            await done.put(1)\n        _t = asyncio.create_task(consumer())\n        await asyncio.wait_for(done.get(), 0.3)\n    asyncio.run(main())\n"
+  },
+  {
+   "name": "py_task_only_slept",
+   "checks": false,
+   "file": "tests/test_pay.py",
+   "text": "import asyncio\nfrom shop.calc import refund\n\ndef test_total():\n    async def main():\n        pass\n        async def consumer():\n            assert refund(5, 2) == 3\n            pass\n        _t = asyncio.create_task(consumer())\n        await asyncio.sleep(0.1)\n    asyncio.run(main())\n"
+  },
+  {
+   "name": "py_flag_off",
+   "checks": true,
+   "file": "tests/test_pay.py",
+   "text": "import asyncio\nfrom shop.calc import refund\n\nasync def check(n):\n    assert refund(n, 2) == n - 2\n\ndef test_total(keep=False):\n    async def main():\n        await asyncio.gather(check(5), return_exceptions=keep)\n    asyncio.run(main())\n"
+  },
+  {
+   "name": "py_types_shadowed",
+   "checks": true,
+   "file": "tests/test_pay.py",
+   "text": "import asyncio\nfrom shop.calc import refund\n\nERRS = (AssertionError,)\n\ndef test_total():\n    ERRS = (KeyError,)\n    try:\n        assert refund(5, 2) == 3\n    except ERRS:\n        pass\n"
   }
  ]
 }

@@ -423,7 +423,15 @@ pub(super) fn judge(
             let (own, others, missing) = &*rows.entry(f.test).or_insert_with(new);
             let places = results.cases.of.get(&f.test).into_iter().flatten();
             for p in places.clone() {
-                let of = || results.cases.at[p].iter().map(|&r| &results.seen[r]);
+                let of = || {
+                    results
+                        .cases
+                        .at
+                        .get(p)
+                        .into_iter()
+                        .flatten()
+                        .map(|&r| &results.seen[r])
+                };
                 unnamed.entry(*p).or_insert_with(|| Rows::new(of(), None));
             }
             let all: Vec<&Rows> = [own]

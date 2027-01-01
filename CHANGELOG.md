@@ -11,7 +11,7 @@ Before another audit, two tests of the audits themselves. In one, defects were p
 These can change a verdict or an exit code. **After the upgrade, make a new baseline report for `codeproof compare`.**
 
 **Whose result it is**
-- **A subtest that a helper starts has to have run.** A tag above `integration(t, "partial", …)` was judged by the whole test, which also passes when that subtest is skipped, so a requirement whose check never ran was `tested`. This holds for Go, `node:test` and Python's `subTest`. **Action needed** where the requirement is not tested now: run the subtest, or put the tag where the check is. With `subTest`, tag the test itself: pytest and `unittest` do not name the subtests that passed, so a tag on one cannot be `tested`, as for a subtest that is written in the test.
+- **A subtest that a helper starts has to have run.** A tag above `integration(t, "partial", …)` was judged by the whole test, which also passes when that subtest is skipped, so a requirement whose check never ran was `tested`. This holds for Go, `node:test` and Python's `subTest`. **Action needed** where the requirement is not tested now: run the subtest, or put the tag where the check is. With `subTest`, tag the test itself: pytest and `unittest` do not name the subtests that passed, so a tag on one cannot be `tested`, as for a subtest that is written in the test. A tag on a call of a helper that has nothing to skip a subtest with counts as before.
 
 **Static analysis**
 - **Python: what a task keeps counts only where it is asked.** `gather(…, return_exceptions=True)`, `asyncio.wait(…)` and a task that nobody awaits keep a failed assertion to themselves. A test that did not look at it had full credit. **Action needed:** await the task, or read its `result()`.
@@ -34,6 +34,7 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - Requirement CP-82, with its tests in `tests/v100_rc15_{exec,match,static,accept,forms,gate,outputs}_tests.rs`.
 
 ### Fixed
+- **A report of JUnit 5 could end the run with an internal error** (exit code 2): one that has only the repetitions of a `@RepeatedTest` of a class without their test, where a tag is on a row of another test of that class. Since 1.0.0-rc.10. Nothing was accepted by it.
 - **Fewer false findings:** AVA's `test.macro`, a `StepVerifier` in a variable that is verified later, an assertion of a promise in JavaScript that is awaited by its name, and a test helper under `#[cfg(test)]` that returns a `Result`.
 - A signed report said among its `limitations` that it has no signature. The signature itself was right.
 - `render --from` of a workspace report says on the terminal and in Markdown that nothing checks it: such a report has no digest. The reports of the members have one.
@@ -44,6 +45,8 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 ### Known limits
 - **Results that the code under test forges** are not noticed, as in 1.0.0-rc.14. Neither is a results file that contradicts what the runner prints about skipped tests, nor one that the tests write over.
 - The table of files that a runner loads has those known to us and is not complete.
+- Python: what `gather(…, return_exceptions=True)` returns counts as asked where it is only printed or counted, and `assert not pending` for the result of each task. A test is refused wrongly where a function that is imported is handed to a pool, or the futures to a function that reads them.
+- Java: a `StepVerifier` and another variable with a `verify` of its own need different names in a file; of two with one name, neither counts.
 - A Kotlin test whose `@Throws` names the exception in full, and not by an import, can still be refused.
 - All others are in [docs/AUDIT_1.0_RC13.md](docs/AUDIT_1.0_RC13.md#known-limitations).
 

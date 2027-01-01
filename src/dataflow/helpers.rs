@@ -3320,6 +3320,34 @@ fn base_name(callee: &str) -> &str {
     callee.rsplit(['.', ':']).next().unwrap_or(callee).trim()
 }
 
+/// Whether a call of a Java method always runs, and fails the method when it
+/// fails: it is a statement or a value at its top, or in a `try` without a
+/// `catch`.
+pub(crate) fn is_always_run(call: Node<'_>) -> bool {
+    let mut at = call.parent();
+    while let Some(p) = at {
+        let has = |kind: &str| {
+            let mut w = p.walk();
+            p.named_children(&mut w).any(|c| c.kind() == kind)
+        };
+        match p.kind() {
+            "method_declaration" => return true,
+            "try_statement" | "try_with_resources_statement" if !has("catch_clause") => {}
+            "expression_statement"
+            | "block"
+            | "local_variable_declaration"
+            | "variable_declarator"
+            | "assignment_expression"
+            | "resource"
+            | "resource_specification"
+            | "finally_clause" => {}
+            _ => return false,
+        }
+        at = p.parent();
+    }
+    false
+}
+
 /// The variables of a Java file that check something when called (see
 /// [`FileHelpers::checkers`]).
 fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
@@ -3332,6 +3360,9 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
     let mut method = (0, 0);
     // What runs after each test.
     let mut teardown: Vec<&str> = Vec::new();
+    // The variables that hold a `StepVerifier`, those that hold something
+    // else, and those of which a `verify` may not run or may not fail the test.
+    let (mut stepped, mut others, mut unsure) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let text = |n: Node<'_>| -> &str {
         source
             .get(n.byte_range())
@@ -3380,9 +3411,10 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
                         let ways = ["addError", "checkSucceeds", "checkThat", "checkThrows"];
                         out.extend(ways.iter().map(|w| format!("{name}.{w}")));
                     }
-                    if steps {
-                        out.insert(format!("{name}.verify"));
-                    }
+                    match steps {
+                        true => stepped.insert(name),
+                        false => others.insert(name),
+                    };
                     if checker {
                         out.insert(name.to_string());
                     } else {
@@ -3408,7 +3440,12 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
                         let first = told.entry(of).or_default().entry(within);
                         first.or_insert(n.start_byte());
                     }
-                    "verify" => asked.push((of, within, n.start_byte())),
+                    "verify" => {
+                        if !is_always_run(n) {
+                            unsure.insert(of.clone());
+                        }
+                        asked.push((of, within, n.start_byte()));
+                    }
                     _ => {}
                 }
             }
@@ -3434,6 +3471,12 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
         }
         crate::walk::Visit::Descend
     });
+    // By name alone it is not known which of two variables is meant.
+    for name in stepped {
+        if !others.contains(name) && !unsure.contains(name) {
+            out.insert(format!("{name}.verify"));
+        }
+    }
     // One that was told of nothing it should expect has nothing to verify,
     // and nor has one that is told afterwards.
     let expecting: BTreeSet<&str> = asked

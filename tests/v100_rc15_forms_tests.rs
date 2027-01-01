@@ -41,7 +41,7 @@ fn a_form_counts_only_where_it_can_fail() {
     let beside: BTreeMap<String, BTreeMap<String, String>> =
         serde_json::from_value(forms["beside"].clone()).unwrap();
     let cases = forms["cases"].as_array().unwrap();
-    assert!(cases.len() >= 79, "{}", cases.len());
+    assert!(cases.len() >= 99, "{}", cases.len());
     let mut wrong = Vec::new();
     for case in cases {
         let (file, text) = (

@@ -780,6 +780,30 @@ fn checks_by_error(n: Node<'_>, source: &str, h: &FileHelpers) -> bool {
     }
 }
 
+/// `#[cfg(test)]`, or `#[cfg(all(test, unix))]`: what only the tests have.
+/// Not `any(test, feature = "fakes")`, which others can have as well.
+fn only_in_tests(attribute: &str) -> bool {
+    let text: String = attribute.split_whitespace().collect();
+    let Some(of) = text
+        .strip_prefix("#[cfg(")
+        .and_then(|t| t.strip_suffix(")]"))
+    else {
+        return false;
+    };
+    let all = of.strip_prefix("all(").and_then(|t| t.strip_suffix(')'));
+    of == "test" || all.is_some_and(|all| all.split(',').next() == Some("test"))
+}
+
+/// Whether a module is for tests by its `cfg`: also one that a feature
+/// `test-utils` has, but neither `attestation` nor `latest`.
+fn names_tests(attribute: &str) -> bool {
+    let text: String = attribute.split_whitespace().collect();
+    let mut words = text.split(|c: char| !c.is_alphanumeric());
+    text.contains("cfg(")
+        && !text.contains("not(test)")
+        && words.any(|w| matches!(w, "test" | "tests" | "testing"))
+}
+
 /// Notes the functions of a file that check something by the error they
 /// return, and the modules it has them from. A function of the code under
 /// test returns its errors too: one that stands beside a module of tests is
@@ -801,8 +825,10 @@ pub(crate) fn note_errors(h: &mut FileHelpers, root: Node<'_>, source: &str) {
                     let Some(b) = before.filter(|b| b.kind().contains("attribute")) else {
                         break;
                     };
-                    let text = node_text(b, source);
-                    found |= text.contains("cfg(") && text.contains("test");
+                    found |= match n.kind() {
+                        "function_item" => only_in_tests(node_text(b, source)),
+                        _ => names_tests(node_text(b, source)),
+                    };
                     before = fam.prev_sibling(b);
                 }
                 found

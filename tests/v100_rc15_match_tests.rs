@@ -271,3 +271,132 @@ fn a_subtest_that_a_function_starts_has_to_have_run_in_node_and_python() {
         ("python, passed", python("PASS"), "none"),
     ]);
 }
+
+// A call that only looks like the start of a subtest: `cmd.Run()`, a regular
+// expression's `test`, or a function of the same last name elsewhere.
+// @req(CP-82)
+#[test]
+fn a_call_that_starts_no_subtest_leaves_the_tag_to_the_test() {
+    let go = |top: &str, body: &str| {
+        let test = format!("{GO_HEAD}{top}\nfunc TestRefund(t *testing.T) {{\n{body}\n}}\n");
+        let files = [
+            ("go.mod", "module ex.com/pay\n\ngo 1.24\n"),
+            (
+                "pay.go",
+                "package pay\n\nfunc Refund(x int) int { return x }\n",
+            ),
+            // Another package has a `New` that starts subtests.
+            (
+                "kit/kit_test.go",
+                "package kit\n\nimport \"testing\"\n\nfunc New(t *testing.T) {\n\tt.Run(\"kit\", func(t *testing.T) { t.Skip() })\n}\n",
+            ),
+            ("pay_test.go", &test),
+        ];
+        level("go test -v ./...", &files, &go_ran(&[("full", "PASS")]))
+    };
+    let full = "\tt.Run(\"full\", func(t *testing.T) { check(t, Refund(3), 3) })\n\t// @req(R1)\n";
+    let helper = |body: &str| {
+        format!(
+            "func refunded(t *testing.T, x int) {{\n\tt.Helper()\n{body}\tcheck(t, Refund(x), x)\n}}\n"
+        )
+    };
+    let command = helper(
+        "\tcmd := exec.Command(\"true\")\n\tif err := cmd.Run(); err != nil {\n\t\tt.Fatal(err)\n\t}\n",
+    );
+    let app =
+        helper("\tif err := (&app{}).Run([]string{\"x\"}); err != nil {\n\t\tt.Fatal(err)\n\t}\n");
+    let clash = helper("\tif x < 0 {\n\t\tt.Fatal(errors.New(\"negative\"))\n\t}\n");
+    let node = {
+        let test = "const test = require('node:test');\nconst assert = require('node:assert');\nconst { refund } = require('./pay');\n\nconst isId = (s) => assert.ok(/^id-\\d$/.test(s));\n\ntest('refund', () => {\n  // @req(R1)\n  isId(`id-${refund(3)}`);\n});\n";
+        let ran = "TAP version 13\n# Subtest: refund\nok 1 - refund\n  ---\n  duration_ms: 1.8\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 50.1\n";
+        let files = [
+            ("package.json", "{\"name\":\"pay\"}"),
+            ("pay.js", "exports.refund = (x) => x;\n"),
+            ("pay.test.js", test),
+        ];
+        level("node --test --test-reporter=tap", &files, ran)
+    };
+    let python = |own: &str| {
+        let test = format!(
+            "import unittest\n\nfrom pay import refund\n\n\nclass TestRefund(unittest.TestCase):\n{own}\n    def test_refund(self):\n        # @req(R1)\n        self.check_all([1, 2])\n"
+        );
+        let other = "import unittest\n\n\nclass TestOther(unittest.TestCase):\n    def check_all(self, rows):\n        for r in rows:\n            with self.subTest(r=r):\n                self.skipTest(\"later\")\n\n    def test_other(self):\n        self.check_all([1])\n";
+        let files = [
+            ("pay.py", "def refund(x):\n    return x\n"),
+            ("test_pay.py", test.as_str()),
+            ("test_other.py", other),
+        ];
+        let ran = "test_refund (test_pay.TestRefund.test_refund) ... ok\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\n";
+        level("python3 -m unittest -v -b", &files, ran)
+    };
+    let plain = "    def check_all(self, rows):\n        for r in rows:\n            self.assertEqual(refund(r), r)\n";
+    let named = "    def check_all(self, rows, skip_zero=False):\n        for r in rows:\n            if skip_zero and r == 0:\n                continue\n            with self.subTest(r=r):\n                self.assertEqual(refund(r), r)\n";
+    let skips = "    def check_all(self, rows):\n        for r in rows:\n            with self.subTest(r=r):\n                if r > 1:\n                    self.skipTest(\"later\")\n                self.assertEqual(refund(r), r)\n";
+    each(vec![
+        (
+            "a command",
+            go(&command, &format!("{full}\trefunded(t, 2)")),
+            "tested",
+        ),
+        (
+            "an app",
+            go(&app, &format!("{full}\trefunded(t, 2)")),
+            "tested",
+        ),
+        (
+            "another package",
+            go(&clash, &format!("{full}\trefunded(t, 2)")),
+            "tested",
+        ),
+        ("a regular expression", node, "tested"),
+        ("a method of another class", python(plain), "tested"),
+        ("a parameter called so", python(named), "tested"),
+        // Control: that output does not say whether the subtest was skipped.
+        ("one that can skip", python(skips), "traced"),
+    ]);
+}
+
+// A Java class whose report has only the repetitions of another test was asked
+// for the cases that it does not have, and the run ended with an internal error.
+// @req(CP-82)
+#[test]
+fn a_report_with_repetitions_alone_is_read_for_a_tagged_row() {
+    let test = "package pay;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.RepeatedTest;\nimport org.junit.jupiter.params.ParameterizedTest;\nimport org.junit.jupiter.params.provider.CsvSource;\n\nclass PayTest {\n    @ParameterizedTest\n    @CsvSource({\n        \"1, 2\", // @req(R1)\n        \"2, 4\"\n    })\n    void doubles(int a, int b) { assertEquals(b, a * 2); }\n\n    @RepeatedTest(2)\n    void again() { assertEquals(4, 2 * 2); }\n}\n";
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "src/test/java/pay/PayTest.java", test);
+    write(
+        d.path(),
+        "ci.sh",
+        "mkdir -p out\ncat > out/TEST-pay.PayTest.xml <<'X'\n<testsuite name=\"pay.PayTest\" tests=\"2\" skipped=\"0\" failures=\"0\" errors=\"0\">\n<testcase name=\"repetition 1 of 2\" classname=\"pay.PayTest\" time=\"0.01\"/>\n<testcase name=\"repetition 2 of 2\" classname=\"pay.PayTest\" time=\"0.01\"/>\n</testsuite>\nX\n# gradle test\n",
+    );
+    write(
+        d.path(),
+        "codeproof.toml",
+        "[project]\nname = \"p\"\ntest_command = \"sh ci.sh\"\nresults = [\"out/*.xml\"]\n[[requirements]]\nid = \"R1\"\ntitle = \"doubles\"\n",
+    );
+    let mut o = VerifyOptions::for_path(d.path().to_path_buf());
+    o.use_cache = false;
+    o.write_artifact = false;
+    let report = verify_project(&o).unwrap();
+    let level = report.requirements[0].evidence_level.label().to_lowercase();
+    assert!(level == "none" || level == "traced", "{level}");
+}
+
+// Each tag on a row read the whole test again: 1000 rows took over 100 s.
+// @req(CP-82)
+#[test]
+fn tags_on_many_rows_of_a_table_are_read_once() {
+    let rows: String = (0..1500)
+        .map(|i| format!("\t\t// @req(R1)\n\t\t{{\"c{i}\", {i}}},\n"))
+        .collect();
+    let calls: String = (0..1500)
+        .map(|i| format!("\tintegration(t, \"x{i}\", nil)\n"))
+        .collect();
+    let body = format!(
+        "\tcases := []row{{\n{rows}\t}}\n\tfor _, c := range cases {{\n\t\tintegration(t, c.name, func(t *testing.T) {{ check(t, Refund(c.in), c.in) }})\n\t}}\n{calls}"
+    );
+    let began = std::time::Instant::now();
+    go(&body, &go_ran(&[("c0", "PASS")]));
+    let took = began.elapsed();
+    assert!(took.as_secs() < 30, "{took:?}");
+}
