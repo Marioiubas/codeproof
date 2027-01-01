@@ -32,7 +32,9 @@ impl Server {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("run")).unwrap();
         let stderr = std::fs::File::create(dir.path().join("stderr")).unwrap();
-        let mut process = quiet(Command::new(env!("CARGO_BIN_EXE_codeproof")))
+        let mut api = quiet(Command::new(env!("CARGO_BIN_EXE_codeproof")));
+        inherits_nothing(&mut api);
+        let mut process = api
             .args(["api", "--allow-exec"])
             .current_dir(dir.path().join("run"))
             .stdin(Stdio::piped())
@@ -89,6 +91,31 @@ impl Drop for Server {
         // to end, too.
         self.end();
     }
+}
+
+/// Lets the command have its own three streams and nothing else. macOS cannot
+/// make a pipe that is closed in other programs from the start, so one that is
+/// started at that moment by another thread gets both its ends. A server that
+/// held the input of another one kept it from ending, and its test waited for
+/// that for ever: each ends only after the one before.
+fn inherits_nothing(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: both calls may be made between `fork` and `exec`.
+        unsafe {
+            command.pre_exec(|| {
+                let most = libc::sysconf(libc::_SC_OPEN_MAX).clamp(256, 4096);
+                for fd in 3..most as libc::c_int {
+                    // One that is not open gives an error that says nothing.
+                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = command;
 }
 
 /// Those that nobody is using.
