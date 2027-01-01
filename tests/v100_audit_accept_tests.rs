@@ -672,12 +672,14 @@ fn a9_gate_evidence_key_help_says_what_it_does() {
 #[test]
 fn a10_aegisq_without_a_date_is_of_unknown_age() {
     let dir = tempfile::tempdir().unwrap();
+    // The report it judged is of today too, or it would be too old one day.
+    let today = jiff::Zoned::now().date().to_string();
     let doc = |as_of: Option<&str>| {
         let mut d = json!({
             "tool": "aegisq", "schema_version": "1", "format": "aegisq-policy-check", "version": "1.4.0",
             "policy": {"path": "policy.toml", "sha256": "ab", "name": "bank", "description": null,
                        "schema_version": 1, "rules": []},
-            "report": {"subject": "bank", "generated": "2026-12-01T00:00:00Z", "version": "1.4.0"},
+            "report": {"subject": "bank", "generated": format!("{today}T00:00:00Z"), "version": "1.4.0"},
             "fail_on": null, "passed": true,
             "summary": {"violations": 0,
                         "by_severity": {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},
@@ -693,7 +695,6 @@ fn a10_aegisq_without_a_date_is_of_unknown_age() {
         max_age_days: Some(30),
         ..Default::default()
     };
-    let today = jiff::Zoned::now().date().to_string();
     for (name, as_of, want) in [
         ("missing", None, CheckVerdict::Inconclusive),
         ("garbage", Some("soon"), CheckVerdict::Inconclusive),
