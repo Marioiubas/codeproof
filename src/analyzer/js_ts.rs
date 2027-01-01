@@ -888,7 +888,8 @@ fn js_assertions_at<'t>(
             if dropped
                 || (settles_later(fn_text)
                     && !awaited
-                    && !is_awaited_or_returned(node, callback, &ctx.links))
+                    && !is_awaited_or_returned(node, callback, &ctx.links)
+                    && !is_awaited_by_name(node, callback, &ctx.links, source))
             {
                 // Jest/Vitest check `.resolves`/`.rejects` only when the
                 // test waits for them; otherwise the test ends first.
@@ -1132,12 +1133,121 @@ fn resolve_function_reference<'a>(body: Node<'a>, root: Node<'a>, source: &str) 
                     {
                         return v;
                     }
+                    // AVA's `const same = test.macro((t, a, b) => { … })`.
+                    if d.child_by_field_name("name")
+                        .is_some_and(|n| node_text(n, source).trim() == name)
+                        && let Some(run) = d
+                            .child_by_field_name("value")
+                            .and_then(|v| macro_function(v, source))
+                    {
+                        return run;
+                    }
                 }
             }
             _ => {}
         }
     }
     body
+}
+
+/// What `test.macro(…)` is given to run: a function, or the `exec` of an
+/// object.
+fn macro_function<'t>(made: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let called = made.child_by_field_name("function")?;
+    if made.kind() != "call_expression" || node_text(called, source) != "test.macro" {
+        return None;
+    }
+    let given = made.child_by_field_name("arguments")?.named_child(0)?;
+    if given.kind() != "object" {
+        return matches!(given.kind(), "arrow_function" | "function_expression").then_some(given);
+    }
+    let mut w = given.walk();
+    given.named_children(&mut w).find_map(|p| {
+        let named = |field: &str| {
+            p.child_by_field_name(field)
+                .is_some_and(|k| node_text(k, source) == "exec")
+        };
+        match p.kind() {
+            "method_definition" if named("name") => Some(p),
+            "pair" if named("key") => p.child_by_field_name("value"),
+            _ => None,
+        }
+    })
+}
+
+/// `const p = expect(load()).resolves.toBe(3); await p;`: whether the test
+/// itself waits for the variable that holds the assertion `node`, or returns
+/// it, by itself or in `Promise.all([p, q])`.
+fn is_awaited_by_name<'t>(
+    node: Node<'t>,
+    callback: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    source: &str,
+) -> bool {
+    let Some(name) = links
+        .parent(node)
+        .filter(|d| d.kind() == "variable_declarator")
+        .and_then(|d| d.child_by_field_name("name"))
+        .filter(|n| n.kind() == "identifier")
+    else {
+        return false;
+    };
+    let text = node_text(name, source);
+    let own = |n: Node<'t>| {
+        let mut at = links.parent(n);
+        while let Some(p) = at {
+            if p.id() == callback.id() {
+                return true;
+            }
+            if p.kind().contains("function") || p.kind() == "method_definition" {
+                return false;
+            }
+            at = links.parent(p);
+        }
+        false
+    };
+    // In the same function as the `await`, so that this is surely reached
+    // where the assertion is: not under a condition.
+    if !own(node) {
+        return false;
+    }
+    let Some(block) = links
+        .parent(node)
+        .and_then(|d| links.parent(links.parent(d)?))
+    else {
+        return false;
+    };
+    let mut w = block.walk();
+    block
+        .named_children(&mut w)
+        .filter(|s| s.start_byte() > node.end_byte())
+        .any(|s| {
+            let value = match s.kind() {
+                "return_statement" => s.named_child(0),
+                "expression_statement" => s
+                    .named_child(0)
+                    .filter(|a| a.kind() == "await_expression")
+                    .and_then(|a| a.named_child(0)),
+                _ => None,
+            };
+            let Some(value) = value else { return false };
+            if value.kind() == "identifier" {
+                return node_text(value, source) == text;
+            }
+            let all = value
+                .child_by_field_name("function")
+                .is_some_and(|f| node_text(f, source) == "Promise.all");
+            let list = value
+                .child_by_field_name("arguments")
+                .filter(|_| all)
+                .and_then(|a| a.named_child(0))
+                .filter(|a| a.kind() == "array");
+            list.is_some_and(|l| {
+                let mut w = l.walk();
+                l.named_children(&mut w)
+                    .any(|i| i.kind() == "identifier" && node_text(i, source) == text)
+            })
+        })
 }
 
 /// `expect(p).resolves.…` and `.rejects.…`: assertions on a promise.

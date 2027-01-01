@@ -91,6 +91,8 @@ pub(super) struct Idle<'t> {
     given: HashMap<&'t str, Option<Node<'t>>>,
     /// The assertions that say of a variable what holds for every coroutine.
     vague: Vec<(&'t str, Span)>,
+    /// Reactor's `StepVerifier`, by variable.
+    steps: Vec<(&'t str, Span)>,
     /// AssertJ's `SoftAssertions`, by variable.
     soft: Vec<&'t str>,
     /// What a variable that is never looked at would have said, by the
@@ -234,7 +236,12 @@ impl<'t> Idle<'t> {
                     self.statements.push((head, span(n)));
                 }
                 if head == "StepVerifier" && !node_text(n, source).contains(".verify") {
-                    self.dead.push(span(n));
+                    // `StepVerifier v = …; v.verify();`
+                    let made = named(n).into_iter().find_map(|d| binding(d, source));
+                    match made {
+                        Some((name, _)) => self.steps.push((name, span(n))),
+                        None => self.dead.push(span(n)),
+                    }
                 }
             }
             if let Some((name, value)) = binding(n, source) {
@@ -252,7 +259,7 @@ impl<'t> Idle<'t> {
             Family::Rust => self.handles.read(n, statement, source, &mut self.dead),
             Family::CSharp => {
                 let dropped = statement || discarded.is_some();
-                self.unread_result(n, dropped, source);
+                self.unread_result(n, dropped, helpers.records_failures, source);
                 self.scoped(n, statement, source);
                 // xUnit's gives what went wrong to who awaits it; NUnit
                 // records it.
@@ -271,7 +278,7 @@ impl<'t> Idle<'t> {
 
     /// C#: an exception recorded, or a task started, that the test never
     /// looks at again.
-    fn unread_result(&mut self, n: Node<'t>, dropped: bool, source: &'t str) {
+    fn unread_result(&mut self, n: Node<'t>, dropped: bool, recorded: bool, source: &'t str) {
         let of = |v: Node<'_>| callee(v).and_then(|f| short(f, source)).unwrap_or("");
         let records = |v| matches!(of(v), "Record.Exception" | "Record.ExceptionAsync");
         if dropped {
@@ -286,11 +293,24 @@ impl<'t> Idle<'t> {
             self.dead.extend(call.filter(|c| records(*c)).map(span));
         }
         if let Some((name, value)) = binding(n, source) {
+            let waited = value.kind() == "await_expression";
             let value = match value.kind() {
                 "await_expression" => value.named_child(0).unwrap_or(value),
                 _ => value,
             };
-            if records(value) || matches!(of(value), "Task.Run" | "Task.Factory.StartNew") {
+            // `var t = Assert.ThrowsAsync<E>(…)`: a task, but for NUnit's.
+            let checks = || {
+                let name = of(value).split('<').next().unwrap_or("");
+                let last = name.rsplit('.').next().unwrap_or("");
+                value.kind() == "invocation_expression"
+                    && last.ends_with("Async")
+                    && (name.starts_with("Assert.") && !recorded
+                        || tail(callee(value).unwrap_or(value), source).contains(".Should()."))
+            };
+            if records(value)
+                || matches!(of(value), "Task.Run" | "Task.Factory.StartNew")
+                || !waited && checks()
+            {
                 self.unread.push((name, span(value)));
             }
         }
@@ -724,6 +744,15 @@ impl<'t> Idle<'t> {
                 .filter(|(name, _)| uses(name) == 1)
                 .map(|(_, s)| *s),
         );
+        for (name, s) in &self.steps {
+            let runs = |(head, at): &(&str, Span)| {
+                let text = source.get(at.0..at.1).unwrap_or("");
+                head == name && text[head.len()..].trim_start().starts_with(".verify")
+            };
+            if !self.statements.iter().any(runs) {
+                dead.push(*s);
+            }
+        }
         let mut vague: HashMap<&str, usize> = HashMap::new();
         for (name, _) in &self.vague {
             *vague.entry(name).or_default() += 1;
@@ -791,9 +820,78 @@ impl<'t> Idle<'t> {
                 }
             }
         }
+        if !self.statements.is_empty() {
+            // `softly.assertThat(…)`, with a field: asked of few files.
+            let soft = |(head, at): &(&str, Span)| {
+                let text = source.get(at.0 + head.len()..at.1).unwrap_or("");
+                head.starts_with(|c: char| c.is_lowercase() || c == '_')
+                    && text.trim_start().starts_with(".assertThat")
+            };
+            let fields = match self.statements.iter().any(soft) {
+                true => soft_fields(source),
+                false => Vec::new(),
+            };
+            for name in fields {
+                // One of the test's own, of the same name.
+                if self.soft.contains(&name) {
+                    continue;
+                }
+                let own = self.statements.iter().filter(|(head, _)| *head == name);
+                dead.extend(own.map(|(_, s)| *s));
+            }
+        }
         self.tables.finish(leaves, helpers, &mut dead);
         dead
     }
+}
+
+/// The fields of a file that hold AssertJ's `SoftAssertions`, where nothing in
+/// the file ever asks for what they found and nothing else can: no extension or
+/// rule does it, they are private, and they are handed to nobody.
+fn soft_fields(source: &str) -> Vec<&str> {
+    let known = |w: &str| source.contains(w);
+    if !known("SoftAssert")
+        || [
+            "assertAll",
+            "rrorsCollected",
+            "SoftAssertionsExtension",
+            "InjectSoftAssertions",
+        ]
+        .iter()
+        .chain(&[
+            "JUnitSoftAssertions",
+            "SoftlyExtension",
+            "SoftAssertionsRule",
+        ])
+        .any(|w| known(w))
+    {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for line in source.lines().filter(|l| l.contains("private ")) {
+        let Some((declared, made)) = line.split_once('=') else {
+            continue;
+        };
+        let made = made.trim_start();
+        let made = made.strip_prefix("new ").unwrap_or(made).trim_start();
+        let soft = ["SoftAssertions(", "BDDSoftAssertions(", "SoftAssert("];
+        if !soft.iter().any(|s| made.starts_with(s)) {
+            continue;
+        }
+        let name = declared.split(':').next().unwrap_or("").trim_end();
+        let name = name.rsplit([' ', '\t']).next().unwrap_or("");
+        let handed = source.match_indices(name).any(|(at, _)| {
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            let (before, after) = (&source[..at], &source[at + name.len()..]);
+            !before.ends_with(word)
+                && !after.starts_with(word)
+                && after.trim_start().starts_with([',', ')', ';'])
+        });
+        if !name.is_empty() && !handed {
+            out.push(name);
+        }
+    }
+    out
 }
 
 /// Rust: the handles of the threads and tasks a test starts, by the variable
@@ -806,6 +904,9 @@ struct Handles<'t> {
     spawned: Vec<Span>,
     /// The variable, and what the threads whose handles it holds run.
     held: Vec<(&'t str, Span)>,
+    /// The variables that hold a `vec![spawn(…)]`, whose tokens nobody reads
+    /// as calls.
+    listed: Vec<(&'t str, Span)>,
     /// Variables bound to many: `(0..3).map(|i| spawn(…)).collect()`.
     collected: Vec<(&'t str, Span)>,
     /// `let mut set = JoinSet::new();`
@@ -933,6 +1034,10 @@ impl<'t> Handles<'t> {
             _ => false,
         };
         if many {
+            if value.kind() == "macro_invocation" && text.contains("spawn(") {
+                self.held.push((name, span(value)));
+                self.listed.push((name, span(value)));
+            }
             self.collected.push((name, span(value)));
             for (_, at) in listed(value, source) {
                 self.moved.insert(at, name);
@@ -1019,6 +1124,10 @@ impl<'t> Handles<'t> {
     }
 
     fn finish(mut self, leaves: &HashMap<&'t str, Vec<usize>>, dead: &mut Vec<Span>) {
+        // Named where it is bound, and nowhere else.
+        let unseen = |name: &str| leaves.get(name).is_none_or(|at| at.len() <= 1);
+        let listed = self.listed.iter().filter(|(name, _)| unseen(name));
+        dead.extend(listed.map(|(_, s)| *s));
         if self.ignored.is_empty() && self.loops.is_empty() {
             return;
         }

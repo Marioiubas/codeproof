@@ -1481,8 +1481,47 @@ impl<'s> Reader<'s, '_> {
             Family::Ruby => handler.child_by_field_name("exceptions"),
             _ => None,
         };
+        // Python: `ERRORS = (AssertionError, KeyError)`, by that name.
+        let node = match node.filter(|_| self.family == Family::Python) {
+            Some(n) => Some(types_by_name(n, self.source).unwrap_or(n)),
+            None => node,
+        };
         node.map(|n| node_text(n, self.source).trim())
     }
+}
+
+/// Python: what the file gives the name `n`, or the name in `n as e`, where
+/// it gives it something once and that is a list of types, or one.
+fn types_by_name<'t>(n: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let n = match n.kind() {
+        "as_pattern" => n.named_child(0)?,
+        _ => n,
+    };
+    let name = node_text(n, source);
+    // `except AssertionError` says it itself.
+    if n.kind() != "identifier" || name.ends_with("Error") || name.ends_with("Exception") {
+        return None;
+    }
+    let mut root = n;
+    while let Some(p) = root.parent() {
+        root = p;
+    }
+    let mut given = None;
+    for s in named(root) {
+        let Some(a) = s.named_child(0).filter(|a| a.kind() == "assignment") else {
+            continue;
+        };
+        let (Some(left), Some(right)) = (
+            a.child_by_field_name("left"),
+            a.child_by_field_name("right"),
+        ) else {
+            continue;
+        };
+        if node_text(left, source) == name && given.replace(right).is_some() {
+            return None;
+        }
+    }
+    given.filter(|g| matches!(g.kind(), "tuple" | "identifier" | "attribute"))
 }
 
 /// Whether an assertion says only that there is an error, or that it is of
@@ -2873,7 +2912,8 @@ impl<'s> Reach<'s> {
 fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
     let source = r.source;
     let kind = n.kind();
-    if is_block(kind) {
+    // A lambda of Kotlin has its statements itself: `return@runTest`.
+    if is_block(kind) || (r.family == Family::Kotlin && kind == "lambda_literal") {
         let (mut ended, mut attributed) = (false, false);
         for c in named(n) {
             if ended && !is_declaration(c.kind()) {

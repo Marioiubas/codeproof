@@ -3364,6 +3364,12 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
                     || (ty == "var" && matches!(made, Some("inOrder" | "mockStatic")));
                 // JUnit's rule, which fails the test at its end.
                 let collector = ty == "ErrorCollector";
+                // Reactor's, which asks for what it was told when it runs.
+                let steps = ty == "StepVerifier"
+                    || (ty == "var"
+                        && value
+                            .map(text)
+                            .is_some_and(|v| v.starts_with("StepVerifier.")));
                 let mut w = n.walk();
                 let names = n
                     .children_by_field_name("declarator", &mut w)
@@ -3373,6 +3379,9 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
                     if collector {
                         let ways = ["addError", "checkSucceeds", "checkThat", "checkThrows"];
                         out.extend(ways.iter().map(|w| format!("{name}.{w}")));
+                    }
+                    if steps {
+                        out.insert(format!("{name}.verify"));
                     }
                     if checker {
                         out.insert(name.to_string());

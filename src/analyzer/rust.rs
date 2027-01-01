@@ -790,26 +790,29 @@ pub(crate) fn note_errors(h: &mut FileHelpers, root: Node<'_>, source: &str) {
         return;
     }
     let fam = crate::walk::Links::new(root);
+    // `#[cfg(test)] mod tests { … }`, or `#[cfg(test)] fn same(…)` beside it.
     let has_tests = |n: Node<'_>| {
-        n.kind() == "mod_item" && n.child_by_field_name("body").is_some() && {
-            let mut before = fam.prev_sibling(n);
-            let mut found = false;
-            for _ in 0..8 {
-                let Some(b) = before.filter(|b| b.kind().contains("attribute")) else {
-                    break;
-                };
-                let text = node_text(b, source);
-                found |= text.contains("cfg(") && text.contains("test");
-                before = fam.prev_sibling(b);
+        matches!(n.kind(), "mod_item" | "function_item")
+            && n.child_by_field_name("body").is_some()
+            && {
+                let mut before = fam.prev_sibling(n);
+                let mut found = false;
+                for _ in 0..8 {
+                    let Some(b) = before.filter(|b| b.kind().contains("attribute")) else {
+                        break;
+                    };
+                    let text = node_text(b, source);
+                    found |= text.contains("cfg(") && text.contains("test");
+                    before = fam.prev_sibling(b);
+                }
+                found
             }
-            found
-        }
     };
     let mut functions: Vec<(Node<'_>, bool)> = Vec::new();
     let mut any_module = false;
     crate::walk::preorder_with(root, false, |n, in_tests| {
         let in_tests = *in_tests || has_tests(n);
-        any_module |= in_tests;
+        any_module |= in_tests && n.kind() == "mod_item";
         let name = |n: Node<'_>| {
             let name = n.child_by_field_name("name");
             name.map(|c| node_text(c, source).trim().to_string())

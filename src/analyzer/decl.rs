@@ -1741,6 +1741,8 @@ pub fn rust_token_assertions<'a>(body: Node<'a>, source: &'a str) -> (usize, Vec
 pub struct GoTestNames {
     pub t: Vec<String>,
     pub asserters: Vec<String>,
+    /// Those of a test that nobody runs: `assert.New(&testing.T{})`.
+    pretended: Vec<String>,
     /// The receiver of a testify suite method (`s` in `func (s *MySuite)
     /// TestX()`), whose `s.Equal(...)`, `s.Require().NoError(...)` and
     /// `s.Assert().True(...)` assert.
@@ -2943,8 +2945,12 @@ fn in_package(compact: String, aliases: &[(String, &'static str)]) -> String {
 impl GoTestNames {
     /// Reads the names from a test function (its parameters and body).
     pub fn of(func: Node<'_>, source: &str, file: &GoFileNames) -> Self {
-        let mut asserters = Vec::new();
+        let (mut asserters, mut pretended) = (Vec::new(), Vec::new());
         let handles = std::cell::OnceCell::new();
+        let written: String = match node_text(func, source) {
+            t if t.contains("assert.New(") => t.chars().filter(|c| !c.is_whitespace()).collect(),
+            _ => String::new(),
+        };
         let mut stack = vec![func];
         while let Some(n) = stack.pop() {
             if matches!(
@@ -2984,7 +2990,28 @@ impl GoTestNames {
                             handles.get_or_init(|| super::go::go_real_handles(func, source));
                         !name.contains('.') || is_go_asserter(&value, handles)
                     };
-                    if !name.contains(',') && !asserters.contains(&name) && real() {
+                    // `assert.New(&testing.T{})` notes a failure of a test that
+                    // nobody runs. `require.New` of one ends the real test.
+                    let of = value.split_once('(').map_or("", |(_, of)| of);
+                    let of = of.trim_end_matches(')').trim_start_matches('&');
+                    let made = |how: &str| {
+                        let text = format!("{of}{how}");
+                        let mut all = written.match_indices(text.as_str()).map(|(at, _)| at);
+                        all.any(|at| {
+                            !written[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                        })
+                    };
+                    let fake = value.starts_with("assert.New(")
+                        && (of.starts_with("testing.T{")
+                            || of.starts_with("new(testing.T")
+                            || !of.is_empty()
+                                && of.chars().all(|c| c.is_alphanumeric() || c == '_')
+                                && (made(":=&testing.T{}")
+                                    || made(":=new(testing.T)")
+                                    || made(":=testing.T{}")));
+                    if fake {
+                        pretended.push(name);
+                    } else if !name.contains(',') && !asserters.contains(&name) && real() {
                         asserters.push(name);
                     }
                 }
@@ -2992,9 +3019,24 @@ impl GoTestNames {
             let mut w = n.walk();
             stack.extend(n.children(&mut w));
         }
+        // `assert := assert.New(&testing.T{})`, unless the package is used
+        // under that name as well: `assert.Equal(t, …)`.
+        let t = go_testing_names(func, source);
+        pretended.retain(|name: &String| {
+            let given = |t: &String| {
+                let text = format!("{name}.");
+                let mut all = written.match_indices(text.as_str());
+                all.any(|(at, _)| {
+                    let call = written[at..].split_once('(').map_or("", |(_, of)| of);
+                    call.starts_with(&format!("{t},"))
+                })
+            };
+            !asserters.contains(name) && !t.iter().any(given)
+        });
         Self {
-            t: go_testing_names(func, source),
+            t,
             asserters,
+            pretended,
             own_failures: Vec::new(),
             own_mock_checks: Default::default(),
             expecting: Default::default(),
@@ -3273,6 +3315,9 @@ impl GoTestNames {
         let Some((recv, method)) = compact.split_once('.') else {
             return false;
         };
+        if self.pretended.iter().any(|p| p == recv) {
+            return false;
+        }
         if method == "New" || method.contains('.') {
             return false;
         }
