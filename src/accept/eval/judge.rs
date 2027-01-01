@@ -249,7 +249,8 @@ pub fn calibrate(
     let raw_agreement = if pairs.is_empty() {
         None
     } else {
-        Some(pairs.iter().filter(|(a, b)| a == b).count() as f64 / pairs.len() as f64)
+        let agreed = pairs.iter().filter(|(a, b)| a == b).count();
+        Some(agreed as f64 / (pairs.len() + unjudged) as f64)
     };
     let below = match (cfg.min_agreement, kappa) {
         (Some(min), Some(k)) => k < min || too_few || one_sided,

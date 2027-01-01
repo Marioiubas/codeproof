@@ -101,15 +101,32 @@ pub(super) const FILES: &[(&str, &[&str])] = &[
 /// has a warning of its own.
 pub(super) fn among<'a>(changed: &[&'a str]) -> Vec<&'a str> {
     let patterns = FILES.iter().flat_map(|(_, of)| of.iter());
+    let patterns = patterns.filter(|p| !p.ends_with("/codeproof.toml"));
+    // A link or a submodule can stand where the directory was.
     let patterns: Vec<String> = patterns
-        .filter(|p| !p.ends_with("/codeproof.toml"))
-        .map(|p| p.to_string())
+        .flat_map(|p| [Some(*p), p.strip_suffix("/**")])
+        .flatten()
+        .map(str::to_string)
         .collect();
     let Ok(set) = super::gate::ProtectedSet::new(&patterns, None) else {
         return Vec::new();
     };
-    let named = changed.iter().filter(|c| set.covers(c, false));
+    let named = changed
+        .iter()
+        .filter(|c| set.covers(c, false) && !is_translation(c));
     named.copied().collect()
+}
+
+/// `locales/en/global.json` holds texts, and not the SDK that .NET takes.
+fn is_translation(path: &str) -> bool {
+    const OF_TEXTS: &[&str] = &["i18n", "l10n", "lang", "locale", "translation"];
+    let path = path.to_lowercase();
+    let Some(above) = path.strip_suffix("/global.json") else {
+        return false;
+    };
+    above
+        .split('/')
+        .any(|dir| OF_TEXTS.iter().any(|t| dir.starts_with(t)))
 }
 
 #[cfg(test)]
@@ -151,6 +168,9 @@ mod tests {
             "a/b/Vite.config.mts",
             "buildSrc/src/main/java/P.java",
             "NuGet.Config",
+            "tools/buildSrc",
+            "services/pay/global.json",
+            "web/locales/en/global.json",
             "codeproof.toml",
             "go.sum",
         ];
@@ -160,7 +180,9 @@ mod tests {
                 "conftest.py",
                 "a/b/Vite.config.mts",
                 "buildSrc/src/main/java/P.java",
-                "NuGet.Config"
+                "NuGet.Config",
+                "tools/buildSrc",
+                "services/pay/global.json"
             ]
         );
     }

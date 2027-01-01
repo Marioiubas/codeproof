@@ -17,7 +17,7 @@ CodeProof is an acceptance layer. It decides whether a change is accepted, and r
 |---|---|---|---|
 | **Gate and evidence** | `codeproof gate`, `verify`, `evidence`, `seal`, `check-decision` | `src/accept/gate.rs`, `src/accept/policy.rs`, `src/accept/evidence.rs`, `src/accept/stats.rs`, `src/accept/intelos.rs`, `src/accept/import/`, `src/accept/runner_files.rs` | [EVIDENCE_MODEL.md](EVIDENCE_MODEL.md), [EVIDENCE_INTEGRITY.md](EVIDENCE_INTEGRITY.md) |
 | **Whether a test ran, and whose result it is** | `verify` (reading the output and the results files of a run) | `src/verifier.rs`, `src/run_outcome.rs`, `src/run_config.rs`, `src/zero_tests.rs`, `src/results_import.rs`, `src/observed_match/` | [RUNTIME_EVIDENCE.md](RUNTIME_EVIDENCE.md), [EVIDENCE_MODEL.md](EVIDENCE_MODEL.md) |
-| **Evaluations** | `eval`, `evidence import` | `src/accept/eval/` | [EVIDENCE_MODEL.md](EVIDENCE_MODEL.md) |
+| **Evaluations** | `eval`, `import` | `src/accept/eval/` | [EVIDENCE_MODEL.md](EVIDENCE_MODEL.md) |
 | **Approvals and attestations** | `approve`, `check-proof`, `attest` | `src/accept/attest.rs`, `src/artifact.rs`, `src/signer.rs` | [CRYPTOGRAPHIC_ATTESTATION.md](CRYPTOGRAPHIC_ATTESTATION.md), [ARTIFACT_SPEC.md](ARTIFACT_SPEC.md) |
 | **Sandboxing** | `verify` (test, coverage and contract commands), `mutate`, `--exec-mode isolated`, brokered execution | `src/exec.rs`, `src/runner.rs`, `src/confined.rs`, `src/interrupt.rs`, `src/mutation/`, `src/contracts/`, `src/broker_exec.rs`, `src/git.rs` | [ISOLATED_EXECUTION.md](ISOLATED_EXECUTION.md), [BROKERED_EXECUTION.md](BROKERED_EXECUTION.md) |
 | **Server mode** | `codeproof api` (HTTP), `mcp`, `lsp` | `src/api_http.rs`, `src/api.rs`, `src/sched.rs`, `src/oidc.rs`, `src/mcp.rs`, `src/lsp.rs` | [OPERATIONS.md](OPERATIONS.md) |
@@ -81,7 +81,7 @@ Security-focused test files:
 
 ## 5. What has been looked at, and what that is worth
 
-There were twelve internal audits, the first of 0.39 and the last of 1.0.0-rc.13, each run by the authors with the help of AI agents. Every confirmed high of theirs is fixed; findings, method and limits are in `docs/AUDIT_1.0_*.md`. They are no independent review.
+There were twelve internal audits for 1.0, the first of 0.39 and the last of 1.0.0-rc.13 (those of earlier versions are in `docs/` too), each run by the authors with the help of AI agents. Every confirmed high of theirs is fixed; findings, method and limits are in `docs/AUDIT_1.0_*.md`. They are no independent review.
 
 Before 1.0.0-rc.15 their method was tested: of 20 defects planted in a private copy, the auditors found 3. So an area that an audit calls clean is not shown to be clean. Areas where serious defects kept turning up, and where an outside look is worth most:
 

@@ -685,8 +685,8 @@ fn load_coverage_from(
 
 /// Leaves out the lines a report says were run beyond the last one of a file,
 /// or in one that is not there: they are of another file, or of another
-/// version of it. Such lines that were *not* run still count, so a report
-/// never gets better by being old.
+/// version of it. Those that were *not* run still count, as do the lines that
+/// a total counts and nothing lists.
 fn drop_lines_past_the_end(root: &Path, summary: &mut RuntimeEvidenceSummary) {
     let (mut dropped, mut gone) = (Vec::new(), Vec::new());
     for f in &mut summary.files {
@@ -702,11 +702,14 @@ fn drop_lines_past_the_end(root: &Path, summary: &mut RuntimeEvidenceSummary) {
         if run + missed == 0 {
             continue;
         }
+        let listed = f.executed_lines.len() + f.missed_lines.len();
+        let unlisted = f.lines_instrumented.saturating_sub(listed);
         f.executed_lines.retain(|l| *l <= last);
         f.lines_executed = f.executed_lines.len();
-        f.lines_instrumented = f.executed_lines.len() + f.missed_lines.len();
+        f.lines_instrumented = f.lines_executed + f.missed_lines.len() + unlisted;
         let named = format!("{} ({run} run, {missed} missed)", f.file);
         if last == 0 {
+            f.branches_instrumented = f.branches_instrumented.saturating_sub(f.branches_executed);
             f.branches_executed = 0;
             gone.push(named);
         } else {
@@ -1229,6 +1232,7 @@ pub fn parse_lcov(
         source_file: Option<String>,
         da: BTreeMap<usize, u64>,
         lf: Option<usize>,
+        lh: Option<usize>,
         brda: Vec<(usize, u64)>,
         brf: Option<usize>,
         brh: Option<usize>,
@@ -1271,6 +1275,8 @@ pub fn parse_lcov(
             }
         } else if let Some(rest) = line.strip_prefix("LF:") {
             cur.lf = rest.trim().parse::<usize>().ok();
+        } else if let Some(rest) = line.strip_prefix("LH:") {
+            cur.lh = rest.trim().parse::<usize>().ok();
         } else if let Some(rest) = line.strip_prefix("BRDA:") {
             saw_lcov_directive = true;
             let parts: Vec<&str> = rest.split(',').collect();
@@ -1304,7 +1310,7 @@ pub fn parse_lcov(
     #[derive(Default)]
     struct MergedFile {
         da: BTreeMap<usize, u64>,
-        lf_sum: Option<usize>,
+        missed_unlisted: usize,
         brda: Vec<(usize, u64)>,
         brf_sum: usize,
         brh_sum: usize,
@@ -1316,12 +1322,17 @@ pub fn parse_lcov(
             continue;
         };
         let entry = merged.entry(file).or_default();
+        // `LF:` counts lines that are not listed, too. Node leaves out those of
+        // a comment that says to ignore them, and counts them in `LH:` as well.
+        // Without a line that was hit, `LH:` is a claim and no measurement.
+        let hit = rec.da.values().filter(|hits| **hits > 0).count();
+        let said = if hit == 0 { 0 } else { rec.lh.unwrap_or(0) };
+        let missed = rec.lf.unwrap_or(0).saturating_sub(said.max(hit));
+        let unlisted = missed.saturating_sub(rec.da.len() - hit);
+        entry.missed_unlisted = entry.missed_unlisted.max(unlisted);
         for (ln, hits) in rec.da {
             let e = entry.da.entry(ln).or_insert(0);
             *e = (*e).max(hits);
-        }
-        if let Some(lf) = rec.lf {
-            entry.lf_sum = Some(entry.lf_sum.unwrap_or(0).max(lf));
         }
         entry.brda.extend(rec.brda);
         entry.brf_sum = entry.brf_sum.max(rec.brf.unwrap_or(0));
@@ -1340,9 +1351,7 @@ pub fn parse_lcov(
                     missed_lines.push(*ln);
                 }
             }
-            // `LF:` counts lines that are not listed, too.
-            let lines_instrumented = m.da.len().max(m.lf_sum.unwrap_or(0));
-            // `LH:` without a line that was hit is a claim, not a measurement.
+            let lines_instrumented = m.da.len() + m.missed_unlisted;
             let lines_executed = executed_lines.len();
 
             let (branches_instrumented, branches_executed, missed_branch_lines) =

@@ -581,8 +581,10 @@ fn semantic_check(
     let unusable = corpus.len() - corpus_n.len();
     c = c.measure("unusable_corpus_vectors", unusable as f64);
 
-    // All that an id has: which of several is the item's is not known.
-    let mut by_id: BTreeMap<String, Vec<&Embedding>> = BTreeMap::new();
+    // All that an id has, each with what is closest to it in the corpora: which
+    // of several is the item's is not known.
+    type Closest<'a> = (f64, Option<&'a str>);
+    let mut by_id: BTreeMap<String, Vec<(&Embedding, Option<Closest>)>> = BTreeMap::new();
     let mut dup_vectors = 0usize;
     let mut nameless = 0usize;
     for e in &item_vecs {
@@ -590,13 +592,22 @@ fn semantic_check(
             Some(id) => {
                 let of = by_id.entry(id.clone()).or_default();
                 dup_vectors += usize::from(!of.is_empty());
-                of.push(e);
+                let near = normalised(&e.vector).map(|v| {
+                    let all = corpus_n.iter().map(|(cid, cv)| {
+                        let same = v.iter().zip(cv).map(|(a, b)| a * b).sum::<f64>();
+                        (same, *cid)
+                    });
+                    let none = (f64::NEG_INFINITY, None);
+                    all.fold(none, |best, x| if x.0 > best.0 { x } else { best })
+                });
+                of.push((e, near));
             }
             None => nameless += 1,
         }
     }
     let mut missing = 0usize;
     let mut stale = 0usize;
+    let mut of_other_text = 0usize;
     let mut unbound = 0usize;
     let mut contaminated = Vec::new();
     let mut highest = f64::NEG_INFINITY;
@@ -614,29 +625,21 @@ fn semantic_check(
         let text = sha256_hex(item_text(item).as_bytes());
         let own = all
             .iter()
-            .filter(|e| e.text_sha256.as_ref().is_none_or(|d| *d == text));
-        let own: Vec<&&Embedding> = own.collect();
-        if own.is_empty() {
+            .filter(|(e, _)| e.text_sha256.as_ref().is_none_or(|d| *d == text));
+        let own: Vec<_> = own.collect();
+        let others = all.len() - own.len();
+        of_other_text += others;
+        let loose = own.iter().filter(|(e, _)| e.text_sha256.is_none()).count();
+        unbound += loose;
+        // Beside one of another text, one that names no text may be of that too.
+        if own.len() == loose && others > 0 {
             stale += 1;
-            continue;
-        }
-        unbound += own.iter().filter(|e| e.text_sha256.is_none()).count();
-        let vectors: Vec<Vec<f64>> = own.iter().filter_map(|e| normalised(&e.vector)).collect();
-        if vectors.len() < own.len() {
+        } else if own.iter().any(|(_, near)| near.is_none()) {
             missing += 1;
-            continue;
         }
-        let near = vectors.iter().flat_map(|v| {
-            corpus_n.iter().map(move |(cid, cv)| {
-                let same = v.iter().zip(cv).map(|(a, b)| a * b).sum::<f64>();
-                (same, *cid)
-            })
-        });
-        let (best, best_id) =
-            near.fold(
-                (f64::NEG_INFINITY, None),
-                |acc, x| if x.0 > acc.0 { x } else { acc },
-            );
+        let near = own.iter().filter_map(|(_, near)| *near);
+        let none = (f64::NEG_INFINITY, None);
+        let (best, best_id) = near.fold(none, |best, x| if x.0 > best.0 { x } else { best });
         highest = highest.max(best);
         if best >= threshold {
             contaminated.push((id, best_id.map(str::to_string), best));
@@ -660,7 +663,12 @@ fn semantic_check(
     }
     if dup_vectors > 0 {
         c = c.reason(format!(
-            "{dup_vectors} item vector(s) repeat an id: all of an item's were compared, and the closest counts"
+            "{dup_vectors} item vector(s) repeat an id: all that may be of an item's text were compared, and the closest counts"
+        ));
+    }
+    if of_other_text > 0 && dup_vectors > 0 {
+        c = c.reason(format!(
+            "{of_other_text} item vector(s) are of another text than the item has now and were not compared"
         ));
     }
     if nameless > 0 {

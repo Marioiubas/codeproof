@@ -53,6 +53,10 @@ fn one_report_of_a_cluster_does_not_speak_for_those_beside_it() {
     };
     let (live, file) = (report("a", Some("1f")), report("b", None));
     assert_eq!(kinds(vec![live.clone(), file]), ["static"]);
+    assert_eq!(
+        kinds(vec![live.clone(), report("c", Some(" "))]),
+        ["static"]
+    );
     assert_eq!(kinds(vec![live.clone(), live]), ["observed"]);
 }
 
@@ -95,6 +99,37 @@ fn a_second_vector_of_an_item_hides_no_contamination() {
         let (n, why) = verdict(&vectors.concat());
         assert_eq!(n, 1.0, "{why}");
         assert!(why.contains("repeat an id"), "{why}");
+    }
+    // One that is of another text leaves it open what the one beside it is of,
+    // unless that names the text of the item.
+    let text = |text: &str| {
+        let digest = codeproof::accept::evidence::sha256_hex(text.as_bytes());
+        far.replace("}", &format!(",\"text_sha256\":\"{digest}\"}}"))
+    };
+    let (old, own) = (text("older"), text("one\n1"));
+    for (vectors, stale) in [
+        ([far, &old, other], 1.0),
+        ([&old, far, other], 1.0),
+        ([&old, &own, other], 0.0),
+        ([&own, &old, other], 0.0),
+    ] {
+        let (_, why) = verdict(&vectors.concat());
+        assert!(
+            why.contains("1 item vector(s) are of another text"),
+            "{why}"
+        );
+        assert_eq!(
+            why.contains("1 vector(s) were computed from different text"),
+            stale == 1.0,
+            "{why}"
+        );
+    }
+    // A vector of zeros leaves the item open, and hides nothing.
+    let zero = near.replace("1.0", "0.0");
+    for vectors in [[near, &zero, other], [&zero, near, other]] {
+        let (n, why) = verdict(&vectors.concat());
+        assert_eq!(n, 1.0, "{why}");
+        assert!(why.contains("1 item(s) have no usable vector"), "{why}");
     }
     assert_eq!(verdict(&[far, other].concat()).0, 0.0);
     assert_eq!(verdict(&[near, other].concat()).0, 1.0);
@@ -174,6 +209,23 @@ fn coverage_counts_what_the_report_says_was_missed() {
     let whole = short.replace("LF:4", "LF:2");
     let (run, all, _) = lines(&[("src/pay.js", pay), ("lcov.info", &whole)], "lcov.info");
     assert_eq!((run, all), (2, 2));
+
+    // Two tests of Node that ran one half each, and list all lines.
+    let halves = "SF:src/pay.js\nDA:1,1\nDA:2,1\nDA:3,0\nDA:4,0\nLF:4\nLH:2\nend_of_record\nSF:src/pay.js\nDA:1,0\nDA:2,0\nDA:3,1\nDA:4,1\nLF:4\nLH:2\nend_of_record\n";
+    let (run, all, _) = lines(&[("src/pay.js", pay), ("lcov.info", halves)], "lcov.info");
+    assert_eq!((run, all), (4, 4));
+    // Node 22 does not list a line behind `node:coverage ignore`, and counts it
+    // in both sums. Where no line was hit, such a sum is no measurement.
+    let ignored = "SF:src/pay.js\nDA:1,1\nDA:2,1\nDA:3,0\nLF:4\nLH:3\nend_of_record\n";
+    let (run, all, _) = lines(&[("src/pay.js", pay), ("lcov.info", ignored)], "lcov.info");
+    assert_eq!((run, all), (2, 3));
+    let claim = "SF:src/pay.js\nDA:1,0\nLF:4\nLH:4\nend_of_record\n";
+    let (run, all, _) = lines(&[("src/pay.js", pay), ("lcov.info", claim)], "lcov.info");
+    assert_eq!((run, all), (0, 4));
+    // A line past the end takes nothing off what the total counts as missed.
+    let past = "SF:src/pay.js\nDA:1,1\nDA:900,1\nLF:40\nLH:2\nend_of_record\n";
+    let (run, all, _) = lines(&[("src/pay.js", pay), ("lcov.info", past)], "lcov.info");
+    assert_eq!((run, all), (1, 39));
 
     // A total that leaves out the lines that were missed.
     let doc = json!({"attribution": "per_test", "tests": [{"test_name": "t", "test_file": "t.js", "files": [
