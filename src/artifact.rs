@@ -224,14 +224,28 @@ pub fn build_artifact_manifest_with_isolation(
     container_runtime: Option<&str>,
     container_image: Option<&str>,
 ) -> ArtifactManifest {
-    let mut uncommitted = uncommitted_files(root, config_path);
-    let uncommitted_digest = uncommitted
-        .as_deref()
-        .filter(|files| !files.is_empty())
-        .and_then(|files| uncommitted_digest(root, files));
-    if let Some(files) = &mut uncommitted {
-        files.truncate(MAX_UNCOMMITTED);
-    }
+    let mut manifest = manifest_without_edits(
+        root,
+        config_path,
+        source_tree_hash,
+        execution_mode,
+        container_runtime,
+        container_image,
+    );
+    let edits = EditsBefore::read(root, config_path).edits;
+    (manifest.uncommitted, manifest.uncommitted_digest) = named_edits(edits);
+    manifest
+}
+
+/// The manifest, to which [`EditsBefore::add_to`] adds the edits.
+pub(crate) fn manifest_without_edits(
+    root: &Path,
+    config_path: Option<&Path>,
+    source_tree_hash: &str,
+    execution_mode: ExecutionMode,
+    container_runtime: Option<&str>,
+    container_image: Option<&str>,
+) -> ArtifactManifest {
     ArtifactManifest {
         source_tree_hash: source_tree_hash.to_string(),
         config_digest: compute_config_digest(config_path),
@@ -245,9 +259,98 @@ pub fn build_artifact_manifest_with_isolation(
             container_runtime,
             container_image,
         ),
-        uncommitted,
-        uncommitted_digest,
+        uncommitted: None,
+        uncommitted_digest: None,
     }
+}
+
+/// The [`uncommitted_files`], each with its [`edit_state`]. None when git
+/// cannot say.
+type Edits = Option<Vec<(String, Option<FileState>)>>;
+
+/// What was not in the commit before a run, and which commit that was.
+pub(crate) struct EditsBefore {
+    edits: Edits,
+    head: Option<String>,
+}
+
+/// How the limitation begins that [`EditsBefore::add_to`] returns.
+pub(crate) const HEAD_MOVED: &str = "HEAD moved while the tests ran";
+
+impl EditsBefore {
+    pub(crate) fn read(root: &Path, config_path: Option<&Path>) -> Self {
+        let read = || {
+            let top = crate::accept::gate::repo_toplevel(root).ok()?;
+            let files = uncommitted_files(root, config_path)?;
+            let with_state = files.into_iter().map(|f| {
+                let state = edit_state(&top, &f);
+                (f, state)
+            });
+            Some(with_state.collect())
+        };
+        Self {
+            edits: read(),
+            head: current_git_commit(root),
+        }
+    }
+
+    /// Adds to `manifest`, made after the run, what was edited before it and
+    /// is not any more: the tests saw it, and a script that restores the tree
+    /// at its end hid it (1.0.0-rc.14). If the run left another commit checked
+    /// out, which is the one that `manifest` names, what differs between the
+    /// two was not in it either; that is returned as a limitation.
+    pub(crate) fn add_to(
+        self,
+        manifest: &mut ArtifactManifest,
+        root: &Path,
+        config_path: Option<&Path>,
+    ) -> Option<String> {
+        let after = Self::read(root, config_path).edits;
+        let moved = (self.head != manifest.git_commit).then(|| {
+            let (top, _) = crate::git::top_and_prefix(root)?;
+            let commits = (self.head.as_deref()?, manifest.git_commit.as_deref()?);
+            crate::git::differ_between(&top, commits).ok()
+        });
+        let is_in = |list: &[(String, _)], name: &str| list.iter().any(|(f, _)| f == name);
+        let edits = self.edits.zip(after).map(|(before, mut after)| {
+            let gone = before.into_iter().filter(|(f, _)| !is_in(&after, f));
+            let gone: Vec<_> = gone.collect();
+            after.extend(gone);
+            after
+        });
+        let edits = match &moved {
+            None => edits,
+            Some(files) => edits.zip(files.as_ref()).map(|(mut edits, files)| {
+                let more = files.iter().filter(|f| !is_in(&edits, f));
+                let more: Vec<_> = more.map(|f| (f.clone(), None)).collect();
+                edits.extend(more);
+                edits
+            }),
+        };
+        if edits.as_ref().is_none_or(|e| !e.is_empty()) && manifest.git_dirty == Some(false) {
+            manifest.git_dirty = edits.as_ref().map(|_| true);
+        }
+        (manifest.uncommitted, manifest.uncommitted_digest) = named_edits(edits);
+        let differs = match moved? {
+            Some(files) if files.is_empty() => return None,
+            Some(_) => "what differs between the two counts as uncommitted",
+            None => "which files differ between the two is not known",
+        };
+        let name = |c: Option<&str>| c.unwrap_or("no commit").to_string();
+        Some(format!(
+            "{HEAD_MOVED}, from {} to {}: the report names the latter, and {differs}. Let the test script leave HEAD where it is",
+            name(self.head.as_deref()),
+            name(manifest.git_commit.as_deref())
+        ))
+    }
+}
+
+/// The names of `edits` for a report, and the digest of all of them.
+fn named_edits(edits: Edits) -> (Option<Vec<String>>, Option<String>) {
+    let digest = edits.as_deref().filter(|e| !e.is_empty());
+    let digest = digest.and_then(edits_digest);
+    let names = |e: Vec<(String, _)>| e.into_iter().map(|(f, _)| f).take(MAX_UNCOMMITTED);
+    (edits.map(|e| names(e).collect()), digest)
 }
 
 /// How many of its uncommitted files a report names.
@@ -285,33 +388,37 @@ pub(crate) fn uncommitted_files(root: &Path, config_path: Option<&Path>) -> Opti
     Some(out)
 }
 
-/// Digest of `files`, paths from the top of the work tree that holds
-/// `root`, with their content. None when one of them cannot be read.
-fn uncommitted_digest(root: &Path, files: &[String]) -> Option<String> {
-    let top = crate::accept::gate::repo_toplevel(root).ok()?;
+/// The content of `rel`, a path from `top`, the top of a work tree. None when
+/// it cannot be read.
+fn edit_state(top: &Path, rel: &str) -> Option<FileState> {
+    let path = top.join(rel);
+    match file_state(&path) {
+        // A name that is not UTF-8 was not kept as it is.
+        _ if rel.contains(char::REPLACEMENT_CHARACTER) => None,
+        Some((b"U:", _)) => None,
+        Some(state) => Some(state),
+        // A submodule at another commit.
+        None if crate::git::is_own_work_tree(&path) => {
+            let head = crate::git::hardened_git_in_submodule(&path)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())?;
+            Some((b"M:", head.stdout))
+        }
+        None => None,
+    }
+}
+
+/// Digest of files with their content. None when one could not be read.
+fn edits_digest(edits: &[(String, Option<FileState>)]) -> Option<String> {
     let mut h = Sha256::new();
-    for rel in files {
-        let path = top.join(rel);
-        let (kind, value) = match file_state(&path) {
-            // A name that is not UTF-8 was not kept as it is.
-            _ if rel.contains(char::REPLACEMENT_CHARACTER) => return None,
-            Some((b"U:", _)) => return None,
-            Some(state) => state,
-            // A submodule at another commit.
-            None if crate::git::is_own_work_tree(&path) => {
-                let head = crate::git::hardened_git_in_submodule(&path)
-                    .args(["rev-parse", "HEAD"])
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())?;
-                (b"M:", head.stdout)
-            }
-            None => return None,
-        };
+    for (rel, state) in edits {
+        let (kind, value) = state.as_ref()?;
         h.update(kind);
         h.update(rel.as_bytes());
         h.update([0u8]);
-        h.update(&value);
+        h.update(value);
         h.update([0u8]);
     }
     Some(hex::encode(h.finalize()))
@@ -331,7 +438,10 @@ pub(crate) fn still_uncommitted(
     } else {
         uncommitted_files(root, None)?
     };
-    (uncommitted_digest(root, &files)? == digest).then_some(files)
+    let top = crate::accept::gate::repo_toplevel(root).ok()?;
+    let edits = files.iter().map(|f| (f.clone(), edit_state(&top, f)));
+    let edits: Vec<_> = edits.collect();
+    (edits_digest(&edits)? == digest).then_some(files)
 }
 
 /// The files of the project at `src` that its tests may read, relative to
@@ -452,7 +562,10 @@ impl InputsBefore {
 }
 
 /// A file by the bytes of its name, and [`file_state`] of it.
-type InputState = (Vec<u8>, (&'static [u8; 2], Vec<u8>));
+type InputState = (Vec<u8>, FileState);
+
+/// What [`file_state`] says of a file.
+type FileState = (&'static [u8; 2], Vec<u8>);
 
 fn input_states(src: &Path) -> Result<Vec<InputState>> {
     let states = project_files(src)?.into_iter().filter_map(|rel| {
@@ -589,7 +702,7 @@ const MAX_COMPARED: usize = 4_000_000;
 
 /// What is at `path`, for a digest: a mark for its kind, and the digest of
 /// a file's content or a link's target. None for a directory.
-fn file_state(path: &Path) -> Option<(&'static [u8; 2], Vec<u8>)> {
+fn file_state(path: &Path) -> Option<FileState> {
     Some(match fs::symlink_metadata(path) {
         // Windows spells a link target with `\`; the digest uses `/`
         // so the same tree hashes the same on every platform.

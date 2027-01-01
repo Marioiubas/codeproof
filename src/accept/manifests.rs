@@ -1809,8 +1809,12 @@ pub fn kubernetes_drift(planned: &Value, live: &Value) -> Vec<Check> {
         .collect();
     let mut checks = Vec::new();
     let mut planned_keys = BTreeSet::new();
+    let mut unnamed = 0;
     for obj in &want {
-        let Some(key) = object_key(obj) else { continue };
+        let Some(key) = object_key(obj) else {
+            unnamed += usize::from(obj.get("kind").is_some());
+            continue;
+        };
         planned_keys.insert(key.clone());
         let (kind, ns, name) = &key;
         let mut c = Check::new(
@@ -1905,6 +1909,12 @@ pub fn kubernetes_drift(planned: &Value, live: &Value) -> Vec<Check> {
     });
     if planned_keys.is_empty() {
         summary = summary.reason("the manifest names no objects to compare");
+    }
+    if unnamed > 0 {
+        summary = summary.reason(format!(
+            "{}{unnamed} object(s) of the manifest have no `metadata.name` (`generateName`): the cluster names them, so they were not compared with the live state",
+            crate::limitations::MARK
+        ));
     }
     if !unmanaged.is_empty() {
         summary = summary.reason(format!(

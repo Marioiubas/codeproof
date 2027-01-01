@@ -3,6 +3,7 @@ use crate::model::{
     VerificationReport,
 };
 use crate::run_outcome::gate_in;
+use crate::verifier::saw_no_test;
 use owo_colors::OwoColorize;
 
 /// Renders a rich Unicode terminal verification report.
@@ -66,13 +67,19 @@ pub fn render_terminal(report: &VerificationReport) -> String {
         .yellow()
         .bold()
         .to_string(),
-        Some(tr) if tr.passed && tr.output_truncated => format!(
-            "PASS ({} ms; long output, of which the middle was not kept)",
-            tr.duration_ms
-        )
-        .green()
-        .to_string(),
-        Some(tr) if tr.passed => format!("PASS ({} ms)", tr.duration_ms).green().to_string(),
+        Some(tr) if tr.passed => {
+            let cut = match tr.output_truncated {
+                true => "; long output, of which the middle was not kept",
+                false => "",
+            };
+            let took = format!("({} ms{cut}", tr.duration_ms);
+            match saw_no_test(report) {
+                true => format!("EXIT 0, NO TEST SEEN {took}; inconclusive)")
+                    .yellow()
+                    .to_string(),
+                false => format!("PASS {took})").green().to_string(),
+            }
+        }
         Some(tr) => format!("FAIL (exit {}, {} ms)", tr.exit_code, tr.duration_ms)
             .red()
             .to_string(),
@@ -431,6 +438,8 @@ pub fn render_markdown(report: &VerificationReport) -> String {
                 "ZERO TESTS"
             } else if tr.passed && gate_in(&report.inconclusive_gates).is_some() {
                 "EXIT 0, FAILURES REPORTED"
+            } else if tr.passed && saw_no_test(report) {
+                "EXIT 0, NO TEST SEEN"
             } else if tr.passed {
                 "PASS"
             } else {

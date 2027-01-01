@@ -1130,13 +1130,32 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **The reviews of the fixes found six highs that fixes had brought in, and five of rc.12 that the audit had not seen.** Five of the six came from one rule, on failures that a test only stores; it was replaced by one that never gives full credit. All are fixed.
 - **The fixes are smaller than those of rc.12,** about 5,700 lines of source against 10,000, but larger than the 600 per set that were aimed for.
 - **Behaviour that is stricter than in rc.12** is listed under "Changed" in the changelog.
-- **Follow-up audit of rc.13, soak and external review:** not started.
+- **Follow-up audit of rc.13:** done; it did not meet criterion 1 either (rc.14). Soak and external review: not started.
+
+### v1.0.0-rc.14: Twelfth audit closure
+
+**Theme.** Close the follow-up audit of rc.13 that 1.0 criterion 1 asks for.
+
+**Deliverables**
+- An audit over the same four areas, run against rc.13, with the severities of the audits before and an independent verifier per area.
+- Every confirmed high fixed with a regression test; every medium fixed or documented.
+- An independent review of each set of fixes, and of all of them together.
+
+**Acceptance criteria.** Requirement CP-81 and [AUDIT_1.0_RC13.md](AUDIT_1.0_RC13.md): no confirmed high is left open.
+
+**Status: shipped.** Deviations:
+- **rc.13 did not meet criterion 1.** Three highs were confirmed, all at the lower edge of "high". One came with rc.13.
+- **The number of highs is 7, 11, 19, 17, 17, 11, 9, 7, 8, 4, 5, 3.**
+- **The reviews of the fixes found more highs than the audit.** Nearly all were in code that judged something more kindly than rc.13, so new code may now only take credit away, with one exception that the audit document names. All are fixed.
+- **The fixes are larger than was aimed for,** about 6,900 lines of source.
+- **Behaviour that is stricter than in rc.13** is listed under "Changed" in the changelog.
+- **Follow-up audit of rc.14, soak and external review:** not started.
 
 ### 1.0 criterion → version
 
 | 1.0 criterion | Work in |
 |---|---|
-| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19), rc.5 (17), rc.6 (17), rc.7 (11), rc.9 (9), rc.10 (7), rc.11 (8), rc.12 (4) and rc.13 (5); open until a follow-up audit finds no high |
+| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19), rc.5 (17), rc.6 (17), rc.7 (11), rc.9 (9), rc.10 (7), rc.11 (8), rc.12 (4), rc.13 (5) and rc.14 (3); open until a follow-up audit finds no high |
 | 2. Stable contracts | 0.35 (schemas, deprecation, API surface); frozen in rc.1 |
 | 3. Accuracy, honestly reported | 0.36 (every rule measured), 0.37 (parity, external held-out corpus) |
 | 4. Scale | 0.28/0.29 (met for cold and warm scans); 0.37 (warm index reuse); 0.38 (deterministic output on three platforms) |

@@ -857,19 +857,8 @@ pub fn run_seal(a: SealArgs) -> Result<ExitCode> {
                 a.report.display()
             )
         })?;
-    // A seal that does not match says that the report was changed since. A
-    // new one would hide that.
-    if let Some(seal) = &report.seal {
-        if report.content_digest()? != seal.digest {
-            anyhow::bail!(
-                "{} was modified after it was sealed: make the report again, or, if the change is meant, remove its `seal` first",
-                a.report.display()
-            );
-        }
-        if let Some(why) = codeproof::schemas::unsigned_part("acceptance-report", &raw)? {
-            anyhow::bail!("{}: {why}", a.report.display());
-        }
-    }
+    // A new seal would hide that the report was changed.
+    report.refuse_broken_seal(&raw, &a.report)?;
     // Never seal what reading the report would refuse to believe: a forged
     // proof claim or a bare statistical pass is held to its evidence kind first.
     codeproof::accept::evidence::enforce_evidence_kinds(&mut report);
@@ -1703,6 +1692,9 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
         EvalCommand::Agent(a) => {
             let contracts = agent::AgentContracts::load(&a.contracts)?;
             let traces = agent::load_traces(&a.traces)?;
+            for n in &traces.notes {
+                note!("note: {n}");
+            }
             let report = agent::evaluate_agent(&contracts, &traces)?;
             finish(&report, a.output.as_deref())
         }

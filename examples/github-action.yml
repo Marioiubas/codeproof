@@ -20,7 +20,7 @@ jobs:
       # Static gate on the files this PR changes. Never runs repository code,
       # so it is safe on pull requests from forks.
       - id: codeproof
-        uses: Marioiubas/codeproof@v0.39.0
+        uses: Marioiubas/codeproof@v1.0.0-rc.14
         with:
           mode: scan
           fail-on: fail
@@ -39,7 +39,12 @@ jobs:
   #   permissions: { contents: read, pull-requests: write }
   #   steps:
   #     - uses: actions/checkout@v4
-  #     - uses: Marioiubas/codeproof@v0.39.0
+  #     - uses: Marioiubas/codeproof@v1.0.0-rc.14
   #       with:
   #         mode: verify
   #         fail-on: inconclusive
+  #
+  # The pull request brings its own codeproof.toml, which says what is run. A
+  # policy for `codeproof gate` should have it under `[protect] paths`, and
+  # `fail-on: fail` would stay green when it was deleted (INCONCLUSIVE):
+  # docs/EVIDENCE_INTEGRITY.md, "What to protect".

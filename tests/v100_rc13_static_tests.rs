@@ -839,7 +839,7 @@ fn a_handler_that_only_logs_takes_the_assertion() {
             ),
             (
                 "unread",
-                Quiet,
+                Stored,
                 r"try { assertEquals(2, new PriceService().price(1)); } catch (Throwable e) { audit.note(e); }
   }
 }
@@ -1069,7 +1069,7 @@ class CASETest {
             ),
             (
                 "unread",
-                Quiet,
+                Stored,
                 r"audit(e)
     }
   }
@@ -2066,7 +2066,7 @@ fn a_failure_that_is_only_stored_never_earns_full_credit() {
         ),
         (
             "handed_on",
-            Quiet,
+            Stored,
             "self.failed = True; self.report(e)",
             format!("{down}{ask}"),
         ),
@@ -2211,7 +2211,7 @@ fn a_field_that_is_read_again_earns_no_more_than_a_hook_that_names_it() {
         ),
         (
             "by_index_error",
-            Quiet,
+            Stored,
             "state[\"bad\"].append(e)",
             "if state[\"bad\"]: raise state[\"bad\"][0]",
         ),
@@ -2225,7 +2225,7 @@ fn a_field_that_is_read_again_earns_no_more_than_a_hook_that_names_it() {
         ("prints", EMPTY, field, "print(self.failed)"),
         ("another", EMPTY, field, "x = self.other"),
         ("asserts", Quiet, field, "assert not self.failed"),
-        ("own_does_more", Quiet, own, "if failed: self.shot()"),
+        ("own_does_more", Stored, own, "if failed: self.shot()"),
         ("own_raises", Quiet, own, "if failed: raise ValueError()"),
         ("own_error", Quiet, "print(e); err = e", "if err: raise err"),
         ("own_list", Quiet, "bad.append(e)", "if bad: raise bad[0]"),
@@ -2247,7 +2247,7 @@ fn a_field_that_is_read_again_earns_no_more_than_a_hook_that_names_it() {
         JAVA,
         "src/test/java/shop/{}Test.java",
         JAVA_HEAD,
-        &[("OfThis", Stored, &field), ("Bare", Quiet, &bare)],
+        &[("OfThis", Stored, &field), ("Bare", Stored, &bare)],
     );
     let node = |store: &str, after: &str| {
         format!(

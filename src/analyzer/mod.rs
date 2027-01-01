@@ -16,6 +16,7 @@ pub(crate) mod idle;
 pub(crate) mod inert;
 pub mod java;
 mod jest;
+pub(crate) mod js_promises;
 pub mod js_ts;
 pub mod kotlin;
 pub(crate) mod parked;
@@ -46,8 +47,8 @@ pub(crate) mod unwritten;
 
 pub(crate) use tags::with_all_suites;
 pub use tags::{
-    LooseTag, Over, TitledCall, UnboundTag, calls_titled, is_req_id, unbound_tags,
-    unbound_tags_notes,
+    LooseTag, Over, TitledCall, UnboundTag, calls_titled, is_req_id, lost_tests_notes,
+    unbound_tags, unbound_tags_notes,
 };
 
 use crate::config::CodeProofConfig;
@@ -715,6 +716,34 @@ pub fn excluded_sources_note(root: &Path, config: &CodeProofConfig) -> Result<Op
     }))
 }
 
+/// Says which source files lie in the tree that are not in the commit and
+/// are no uncommitted change either, since git ignores them or an exclude
+/// pattern names them: a run can import them, and a clone does not have them,
+/// so that it can fail where this run passed (1.0.0-rc.13 audit). Not said of
+/// a directory that git ignores as a whole (packages, an environment, build
+/// output), nor of hidden files and type declarations.
+pub fn ignored_sources_note(root: &Path, config: &CodeProofConfig) -> Option<String> {
+    let built_in = build_exclude_globset(&crate::config::default_excludes()).ok()?;
+    let own = build_exclude_globset(&config.project.exclude).ok()?;
+    let mut files = crate::git::ignored_files(root);
+    files.retain(|p| !built_in.is_match(p));
+    let mut excluded = crate::git::unignored_files(root);
+    excluded.retain(|p| {
+        let own_output = p.starts_with(".codeproof");
+        !own_output && (built_in.is_match(p) || own.is_match(p))
+    });
+    files.extend(excluded);
+    files.retain(|p| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        Language::from_path(p).is_some() && !name.starts_with('.') && !name.ends_with(".d.ts")
+    });
+    let first = crate::term::sanitize(&crate::paths::to_slash(files.first()?));
+    Some(format!(
+        "{} source file(s) that git ignores, or does not track and an exclude pattern leaves out, were there when the tests ran (first: {first}): the commit does not have them, and in a clean checkout the tests can end differently.",
+        files.len()
+    ))
+}
+
 /// Where to look when findings lie in committed build output or vendored
 /// packages, which are scanned since 1.0.0-rc.4: `None` without any.
 pub fn build_output_note<'a>(files: impl Iterator<Item = &'a str>) -> Option<String> {
@@ -794,24 +823,60 @@ fn placeholder_lost_to_syntax_errors(root: Node<'_>, source: &str) -> Option<Str
     lost
 }
 
-/// Notes each test all of whose assertions only store that they fail, and says
-/// of one that has none where a failure is lost. `counted` are the assertions
-/// of the file, as [`stored::COUNTED`] has them.
+/// Notes each test all of whose assertions only store that they fail, or check
+/// something by one of two definitions and nothing by the other (`splits`), and
+/// says of one that has none where a failure is lost. `counted` are the
+/// assertions of the file, as [`stored::COUNTED`] has them. A `debug_assert!`
+/// of Rust vouches for the others only in a build that has it.
 fn doubt_stored(
-    mut counted: Vec<(usize, Option<bool>)>,
+    mut counted: Vec<stored::Counted>,
+    (source, rust): (&str, bool),
+    splits: &[((u32, u32), String)],
     analysis: &mut crate::model::FileAnalysis,
 ) {
+    let splits: std::collections::HashMap<_, _> =
+        splits.iter().map(|(at, two)| (at, two)).collect();
+    let debug = |at: &(u32, u32)| {
+        let text = source.get(at.0 as usize..at.1 as usize).unwrap_or("");
+        let Some((name, _)) = text.split_once('!').filter(|_| rust) else {
+            return false;
+        };
+        // `std::debug_assert_eq!`, not `debug_assert_paid!` or `check(debug_assert!(…))`
+        let last = name
+            .trim_end()
+            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'));
+        let last = last.into_iter().next().unwrap_or("");
+        let known = matches!(last, "debug_assert" | "debug_assert_eq" | "debug_assert_ne");
+        known && !name.contains(['(', '{', '['])
+    };
     counted.sort_unstable();
     let mut caught = std::collections::HashSet::new();
     for t in &analysis.tests {
-        let first = counted.partition_point(|(line, _)| *line < t.line);
+        let first = counted.partition_point(|c| c.0 < t.line);
         let of = counted[first..].iter();
-        let of = of.take_while(|(line, _)| *line <= t.end_line);
-        let mut of = of.filter_map(|(_, stored)| *stored).peekable();
+        let of = of.take_while(|c| c.0 <= t.end_line);
+        let mut of = of.filter_map(|c| Some((c.1?, &c.2))).peekable();
         if of.peek().is_none() && first < counted.len() && counted[first].0 <= t.end_line {
             caught.insert(t.line);
-        } else if of.peek().is_some() && of.all(|stored| stored) {
-            analysis.rebound.push((t.line, 0));
+        } else if of.peek().is_some() {
+            let mut by = None;
+            // By none of these is it certain that the test can fail.
+            let (mut lost, mut built) = (false, false);
+            if of.all(|(stored, at)| {
+                let two = splits.get(&at).copied();
+                by = by.or(two);
+                let doubted = stored || two.is_some();
+                lost |= doubted;
+                built |= !doubted;
+                doubted || debug(at)
+            }) {
+                match by {
+                    _ if built && lost => analysis.only_debug.push(t.line),
+                    Some(two) => analysis.split_checks.push((t.line, two.clone())),
+                    None if lost => analysis.rebound.push((t.line, 0)),
+                    None => {}
+                }
+            }
         }
     }
     for f in &mut analysis.findings {
@@ -1972,9 +2037,13 @@ fn unanalysed(path: &str, language: Language, is_test_file: bool, why: String) -
         unwaited: Vec::new(),
         unread_handlers: Vec::new(),
         rebound: Vec::new(),
+        split_checks: Vec::new(),
+        given: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
+        unsure_main: None,
         unread_checks: Vec::new(),
+        only_debug: Vec::new(),
         loose_tags: Vec::new(),
         unanalyzed: Some(why),
     }
@@ -2049,9 +2118,13 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
         unwaited: Vec::new(),
         unread_handlers: Vec::new(),
         rebound: Vec::new(),
+        split_checks: Vec::new(),
+        given: Vec::new(),
         by_keyword: Vec::new(),
         unsure_output: Vec::new(),
+        unsure_main: None,
         unread_checks: Vec::new(),
+        only_debug: Vec::new(),
         loose_tags: Vec::new(),
         unanalyzed: None,
     };
@@ -2232,7 +2305,9 @@ impl PackageIndex {
             let key = cache.map(|_| {
                 let key = crate::analysis_cache::extract_key(f);
                 // Read otherwise, it says something else.
-                if own_setup.jsdom {
+                if f.language == Language::Rust {
+                    format!("{key}-{}", own_setup.host)
+                } else if own_setup.jsdom {
                     format!("{key}-jsdom-{}-{}", own_setup.rxjs, own_setup.rxjs_ends)
                 } else {
                     key
@@ -2332,7 +2407,11 @@ impl PackageIndex {
             // Past the deadline the inputs may be partial: never stored.
             let key = (keyed && !crate::deadline::expired())
                 .then(|| crate::index::cache::index_key(&parts))
-                .map(|k| if mixed { format!("{k}-mixed") } else { k });
+                .map(|k| if mixed { format!("{k}-mixed") } else { k })
+                .map(|k| match setup.built_key() {
+                    built if built.is_empty() => k,
+                    built => format!("{k}-{built}"),
+                });
             match (cache, &key) {
                 (Some(c), Some(k)) => match crate::index::cache::load(c, k) {
                     Some(ix) => (ix, true),
@@ -2359,11 +2438,34 @@ impl PackageIndex {
         let mut calls: Vec<Calls<'_>> = Vec::new();
         let mut flows: BTreeMap<String, bool> = BTreeMap::new();
         let mut shapes = Vec::new();
+        // Go: what the run leaves out has a name only where nothing else does.
+        let mut left_out: Vec<(String, FileHelpers)> = Vec::new();
+        let mut stopping: std::collections::BTreeSet<(String, String)> = Default::default();
+        let required = std::cell::LazyCell::new(|| {
+            let ruby = files.iter().filter(|f| f.language == Language::Ruby);
+            let lines = ruby.flat_map(|f| f.source.lines());
+            let all = lines.filter_map(|l| l.trim_start().strip_prefix("require"));
+            let last = all.filter_map(|l| l.rsplit(['/', '"', '\'']).nth(1));
+            last.map(|name| name.trim_end_matches(".rb"))
+                .collect::<std::collections::HashSet<_>>()
+        });
         for (f, item) in files.iter().zip(extracted) {
             let Some((scope, share, typed, mut h, classes, mut file_syms, _)) = item else {
                 continue;
             };
-            let defs = std::mem::take(&mut h.defs);
+            let mut defs = std::mem::take(&mut h.defs);
+            let built = setup.is_built(&f.rel_path);
+            if built.is_none() {
+                defs.on_some();
+            }
+            if f.language == Language::Go && built != Some(false) {
+                stopping.extend(defs.stopping().map(|n| (scope.clone(), n.clone())));
+            }
+            // The tests of another file have it only if one requires it.
+            let stem = Path::new(&f.rel_path).file_stem().and_then(|s| s.to_str());
+            if f.language == Language::Ruby && !stem.is_some_and(|s| required.contains(s)) {
+                h.owners.close_minitest();
+            }
             let own = std::mem::take(&mut h.shapes);
             if !own.is_empty() {
                 shapes.push((f.rel_path.clone(), own));
@@ -2379,6 +2481,7 @@ impl PackageIndex {
                     } else {
                         scope.clone()
                     },
+                    built,
                     defs,
                     own: FileHelpers {
                         asserting: h.asserting.clone(),
@@ -2480,8 +2583,21 @@ impl PackageIndex {
                 if h.is_empty() {
                     continue;
                 }
-                scopes.entry(scope).or_default().extend(&h);
+                if built == Some(false) {
+                    left_out.push((scope, h));
+                } else {
+                    scopes.entry(scope).or_default().extend(&h);
+                }
             }
+        }
+        for (scope, mut h) in left_out {
+            let all = scopes.entry(scope.clone()).or_default();
+            // One that skips the test here has no say in what it does there.
+            h.leave_out(|n| {
+                (all.free.contains(n) || all.methods.contains(n))
+                    && !stopping.contains(&(scope.clone(), n.clone()))
+            });
+            all.extend(&h);
         }
         let started = std::time::Instant::now();
         let scopes: BTreeMap<String, Shared> = scopes
@@ -2489,7 +2605,8 @@ impl PackageIndex {
             .map(|(scope, h)| (scope, Shared::new(h)))
             .collect();
         if !reused && !crate::deadline::expired() {
-            symbols.verdicts = judge_calls(&calls, mixed, &scopes, &symbols, &symbols.test_code);
+            (symbols.verdicts, symbols.splits) =
+                judge_calls(&calls, mixed, &scopes, &symbols, &symbols.test_code);
         }
         if let Some((cache, key, probes)) = unstored
             && !crate::deadline::expired()
@@ -2707,6 +2824,7 @@ impl PackageIndex {
             out.production.extend(b.production.iter().cloned());
             out.of_tests.extend(b.of_tests.iter().cloned());
             out.crates.extend(b.crates.iter().cloned());
+            out.coroutines.extend(b.coroutines.iter().cloned());
         }
         out.indexed = true;
         out.setup = self.setup.of(file);
@@ -2734,6 +2852,8 @@ impl PackageIndex {
         if let Some(v) = self.symbols.verdicts.get(&file.rel_path) {
             out.calls_to = v.clone();
         }
+        let splits = self.symbols.splits.get(&file.rel_path);
+        out.splits = splits.cloned().unwrap_or_default();
         // The data flow of these languages resolves production names through
         // the index alone, never by guessing from the file.
         if matches!(
@@ -2776,6 +2896,8 @@ impl PackageIndex {
 struct Calls<'a> {
     path: &'a str,
     scope: String,
+    /// Go: what the condition it is built under comes to.
+    built: Option<bool>,
     defs: crate::dataflow::defs::Defs,
     own: crate::dataflow::helpers::FileHelpers,
     package: Option<String>,
@@ -2830,6 +2952,7 @@ fn as_nearest<'a>(
         group: c.scope.clone(),
         support: support.contains(c.path),
         modules: &index.rust,
+        built: c.built,
     };
     calls.iter().map(file).collect()
 }
@@ -2861,7 +2984,11 @@ fn read_definitions<'a>(
                     Some((scope, _)) if !scope.is_empty() => scope,
                     _ => format!("!{dir}"),
                 },
-                defs: std::mem::take(&mut h.defs),
+                built: None,
+                defs: {
+                    h.defs.on_some();
+                    std::mem::take(&mut h.defs)
+                },
                 own: Default::default(),
                 package: symbols.package,
                 imports: Some(symbols.imports),
@@ -2879,7 +3006,10 @@ fn judge_calls(
     scopes: &std::collections::BTreeMap<String, crate::dataflow::shared::Shared>,
     index: &crate::index::SymbolIndex,
     support: &std::collections::BTreeSet<String>,
-) -> std::collections::BTreeMap<String, crate::dataflow::nearest::Verdicts> {
+) -> (
+    std::collections::BTreeMap<String, crate::dataflow::nearest::Verdicts>,
+    std::collections::BTreeMap<String, crate::dataflow::nearest::Splits>,
+) {
     let files = as_nearest(calls, index, support);
     let by_name = |i: usize, callee: &str| {
         let c = &calls[i];
@@ -2892,9 +3022,8 @@ fn judge_calls(
     crate::dataflow::nearest::verdicts(&files, mixed, &by_name)
         .into_iter()
         .zip(calls)
-        .filter(|(v, _)| !v.is_empty())
-        .map(|(v, c)| (c.path.to_string(), v))
-        .collect()
+        .map(|((v, splits), c)| ((c.path.to_string(), v), (c.path.to_string(), splits)))
+        .unzip()
 }
 
 /// The directories above the Python files, up to the scanned root, whose
@@ -3031,7 +3160,8 @@ fn analyze_whole(
 
     let root = tree.root_node();
     use crate::dataflow::helpers;
-    let around = stored::COUNTED.take();
+    let (around, given) = (stored::COUNTED.take(), stored::TOLD.take());
+    let storing = stored::STORING.take();
     // Read once for the syntax rules and the data flow.
     match language {
         Language::Rust => {
@@ -3113,8 +3243,17 @@ fn analyze_whole(
             );
         }
     }
-    doubt_stored(stored::COUNTED.replace(around), &mut analysis);
+    let splits = package.map_or(&[][..], |p| &p.splits);
+    doubt_stored(
+        stored::COUNTED.replace(around),
+        (source, language == Language::Rust),
+        splits,
+        &mut analysis,
+    );
     stored::doubt_callers(root, source, language, &mut analysis);
+    let told = stored::TOLD.replace(given);
+    stored::STORING.set(storing);
+    analysis.given = told.into_iter().collect();
     // What was read is still reported; what was lost makes the file partial.
     analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests)
         .or_else(|| {
@@ -4013,14 +4152,117 @@ pub(crate) fn is_pure_repeat(operand: &str) -> bool {
     !op.is_empty() && !op.contains('(')
 }
 
+/// How code says that it is not written yet: the one list for every language.
+const UNWRITTEN: [&str; 6] = [
+    "not implemented",
+    "unimplemented",
+    "not yet implemented",
+    "to be implemented",
+    "not currently implemented",
+    "not been implemented",
+];
+
 pub(crate) fn contains_placeholder_phrase(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.contains("not implemented")
-        || lower.contains("unimplemented")
-        || lower.contains("todo")
-        || lower.contains("stub")
-        || lower.contains("placeholder")
-        || says_implement_me(&lower)
+    says_stub(&lower) || is_unwritten(&lower, 2, || true)
+}
+
+fn says_stub(lower: &str) -> bool {
+    let words = ["todo", "stub", "placeholder"];
+    words.iter().any(|w| lower.contains(w))
+}
+
+/// Whether `lower`, in lower case, says that the code around it is not written:
+/// by one of the `first` of [`UNWRITTEN`] wherever it stands. The others are
+/// said of one case as well (`mode b is not yet implemented`), so that they
+/// count only if that is the `whole` of a function; and what is `to be
+/// implemented by subclasses` is [left to them](is_for_subclasses).
+pub(crate) fn is_unwritten(lower: &str, first: usize, whole: impl Fn() -> bool) -> bool {
+    let (first, others) = UNWRITTEN.split_at(first);
+    let said = |p: &&str| {
+        let mut at = lower
+            .match_indices(*p)
+            .map(|(at, _)| &lower[at + p.len()..]);
+        at.any(|after| !is_for_subclasses(after))
+    };
+    first.iter().any(|p| lower.contains(p))
+        || says_implement_me(lower)
+        || others.iter().any(said) && whole()
+}
+
+/// Whether `after`, in lower case, goes on with `by subclasses`, `in the derived
+/// class` or the like.
+fn is_for_subclasses(after: &str) -> bool {
+    let mut words = after.split_whitespace();
+    if !after.starts_with(' ') || !matches!(words.next(), Some("by" | "in")) {
+        return false;
+    }
+    let mut kind = false;
+    for w in words {
+        match w {
+            "a" | "an" | "the" | "each" | "every" | "any" | "all" | "its" => {}
+            "child" | "derived" | "inheriting" | "concrete" | "extending" => kind = true,
+            _ => {
+                let of = ["subclass", "sub-class"].iter().any(|s| w.starts_with(s));
+                return of || kind && w.starts_with("class");
+            }
+        }
+    }
+    false
+}
+
+/// Whether `n`, a throw or a panic, says that the code around it is not
+/// written.
+pub(crate) fn is_unwritten_failure(n: Node<'_>, source: &str) -> bool {
+    let lower = node_text(n, source).to_ascii_lowercase();
+    says_stub(&lower) || is_unwritten(&lower, 2, || does_only(n).is_some())
+}
+
+/// The function whose body is no more than `n`: a method too, or a closure that
+/// a variable names. One that is given to a call or stands in a table is a case.
+pub(crate) fn does_only(mut n: Node<'_>) -> Option<Node<'_>> {
+    while let Some(p) = n.parent() {
+        match p.kind() {
+            "expression_statement"
+            | "statement_list"
+            | "statements"
+            | "block"
+            | "statement_block"
+            | "constructor_body"
+            | "function_body"
+            | "body_statement"
+            | "arrow_expression_clause" => {
+                let mut walk = p.walk();
+                let mut of = p.named_children(&mut walk);
+                if of.any(|c| c.id() != n.id() && !c.kind().contains("comment")) {
+                    return None;
+                }
+            }
+            "arrow_function"
+            | "function_expression"
+            | "closure_expression"
+            | "lambda_expression" => {
+                let named = ["variable_declarator", "let_declaration"];
+                return p.parent().filter(|v| named.contains(&v.kind()));
+            }
+            // `const table = { load() { … } }`
+            "method_definition" => {
+                return Some(p).filter(|p| p.parent().is_some_and(|o| o.kind() != "object"));
+            }
+            "method"
+            | "singleton_method"
+            | "function_item"
+            | "function_declaration"
+            | "local_function_statement"
+            | "method_declaration"
+            | "constructor_declaration" => {
+                return Some(p);
+            }
+            _ => return None,
+        }
+        n = p;
+    }
+    None
 }
 
 /// `implement me`, what GoLand writes into a stub, and not `implement
@@ -4059,17 +4301,11 @@ pub(crate) fn only_says_unwritten(body: Node<'_>, source: &str, makers: &[&str])
     };
     let before: String = before.chars().filter(|c| !c.is_whitespace()).collect();
     let said = said.to_lowercase();
+    let said = said.trim_matches(|c: char| !c.is_alphanumeric());
+    let said = said.trim_end_matches(" yet");
     makers.iter().any(|m| before.ends_with(m))
         && !after.contains('+')
-        && matches!(
-            said.trim_matches(|c: char| !c.is_alphanumeric()),
-            "not implemented"
-                | "not yet implemented"
-                | "not implemented yet"
-                | "unimplemented"
-                | "implement me"
-                | "todo"
-        )
+        && (matches!(said, "implement me" | "todo") || UNWRITTEN.contains(&said))
 }
 
 /// Classification of one assertion line for CP015.

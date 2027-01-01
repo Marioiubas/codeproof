@@ -906,7 +906,11 @@ fn the_sarif_schema_check_rejects_invalid_documents() {
 // @req(CP-66)
 #[test]
 fn verify_reports_the_test_run_duration_for_every_outcome() {
-    for (cmd, expect) in [("true", "PASS ("), ("exit 3", "FAIL (exit 3, ")] {
+    for (cmd, expect) in [
+        ("echo 1 passed", "PASS ("),
+        ("true", "EXIT 0, NO TEST SEEN ("),
+        ("exit 3", "FAIL (exit 3, "),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         write(
             dir.path(),

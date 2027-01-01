@@ -13,7 +13,7 @@ A digest shows that bytes did not change after it was taken. A signature shows *
 | `source_tree_hash` | Every *scanned* source file (every supported language: Python, JavaScript, TypeScript, TSX, Rust, Go, Java, Kotlin, C# and Ruby, minus excludes). | Test data, fixtures, shell drivers, build configuration, files in other languages. |
 | `manifest.config_digest` | The active `codeproof.toml`. | |
 | `manifest.dependency_digest` | Fourteen manifest and lock file names at the root. | Nested workspaces, `.cargo/config.toml`, tool configs. |
-| `manifest.input_tree_digest` | Every file under the root that git tracks or does not ignore, whatever its name (names that are not UTF-8 since 1.0.0-rc.4), taken before the tests run. `.git/` and `.codeproof/` are skipped, and so are directories of the default excludes (`target/`, `build/`, `node_modules/`, …) except for the files git tracks there. | Ignored files, files outside the root, the network, the environment, permissions (a changed executable bit is not seen). |
+| `manifest.input_tree_digest` | Every file under the root that git tracks or does not ignore, whatever its name (names that are not UTF-8 since 1.0.0-rc.4), taken before the tests run. `.git/` and `.codeproof/` are skipped, and so are directories of the default excludes (`target/`, `build/`, `node_modules/`, …) except for the files git tracks there. | Ignored files, files outside the root, the network, the environment, permissions (a changed executable bit does not change this digest; git sees it, so the file is among `manifest.uncommitted`). Source files that git ignores one by one (`*_pb2.py`, a local `extra.py`), or that it does not track and an exclude pattern names (`build/lib.py`), and that were there when the tests ran are named among the limitations of the report (1.0.0-rc.14): the commit does not have them, so the tests can fail in a clean checkout. A directory that git ignores as a whole is not looked into, and ignored files of other kinds (data, `.env`) are not named. |
 
 Of a symbolic link, `input_tree_digest` covers where it points, not what is there: a target outside the root can change without a mismatch.
 
@@ -79,6 +79,9 @@ strict = true
 [[rules]]
 id = "verified"
 checks = "{software.verification,requirement.*}"
+
+[protect]              # see "What to protect" below
+paths = ["**/codeproof.toml", "**/pytest.ini", "**/.pytest.ini", "**/pytest.toml", "**/.pytest.toml", "**/tox.ini", "**/setup.cfg", "**/conftest.py", "**/pyproject.toml", "**/pytest.py", "**/unittest.py", "**/*.egg-info/**", "**/tests/__init__.py", "**/package.json", "**/.mocharc.*", "**/jest.config.*", "**/vitest.config.*", "**/vite.config.*", "**/babel.config.*", "**/.babelrc*", "**/postcss.config.*", "**/Makefile"]
 ```
 
 ```bash
@@ -100,7 +103,7 @@ A report about code cannot be compared when:
 - it is any other report about software that names no commit: an AegisQ scan, policy check or diff, or since 1.0.0-rc.5 a formal log or the report of another tool;
 - it is a remediation report that does not say which commit its fresh decision judged, or, at another commit, whether that decision was about code: one from before 1.0.0-rc.13, about a cluster and from a gate that was not strict, or from a decision that judged remediations itself ([below](#remediation));
 - it is about configuration in files and names no commit (1.0.0-rc.6): a Terraform plan or Kubernetes manifests, or conftest, OPA or Kyverno results over files. Results observed in a cluster need none, nor do objects that a cluster returned (`kubectl get -o json`: each has a `uid` and a `resourceVersion`);
-- it was made on a work tree with uncommitted changes, and that tree is not the one the gate judges (1.0.0-rc.6, below);
+- it was made on a work tree with uncommitted changes (1.0.0-rc.6, below), also when that tree is the one the gate runs in (1.0.0-rc.14);
 - it was made with another configuration than the one here, and source files lie beside its commit, or it was made in another checkout, and tracked files are edited here (1.0.0-rc.11).
 
 `--commit` of `import aegisq`, `import formal`, `import opa`, `import kyverno` and `infra manifests` states the commit; `remote` records it.
@@ -110,6 +113,48 @@ Strict acceptance does not take an empty `--changed-files` list either (1.0.0-rc
 So a strict gate does not take evidence about a second repository, nor an acceptance report about a submodule's commit. Gate each repository on its own.
 
 *Limits.* The commit is the word of whoever ran the import. Strict acceptance checks that the inputs were supplied, not that they are right: `--diff HEAD`, or a `--changed-files` list that leaves a file out, hides a change from it. A signature shows who sealed a report, not that they were entitled to decide.
+
+### What to protect
+
+A change is judged by the `codeproof.toml` that it brings with it. That file says which tests run, which files are left out and which requirements there are, so a change can drop a requirement, add a filter to `test_command`, or delete the file. CodeProof cannot tell such an edit from an honest one. Put the file under `[protect] paths` of the policy: the change then needs an approval. A strict gate warns when the change edits a `codeproof.toml` that no path of `[protect]` covers (1.0.0-rc.14).
+
+The same holds for the files that configure the runner. `**/` before a name covers it at the top of the repository and in every directory below: `conftest.py` alone is only the one at the top, and `tests/conftest.py` can replace the call of every test (`pytest_pyfunc_call`), which no report shows. List those that your project has, and those that a change could add beside them: pytest reads a new `pytest.toml` before the `pytest.ini` that you have, and Mocha a new `.mocharc.js` before a `.mocharc.json`:
+
+| Runner | Files |
+|---|---|
+| all | `**/codeproof.toml`, `**/Makefile`, and the scripts that `test_command` calls |
+| pytest | `**/conftest.py`, `**/pytest.ini`, `**/.pytest.ini`, `**/pytest.toml`, `**/.pytest.toml`, `**/pyproject.toml`, `**/tox.ini`, `**/setup.cfg`, `**/pytest.py`, `**/*.egg-info/**`, `**/tests/__init__.py` (and that of a test directory with another name) |
+| unittest | `**/unittest.py`, `**/tests/__init__.py` (likewise) |
+| Node | `**/package.json`, `**/.npmrc`, `**/.mocharc.*`, `**/jest.config.*`, `**/babel.config.*`, `**/.babelrc*`, `**/vitest.config.*`, `**/vite.config.*`, `**/postcss.config.*`, `**/playwright.config.*`, `**/karma.conf.*`, `**/angular.json` |
+| Ruby | `**/.rspec`, `**/.rspec-local`, `**/Rakefile`, `**/spec_helper.rb`, `**/rails_helper.rb`, `**/test_helper.rb` |
+| JVM | `**/pom.xml`, `**/.mvn/**`, `**/*.gradle`, `**/*.gradle.kts`, `**/gradle.properties`, `**/junit-platform.properties`, `**/META-INF/services/**` |
+| Cargo | `**/Cargo.toml`, `**/.cargo/config*`, `**/build.rs`, `**/rust-toolchain`, `**/rust-toolchain.toml` |
+| Go | `**/go.mod` |
+| .NET | `**/*.csproj`, `**/*.csproj.user`, `**/Directory.Build.*`, `**/Directory.Packages.props`, `**/*.runsettings` |
+
+The table has the files known to us and is not complete: look up what else your runner loads by itself. Lock files, `Gemfile`, `buildSrc`, the files of the Gradle wrapper, `go.work`, `global.json` and `nuget.config` were not tried.
+
+**Python: start pytest as `pytest`, not as `python3 -m pytest`.** With `-m`, Python looks for modules in the directory where it is started before its own, so a file of the change can take the place of any module that the runner loads, and no list has all of these names. `python3 -P -m pytest` (Python 3.11 or later) does not look there either. If the tests import code from that directory, name it in the settings of pytest (`pythonpath = .` under `[pytest]` in `pytest.ini`).
+
+A file that changes often (`package.json`, `pyproject.toml`, `vite.config.*`, `build.rs`, `Directory.Packages.props`) then needs an approval often: moving the configuration of the runner to a file of its own keeps that rare. A path that matches no file of the repository gives a warning. For a name that is only there against a new file, that is expected; leave out the rows of runners that you do not use.
+
+*Limits.* CodeProof does not protect against code written to deceive its own test run. The code under test, the tests and their helpers run together with the test runner, usually in the same process, and can change what it reports, also at the level `tested`. Isolated mode does not prevent this. Review changes from people you do not trust, also when the gate accepts them. No list of files covers the tests and the code that they call.
+
+### A verdict without a run
+
+`software.verification` is the verdict of `verify`. If no test ran for it (`--skip-tests`, or a project without a test command before 1.0.0-rc.14), it is about the source alone, and converted evidence has it as `static`, not `observed` (1.0.0-rc.14). The gate warns of such a verdict that passed, also in a report of an earlier release. Under strict acceptance it is unresolved where a rule, or `require_all_checks_pass`, relies on it. A policy that wants no more than the source says so:
+
+```toml
+[[rules]]
+id = "source"
+checks = "software.verification"
+kinds = ["static"]
+
+[protect]              # see "What to protect" above
+paths = ["**/codeproof.toml"]
+```
+
+Such a rule takes a report that was made with `--skip-tests` on purpose, or whose command started nothing (`true`), and refuses one with a run. One about `static.findings` with a bound asks for no run, and only gets the warning. With requirements in `codeproof.toml`, `--skip-tests` is `INCONCLUSIVE`, whatever the policy says. *Limits.* Of a report of an earlier release the gate knows only two forms without a run: one that has no test run at all, and a command that is nothing but `true`, `echo`, a build or an installation. Another command that ran no test (`make lint`, `git --version`, a script) is in it as a run that passed, and so accepted, under strict acceptance too. So is evidence that an earlier release converted from a report whose command ran no test, `true` included. Make such reports again with this release. Converted evidence also says `observed` in any case: convert the report again for a rule with `kinds`.
 
 ### Requirements that count
 
@@ -127,6 +172,9 @@ checks = "software.verification"
 id = "requirements"
 checks = "requirement.*"
 min_level = "traced"
+
+[protect]              # see "What to protect" above
+paths = ["**/codeproof.toml", "**/pytest.ini", "**/.pytest.ini", "**/pytest.toml", "**/.pytest.toml", "**/tox.ini", "**/setup.cfg", "**/conftest.py", "**/pyproject.toml", "**/pytest.py", "**/unittest.py", "**/*.egg-info/**", "**/tests/__init__.py", "**/package.json", "**/.mocharc.*", "**/jest.config.*", "**/vitest.config.*", "**/vite.config.*", "**/babel.config.*", "**/.babelrc*", "**/postcss.config.*", "**/Makefile"]
 ```
 
 A rule that states a `min_level` has said what it accepts. Every other rule that covers the same requirement still asks for `tested`, so take the requirements out of a wide pattern then: in place of `*`, name every check or prefix that the policy relies on. The evidence of `verify` always has `software.verification`, which fails for any finding that fails `verify`, and `tests.suite` when the tests were run. Name `contract.*` or `mutation` only where the pipeline runs with `--run-contracts` or `--mutation`: a rule that matches no check is unresolved. `static.findings` and `mutation` only count (`info`, they never pass), so a rule about one needs a bound, such as `checks = "static.findings"`, `metric = "total"` (or the id of a rule, `CP002`), `max = 0`; without one it stays unresolved. Evidence from other tools has its own prefixes, and what no rule covers is not looked at. `min_level` holds for every check that its rule covers, and only requirements have a level, so it cannot be stated in a rule about other checks as well. Keep those in the first rule: without `software.verification` a policy does not see a finding, such as a hardcoded secret, that belongs to no requirement.
@@ -162,8 +210,13 @@ A seal shows a report was not edited; it does not show the report is about the c
 - A verification report's `git_commit`, and an acceptance report's subject `version` when that is a full commit id, must be the repository's `HEAD`. A verification report naming a commit the repository does not have (a shallow clone, another branch not fetched) cannot be confirmed as this change and is stale too. For a report rooted in a submodule, the submodule's own repository is used.
 - A verification report whose root is inside the work tree must still match it: when it used the same configuration, `source_tree_hash` is recomputed as `check-proof` does. Where the recorded `manifest.input_tree_digest` differs, uncommitted edits of tracked files make the report stale, and the note names them. A report or policy written into the tree after `verify` is not mistaken for a change.
 - A report made with `evidence --from` keeps what the verification report records of its tree (`scanned`) and is compared in the same way (1.0.0-rc.6). One converted by an earlier release has only its commit.
-- A verification report records whether its tree had uncommitted changes, and which of them bear on the result: edits of tracked files, and source files that git does not track (`manifest.uncommitted`, 1.0.0-rc.6). Its commit then does not name what was scanned. When those files are not here with the same content (the gate runs in another checkout, or an edit was taken back), a strict gate leaves the report unresolved. Commit first, then verify.
-  - Files that `[project].exclude` or the built-in excludes name do not count, nor do other untracked files, such as the results of other tools. List generated or vendored code that you do not commit in `[project].exclude`; the gate can then run in a clean checkout. The gate reads `codeproof.toml` at the root that was verified. It does not know the file that `verify --config` named, only whether the source files beside the commit are those that the report recorded: when they are not, it names them, and `exclude` in `codeproof.toml` is where to list them.
+- A verification report records whether its tree had uncommitted changes, and which of them bear on the result: edits of tracked files, and source files that git does not track (`manifest.uncommitted`, 1.0.0-rc.6). Its commit then does not name what was scanned, and the commit is what gets merged: it can be broken where the tree is not, as when a step of the pipeline generates or formats a tracked file before `verify`. So a strict gate leaves the report unresolved, and any other gate warns. Commit first, then verify and gate. Until 1.0.0-rc.13 the report counted without a word while the tree was still the same. When those files are not here with the same content (the gate runs in another checkout, or an edit was taken back), the message says so. `remediation` is inconclusive about a fix that was judged in this state, and `export intelos` exports no pass.
+  - Untracked files that `[project].exclude` or the built-in excludes name do not count, nor do other untracked files that are no source, such as the results of other tools. List generated or vendored code that you do not commit in `[project].exclude`; the gate can then run in a clean checkout. The gate reads `codeproof.toml` at the root that was verified. It does not know the file that `verify --config` named, only whether the source files beside the commit are those that the report recorded: when they are not, it names them, and `exclude` in `codeproof.toml` is where to list them.
+  - Both the tree before the tests and the one after them count: what was edited before the script started counts also if the script undoes it at its end (1.0.0-rc.14). What the script itself changes and puts back before it ends is not seen: the script is part of what is judged, so review it like code.
+  - `HEAD` has to be where it was. A script that leaves another commit checked out (`git checkout main` at its end) made its report name a commit that no test ran on. What differs between the two commits now counts as uncommitted, and the message says that `HEAD` moved (1.0.0-rc.14). Another branch at the same commit, or a commit with the same files, is no difference.
+  - A tracked file that differs from the commit before or after the run is an edit, also a file of test results that `[project] results` names: keep results untracked (`git rm --cached <file>`, and have git ignore it). One that is written again with the same content is no edit.
+  - A changed executable bit is an edit, as after `chmod +x gradlew` in a step of the pipeline. The message marks such a file with `mode only` when the gate runs in the tree that was verified; from another checkout the kind of an edit is not known. Commit the bit: `git update-index --chmod=+x gradlew`.
+  - A file that git does not track and that is no source file (test data, say) is not among them.
   - Files in submodules count, and all source files of a git repository that lies in the tree without being a submodule.
   - An edit counts also where git was told not to look (`git update-index --skip-worktree`, `--assume-unchanged`; 1.0.0-rc.11). Such a file is compared like any other: other line ends than those that a checkout writes are an edit, and so is a file that is gone.
   - A file that a sparse checkout leaves out is no edit. The commit has it, though, and the tests ran without it: `verify` says among its limitations how many there are and names one, and the gate has that among its warnings.
@@ -224,6 +277,14 @@ Approvals that an earlier release made stay valid, with three exceptions, which 
 
 Commits are deliberately not signed: a rebase that leaves the protected content unchanged stays approved, and one that changes it does not.
 
+*Limits:* so an approval is one of a state of the protected files under a policy, not of one change. Until it expires, whoever can hand it to the gate can use it again:
+
+- in another repository that has a policy with the same bytes and the same paths. Give each repository a policy of its own (its `name` is enough), or approver keys of its own;
+- to delete what a file holds by then. The line `path<TAB>deleted` does not say what was deleted, so the approval to remove an empty file covers the removal of a full one at that path;
+- to go back: after content B was approved, and then C, the approval of B covers a change from C to B.
+
+Keep `--valid-for` short, and pass the approval of the change at hand only: do not let the change under review say which file is given to `--approval`.
+
 Version 1 approvals (before 0.23) bind path names only. They are refused unless the policy sets `[protect] accept_v1_approvals = true`. That switch is for migration; re-approve with `codeproof approve` and remove it.
 
 ## Trust files belong outside the repository
@@ -248,6 +309,7 @@ The API has no base to read from: it refuses a touched `evidence_key` or `approv
 
 - was made under the same policy bytes and the same organisation and team layers: every entry of `policy.layers` (name, digest, serial, signing key) must match the original's. A fresh decision that drops, adds or changes a base layer fails `same_policy`;
 - checked protection at least as strictly as the original (`changed_paths_checked`, `policy_digest_pinned`, `strict`): fails when the original had a check the fresh one lacks, and is inconclusive when neither had `changed_paths_checked` or `policy_digest_pinned`. Two decisions that were both not strict pass here, and the report says so: `fresh_strict` of `remediation.outcome` is `false`, and its reasons repeat what the fresh gate warned of (1.0.0-rc.12). A strict gate leaves such a report unresolved, and one from before 1.0.0-rc.12, which does not say: gate the fix with `gate --strict` and run `codeproof remediation` again. The default gate takes both. Both must have compared the change with the same commit (`protection.changed_paths_base`, 1.0.0-rc.7), or the fresh one with a later commit that has nothing of the change in it, as when `main` has moved on and the fix was rebased. What was written after `--diff`, a name or an id, does not matter. After `--diff main` for the change and `--diff HEAD` or `--diff fix~1` for the fix, the fix may hold a protected change that nobody saw: a base that contains the commit the original judged (`protection.changed_paths_head`), or a part of the change before it, is inconclusive. Whether it does is looked up in `--repo` (default: the current directory), which needs the full history (`fetch-depth: 0`); a shallow clone, or none, is inconclusive when the bases differ. In a GitHub `pull_request` run the judged commit is normally not in any later clone: `actions/checkout` checks out a merge that GitHub made for that run. The decision therefore also records the parents of a merge (`protection.changed_paths_parents`), and those that are not in the old base are looked up in its place. When neither the commit nor all of its parents are in the clone, as after a rebase, the answer is inconclusive. Running the fresh gate with `--diff <base of the original>` always works. Decisions from before 1.0.0-rc.7 do not record the commit; there the names after `--diff` must be the same. The report names the commit that the fresh decision judged (`judged_commit` of `remediation.outcome`, 1.0.0-rc.10), and `export intelos` binds it;
+- was made from evidence that a commit holds (1.0.0-rc.14): where a report was made with uncommitted changes, `remediation.outcome` is inconclusive. Commit the fix, then verify and gate it;
 - judged new evidence: a different subject version or digest, or different evidence bytes. Re-gating the same evidence is not a fix;
 - left no evidence out (1.0.0-rc.2): it judged at least as many different reports as the original, and every check that did not pass there was judged again, as often as before. A finding or resource that is simply gone counts as fixed only when the same kind of check ran again;
 - judged each report again when several share a subject and a check id (1.0.0-rc.6). The paths of their files have to show it: each fresh file has a word that only one of the original files had, alone or with a number added (`staging.json` and `prod.json`, then `staging2.json` and `prod2.json`). A word that all fresh files have, such as their directory, does not count. Otherwise the result is inconclusive. Better, give each its own subject name.
@@ -260,7 +322,7 @@ The gate holds a remediation to the commit that its fresh decision judged (1.0.0
 
 ## Packs
 
-`pack verify` holds every installed file to the **signed** bundle stored beside it, not only to `codeproof.packs.lock`, which is unsigned. Integrity fails when an installed file differs from the bundle's per-file `sha256`, a bundle file is missing, a file is installed or locked that the bundle does not ship, or a lock entry disagrees with the bundle. When the stored bundle's attestation does not verify against a trusted key, integrity is at best inconclusive.
+`pack verify` holds every installed file to the **signed** bundle stored beside it, not only to `codeproof.packs.lock`, which is unsigned. Integrity fails when an installed file differs from the bundle's per-file `sha256`, a bundle file is missing, a file is installed or locked that the bundle does not ship, or a lock entry disagrees with the bundle. When the stored bundle's attestation does not verify against a trusted key, integrity is at best inconclusive. The lock can be written by anyone who can write to the repository: a file that it names is read only if it is a regular file in the directory of its pack, reached through no symbolic link, and an entry that names anything else fails (1.0.0-rc.14).
 
 ## Protected paths
 

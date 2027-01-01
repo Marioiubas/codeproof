@@ -80,6 +80,7 @@ Security-focused test files:
 
 Each is also stated, with its reasoning, where the threat model covers it:
 
+- **Code that deceives its own test run.** CodeProof does not protect against code written to deceive its own test run. The code under test, the tests and their helpers run together with the test runner, usually in the same process, and can change what it reports, also at the level `tested`. Isolated mode does not prevent this. Review changes from people you do not trust, also when the gate accepts them.
 - **`trusted_local` mode runs the repository's commands as the user.** Untrusted pull requests need `isolated` or brokered execution.
 - **Process cleanup.** A test process that calls `setsid` leaves the process group CodeProof kills. After SIGKILL of CodeProof itself, a trusted-local command keeps running.
 - **Analysis cache.** Entries carry no MAC. Code running as the same user can rewrite them, so gates that run untrusted tests should pass `--no-cache` or give each job a fresh cache directory.

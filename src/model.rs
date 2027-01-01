@@ -237,6 +237,15 @@ pub struct FileAnalysis {
     /// only store that they fail.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rebound: Vec<(usize, usize)>,
+    /// The lines of the tests that check only by calls of which two definitions
+    /// may be meant, one that checks something and one that does not, each with
+    /// the two.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split_checks: Vec<(usize, String)>,
+    /// The functions that a caught failure is given to and that are not seen to
+    /// fail by it: one for each line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<(usize, String)>,
     /// The lines of Java's tests whose every assertion is the keyword
     /// `assert`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -245,10 +254,17 @@ pub struct FileAnalysis {
     /// certain that the code gave it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsure_output: Vec<usize>,
+    /// The line of Go's `TestMain`, where it may let a failure pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsure_main: Option<usize>,
     /// The lines of Rust's tests whose every assertion is a macro or a
     /// function that may be the project's and was not found, or not followed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread_checks: Vec<usize>,
+    /// The lines of Rust's tests whose every assertion is a `debug_assert`, or
+    /// beside one a check that may check nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only_debug: Vec<usize>,
     /// The requirement tags that bind to no test of the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loose_tags: Vec<crate::analyzer::LooseTag>,

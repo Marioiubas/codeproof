@@ -360,7 +360,7 @@ search     reports/search
 codeproof fleet report --repos repos.txt --format markdown
 ```
 
-- Each repository is summarised by its latest report.
+- Each repository is summarised by its latest report. Every file in the directory whose name ends in `.json`, in any case of letters, is read. A subdirectory is not: one that is not listed itself and has (one level down) a report that is not older than the latest is named, and the repository then counts as inconclusive (1.0.0-rc.14). A copy of a report that is in the directory itself, sealed or not, or what `evidence --from` made of it, is not named: `latest.json` beside a history, or `--output report.json` beside `.codeproof/report.json`.
 - Which report is latest (0.34):
   - with `--log audit.jsonl`, the report that was the last to be cited by a decision in the transparency log for the first time (the log must verify). A later decision about an older report does not make that one the latest: after a release that failed, gating the report of the previous one again, for a rollback, leaves the repository at FAIL until there is a new report. A report no logged decision cites is listed but can never be latest;
   - with `--evidence-key KEY`, the report with the latest signed time among reports whose seal verifies against `KEY`. Unsigned reports are listed but can never be latest;
@@ -385,7 +385,7 @@ codeproof fleet report --repos repos.txt --format markdown
 
 | Where | How |
 |---|---|
-| GitHub Actions | `uses: Marioiubas/codeproof@v0.39.0`. Annotates findings on the PR (`annotations: true`, the default). Also writes SARIF and a sticky comment. |
+| GitHub Actions | `uses: Marioiubas/codeproof@v1.0.0-rc.14`. Annotates findings on the PR (`annotations: true`, the default). Also writes SARIF and a sticky comment. |
 | Any GitHub job | `codeproof scan . --format github` prints workflow commands. |
 | GitLab CI | `include` `integrations/gitlab/codeproof.gitlab-ci.yml`. It writes a Code Quality report (`--format gitlab`). |
 | Buildkite | the plugin in `integrations/buildkite`. Its settings are read under whatever name the agent derives from the plugin's reference, and an unknown setting stops the step (1.0.0-rc.4). `base` is a branch, a full ref or, best, a commit id. The hook asks the server which commit has exactly that name and fetches that commit; `origin/X` (since 1.0.0-rc.9) and `refs/remotes/origin/X` are the server's branch `X`. A ref of another remote (`refs/remotes/upstream/X`), and any other ref that the clone has beside branches and tags, is taken from the clone alone: a step or hook before must have fetched it. A name that the server has as a branch and as a tag at different commits stops the step (1.0.0-rc.7). If only a tag has the name, it is that tag, as with `v1.2.0`: to insist on a branch, write `refs/heads/X` |

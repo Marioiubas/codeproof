@@ -34,6 +34,7 @@
 
 use super::defs::{Defs, Judged};
 use super::*;
+use crate::language::Has;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -251,7 +252,8 @@ pub struct FileHelpers {
     #[serde(default)]
     pub macros_dropping: BTreeSet<String>,
     /// Python: `async def`s of this file whose name nothing else in it has.
-    /// Calling one runs nothing until it is awaited. Per file. C#: the methods
+    /// Calling one runs nothing until it is awaited. Per file, with those that
+    /// it imports; of a class `Repo.load`. JavaScript: the same. C#: the methods
     /// that give a task ([`crate::analyzer::csharp`]).
     #[serde(default)]
     pub coroutines: BTreeSet<String>,
@@ -344,6 +346,8 @@ pub struct FileHelpers {
     /// they are, and what that function does ([`super::nearest`]). Per file.
     #[serde(skip)]
     pub calls_to: super::nearest::Verdicts,
+    #[serde(skip)]
+    pub splits: super::nearest::Splits,
     /// `calls_to` was worked out from the whole repository.
     #[serde(skip)]
     pub indexed: bool,
@@ -749,6 +753,16 @@ impl FileHelpers {
         self.empty_tables.contains(name) && !self.go_assigned.contains(name)
     }
 
+    /// Forgets what the functions of these names check, where another of the
+    /// name is the one that runs.
+    pub(crate) fn leave_out(&mut self, is: impl Fn(&String) -> bool) {
+        self.asserting.retain(|n| !is(n));
+        self.calls.retain(|n, _| !is(n));
+        self.uncond_calls.retain(|n, _| !is(n));
+        self.fails_by.retain(|n, _| !is(n));
+        self.throws.retain(|n| !is(n));
+    }
+
     /// Adds `other`'s helpers to these.
     pub fn extend(&mut self, other: &FileHelpers) {
         self.asserting.extend(other.asserting.iter().cloned());
@@ -1014,14 +1028,19 @@ impl FileHelpers {
             }
         }
         self.lost = crate::analyzer::decl::outermost(std::mem::take(&mut self.lost));
-        let defs = std::mem::take(&mut self.defs);
+        let mut defs = std::mem::take(&mut self.defs);
+        defs.on_some();
         match package {
             Some(p) if p.indexed => {
                 self.calls_to = p.calls_to.clone();
+                self.splits = p.splits.clone();
                 self.pack_checks = p.pack_checks.clone();
                 self.indexed = true;
             }
-            _ => self.calls_to = super::nearest::alone(&defs, &|c| self.is_asserting_call(c)),
+            _ => {
+                let by_name = |c: &str| self.is_asserting_call(c);
+                (self.calls_to, self.splits) = super::nearest::alone(&defs, &by_name);
+            }
         }
         self
     }
@@ -3024,12 +3043,23 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         ..FileHelpers::default()
     };
     let (mut own, mut bodies) = (BTreeSet::new(), Vec::new());
-    crate::walk::preorder(root, |n, _| {
+    // What the build of the tests leaves out, and the names of all others.
+    let (mut left_out, mut there) = (BTreeSet::new(), BTreeSet::new());
+    crate::walk::preorder_with(root, false, |n, out| {
+        let holds = matches!(n.kind(), "function_item" | "mod_item" | "impl_item");
+        let out = *out
+            || holds && {
+                let attrs = rust_preceding_attrs(n, &links, source);
+                crate::language::rust_builds(&attrs) == [Has::No; 2]
+            };
         if n.kind() == "function_item" {
-            own.extend(
-                n.child_by_field_name("name")
-                    .map(|name| node_text(name, source)),
-            );
+            let name = n.child_by_field_name("name");
+            let name = name.map(|name| node_text(name, source));
+            match out {
+                true => _ = left_out.insert(n.id()),
+                false => there.extend(name),
+            }
+            own.extend(name);
             bodies.extend(n.child_by_field_name("body"));
         }
         // `use pretty_assertions::assert_eq as same;`
@@ -3046,7 +3076,7 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     .insert(node_text(alias, source).trim().to_string());
             }
         }
-        crate::walk::Visit::Descend
+        Some(out)
     });
     let reach =
         crate::analyzer::inert::Reach::new(bodies, source, super::assertion::Family::Rust, &none);
@@ -3127,10 +3157,13 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                                     ..Judged::default()
                                 },
                             );
-                            h.note_ways(&name, found.ways);
-                            h.record_calls(&name, found.callees);
-                            if found.asserts {
-                                h.asserting.insert(name);
+                            // Another of its name is the one that runs.
+                            if !left_out.contains(&n.id()) || !there.contains(&*name) {
+                                h.note_ways(&name, found.ways);
+                                h.record_calls(&name, found.callees);
+                                if found.asserts {
+                                    h.asserting.insert(name);
+                                }
                             }
                         }
                     }
@@ -4547,6 +4580,11 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let imports = super::py_base_tests::Imports::new(root, source, &h.foreign);
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
+        if let Some(never) = super::py_names::only_for_types(n, source) {
+            let mut w = n.walk();
+            stack.extend(n.children(&mut w).filter(|c| *c != never));
+            continue;
+        }
         if n.kind() == "function_definition"
             && let (Some(name), Some(body)) =
                 (n.child_by_field_name("name"), n.child_by_field_name("body"))
@@ -4554,18 +4592,20 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             let name = node_text(name, source).trim().to_string();
             // `ready()` never calls a class's `ready`: a method is known as
             // `self.ready`.
-            let called = match python_enclosing_class(n, &fam, source) {
+            let class = python_enclosing_class(n, &fam, source);
+            let called = match &class {
                 Some(_) => format!("self.{name}"),
                 None => name.clone(),
             };
+            let of_class = class.map(|class| format!("{class}.{name}"));
             if n.child(0).is_some_and(|c| c.kind() == "async")
                 && fam
                     .parent(n)
                     .is_none_or(|p| p.kind() != "decorated_definition")
             {
-                h.coroutines.insert(called);
+                h.coroutines.extend(of_class.into_iter().chain([called]));
             } else {
-                called_plainly.insert(called);
+                called_plainly.extend(of_class.into_iter().chain([called]));
             }
             // A test method is judged as well: `super().test_total()` earns what
             // the test above does. One that is skipped checks nothing.
@@ -5252,6 +5292,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         handlers: crate::analyzer::rejected::read(root, source),
         js_names: super::js_names::read(root, source),
         shapes: super::shapes::js(root, source),
+        coroutines: crate::analyzer::js_promises::promising(root, source),
         ..FileHelpers::default()
     };
     // The named functions, in the order they are recorded, and those known

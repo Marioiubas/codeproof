@@ -1,8 +1,8 @@
 use crate::analyzer::expected::{self, Failure};
 use crate::analyzer::{Over, ScannedFile, analyze_repo};
 use crate::artifact::{
-    AUTHENTICITY_ED25519_SIGNED, build_artifact_manifest_with_isolation, compute_source_tree_hash,
-    seal_report, sign_report_ed25519, write_report_artifact,
+    AUTHENTICITY_ED25519_SIGNED, compute_source_tree_hash, seal_report, sign_report_ed25519,
+    write_report_artifact,
 };
 use crate::config::{CodeProofConfig, RequirementSpec};
 use crate::contracts::{ContractRunConfig, run_requirement_contracts};
@@ -173,6 +173,11 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let by_keyword = lines_of(&analyses, |a| &a.by_keyword);
     let unsure_output = lines_of(&analyses, |a| &a.unsure_output);
     let unread_checks = lines_of(&analyses, |a| &a.unread_checks);
+    let only_debug = lines_of(&analyses, |a| &a.only_debug);
+    let dir_of = |file: &str| Path::new(file).parent().map(Path::to_path_buf);
+    let main_of =
+        |a: &crate::model::FileAnalysis| Some((dir_of(&a.path)?, (a.path.clone(), a.unsure_main?)));
+    let unsure_mains = analyses.iter().filter_map(main_of).collect();
     let of = |a: &crate::model::FileAnalysis| {
         let of = a
             .rebound
@@ -181,6 +186,15 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         of.collect::<Vec<_>>()
     };
     let rebound = analyses.iter().flat_map(of).collect();
+    let given = (analyses.iter().filter(|a| !a.given.is_empty()))
+        .map(|a| (a.path.clone(), a.given.clone()))
+        .collect();
+    let of = |a: &crate::model::FileAnalysis| {
+        let all = a.split_checks.clone().into_iter();
+        all.map(|(at, two)| ((a.path.clone(), at), two))
+            .collect::<Vec<_>>()
+    };
+    let split_checks = analyses.iter().flat_map(of).collect();
     let of = |a: &crate::model::FileAnalysis| {
         let tags = a.loose_tags.clone().into_iter();
         tags.map(|t| (a.path.clone(), t)).collect::<Vec<_>>()
@@ -222,6 +236,10 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     // Taken before the tests run, so it describes the inputs the evidence
     // was produced from.
     let inputs = crate::artifact::InputsBefore::read(&root).ok();
+    let edits = crate::artifact::EditsBefore::read(&root, resolved_config_path.as_deref());
+    let ignored = opts
+        .run_tests
+        .then(|| crate::analyzer::ignored_sources_note(&root, &config));
     let test_run = if opts.run_tests {
         let _span = crate::telemetry::span("verify.tests");
         run_baseline_tests(&root, &config, &policy)?
@@ -250,7 +268,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         .and_then(|c| c.runtime.map(|r| r.label().to_string()))
         .or_else(|| opts.container_runtime.clone());
     let container_img_label = policy.isolation.as_ref().map(|c| c.image.clone());
-    let mut manifest = build_artifact_manifest_with_isolation(
+    let mut manifest = crate::artifact::manifest_without_edits(
         &root,
         resolved_config_path.as_deref(),
         &source_tree_hash,
@@ -259,6 +277,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         container_img_label.as_deref(),
     );
     manifest.input_tree_digest = inputs.map(|i| i.digest(&root, &config.project.results));
+    let moved = edits.add_to(&mut manifest, &root, resolved_config_path.as_deref());
 
     let mut unmeasured = Vec::new();
     let loaded_coverage = if let Some(ref p) = opts.coverage_path {
@@ -473,7 +492,21 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             by_keyword,
             unsure_output,
             rebound,
+            split_checks,
+            given,
             unread_checks,
+            only_debug,
+            unsure_mains,
+            unasserted: test_run
+                .as_ref()
+                .filter(|r| r.failures.unasserted.python)
+                .map(|_| by_plain_assert(&root, &analyses))
+                .unwrap_or_default(),
+            no_debug_asserts: test_run.as_ref().is_some_and(|r| {
+                r.failures
+                    .unasserted
+                    .has_no_debug_assertions(&r.command, &root)
+            }),
             loose,
             focuses,
             skips,
@@ -519,6 +552,19 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         );
     } else if tests.is_empty() {
         inconclusive_gates.push("No tests discovered; there is no evidence to verify".to_string());
+    } else if config.requirements.is_empty() {
+        // A mutant that was killed shows that what ran looks at the code.
+        let a_test_was_seen = (test_run.as_ref()).is_some_and(|t| t.failures.seen.a_test)
+            || mutation.as_ref().is_some_and(|m| m.killed > 0);
+        // Whoever has the tests left out asks for what the source shows.
+        let asked = opts.run_tests && opts.execution_mode != ExecutionMode::StaticOnly;
+        inconclusive_gates.extend(match &test_run {
+            None if asked => Some(no_run_gate(resolved_config_path.is_some())),
+            Some(_) if runtime_status == RuntimeEvidenceStatus::Passed && !a_test_was_seen => {
+                Some(NO_TEST_SEEN.to_string())
+            }
+            _ => None,
+        });
     }
 
     let verdict = if !threshold_failures.is_empty() {
@@ -547,6 +593,8 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             .map(|n| crate::term::sanitize(&redact_secrets(n))),
     );
     limitations.extend(crate::analyzer::excluded_sources_note(&root, &config)?);
+    limitations.extend(ignored.flatten());
+    limitations.extend(moved);
     limitations.extend(crate::analyzer::build_output_note(
         findings.iter().map(|f| f.file.as_str()),
     ));
@@ -613,6 +661,25 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     }
 
     Ok(report)
+}
+
+/// Why a run that exited 0 is no evidence where no requirement says what it is
+/// a run of. Converted evidence knows the gate by it.
+pub(crate) const NO_TEST_SEEN: &str = "No test was seen to run: the test command exited 0, and neither its output nor a results file shows a test that ran. Let it print a summary (for example `3 passed`), name its results file in `[project] results`, or map the tests to `[[requirements]]`";
+
+/// Whether a report has that gate, for one who says how its run ended.
+pub(crate) fn saw_no_test(report: &VerificationReport) -> bool {
+    report.inconclusive_gates.iter().any(|g| g == NO_TEST_SEEN)
+}
+
+fn no_run_gate(has_config: bool) -> String {
+    let why = match has_config {
+        true => "`codeproof.toml` sets no `test_command`",
+        false => "there is no `codeproof.toml` here",
+    };
+    format!(
+        "No test was run: {why}, and no test runner was recognised. Set `[project] test_command`, or use `codeproof scan` or `--skip-tests` to look at the source alone"
+    )
 }
 
 pub(crate) fn sanitize_finding(mut finding: Finding) -> Finding {
@@ -1019,13 +1086,15 @@ fn run_baseline_tests(
         let placed = o.located.iter().any(|r| r.outcome != "ignored");
         placed || !(o.passed.is_empty() && o.failed.is_empty())
     };
+    let names_any = |o: &Option<crate::model::ObservedTests>| o.as_ref().is_some_and(names_one);
+    let in_files = names_any(&imported.observed) || imported.says_some_passed;
+    let seen = &mut summary.failures.seen;
+    seen.a_test |= in_files || names_any(&summary.observed_tests);
     if let Some(o) = &imported.observed {
-        if names_one(o) || imported.says_some_passed {
+        // Tests that are planned are written down like those that ran.
+        if in_files && !seen.only_plans {
             summary.zero_tests_detected = false;
-        } else if o.complete
-            && summary.passed
-            && !on_console
-            && !summary.observed_tests.as_ref().is_some_and(names_one)
+        } else if o.complete && summary.passed && !on_console && !names_any(&summary.observed_tests)
         {
             summary.zero_tests_detected = true;
         }
@@ -1132,6 +1201,29 @@ fn collect_runtime_coverage_findings(
             }
         }
     }
+}
+
+/// The tests of Python that check only by `assert`: `self.assertEqual`,
+/// `pytest.raises` and `raise AssertionError` are no such statement.
+fn by_plain_assert(
+    root: &Path,
+    analyses: &[crate::model::FileAnalysis],
+) -> BTreeSet<(String, usize)> {
+    let mut out = BTreeSet::new();
+    for a in analyses.iter().filter(|a| a.language == Language::Python) {
+        let text = crate::earlier::read_text(&root.join(&a.path), 4 << 20).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        let others = |l: &&str| {
+            let code = l.split('#').next().unwrap_or_default();
+            let ways = [".assert", "raises(", "raise ", "fail("];
+            ways.iter().any(|w| code.contains(w))
+        };
+        let own = |t: &TestCase| lines.get(t.line.saturating_sub(1)..t.end_line.min(lines.len()));
+        let plain = |t: &&TestCase| !own(t).unwrap_or_default().iter().any(others);
+        let plain = a.tests.iter().filter(plain);
+        out.extend(plain.map(|t| (t.file.clone(), t.line)));
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1379,7 +1471,21 @@ struct Beside<'a> {
     /// The tests that may not be what runs under their name, and the line that
     /// may give it another meaning.
     rebound: BTreeMap<(String, usize), usize>,
+    /// The tests that check something only if one of two definitions is meant,
+    /// and the two.
+    split_checks: BTreeMap<(String, usize), String>,
+    /// The functions that a caught failure is given to, by file.
+    given: BTreeMap<String, Vec<(usize, String)>>,
     unread_checks: BTreeSet<(String, usize)>,
+    /// The tests that check only by `debug_assert`.
+    only_debug: BTreeSet<(String, usize)>,
+    /// By the directory of a Go package: its `TestMain`, if that may let a
+    /// failure pass.
+    unsure_mains: BTreeMap<PathBuf, (String, usize)>,
+    /// The tests of Python whose assertions the run leaves out, and whether it
+    /// does so with `debug_assert` in Rust.
+    unasserted: BTreeSet<(String, usize)>,
+    no_debug_asserts: bool,
     /// The tags that bind to no test, by their files.
     loose: Vec<(String, crate::analyzer::LooseTag)>,
     root: &'a Path,
@@ -2180,8 +2286,17 @@ fn evaluate_single_requirement(
     // What takes the place of a test has its name in the results too, and one
     // that only stores its failure passes. As for one that is skipped, the
     // other tests do not speak for it.
-    let rebound = |t: &&TestCase| beside.rebound.contains_key(&(t.file.clone(), t.line));
-    let in_doubt = active_tests.iter().any(|t| rebound(t));
+    let rebound = |t: &&TestCase| {
+        let at = (t.file.clone(), t.line);
+        beside.rebound.contains_key(&at) || beside.split_checks.contains_key(&at)
+    };
+    let only_debug = |t: &TestCase| beside.only_debug.contains(&(t.file.clone(), t.line));
+    // An assertion that the run leaves out lets its test pass.
+    let left_out = |t: &TestCase| {
+        beside.no_debug_asserts && only_debug(t)
+            || beside.unasserted.contains(&(t.file.clone(), t.line))
+    };
+    let in_doubt = active_tests.iter().any(|t| rebound(t) || left_out(t));
     per_test_confirmed &= !in_doubt;
 
     for t in &active_tests {
@@ -2212,8 +2327,19 @@ fn evaluate_single_requirement(
         }
         let by = beside.rebound.get(&(t.file.clone(), t.line));
         if by == Some(&0) {
+            let mut given = beside.given.get(&t.file).into_iter().flatten();
+            let to = given.find(|(at, _)| (t.line..=t.end_line).contains(at));
+            let to = to.map_or(
+                "a hook that runs after the test, a fixture, or the test that a helper gives it back to,".into(),
+                |(_, to)| {
+                    format!(
+                        "`{}`, which is not seen to fail by it,",
+                        crate::analyzer::clip_chars(to, 60)
+                    )
+                },
+            );
             limitations.push(format!(
-                "{} ({}:{}) only stores that it failed. What a hook that runs after the test, a fixture, or the test itself does with that is not judged, so a result of the test earns no more than the evidence level `traced`. Raise the error again where it is caught.",
+                "{} ({}:{}) only stores that it failed. What {to} does with that is not judged, so a result of the test earns no more than the evidence level `traced`. Raise the error again where it is caught, or assert in the test on what it stores.",
                 t.name, t.file, t.line
             ));
         } else if let Some(by) = by {
@@ -2222,9 +2348,31 @@ fn evaluate_single_requirement(
                 t.name, t.file, t.line
             ));
         }
+        if let Some(two) = beside.split_checks.get(&(t.file.clone(), t.line)) {
+            limitations.push(format!(
+                "{} ({}:{}) checks only by {two}, so a result of the test earns no more than the evidence level `traced`. Make sure that it checks something, or assert in the test as well.",
+                t.name, t.file, t.line
+            ));
+        }
+        if left_out(t) && !only_debug(t) {
+            limitations.push(format!(
+                "{} ({}:{}): pytest says that assertions are not executed and failing tests pass, so a result of it earns no more than the evidence level `traced`. Run it without `python -O` and `PYTHONOPTIMIZE`, or without `--assert=plain`.",
+                t.name, t.file, t.line
+            ));
+        }
+        if only_debug(t) {
+            let mut so = "which does nothing in a build without debug assertions (`--release`, `debug-assertions = false`)";
+            if beside.no_debug_asserts {
+                so = "which this run seems to be built without, so a result of it earns no more than the evidence level `traced`";
+            }
+            limitations.push(format!(
+                "{} ({}:{}) checks only by `debug_assert`, {so}. Use `assert!` or `assert_eq!` in tests.",
+                t.name, t.file, t.line
+            ));
+        }
         if beside.unread_checks.contains(&(t.file.clone(), t.line)) {
             limitations.push(format!(
-                "{} ({}:{}) checks only by a call that may check nothing: what is named as an assertion was not found or not followed, or not every arm of a macro checks something. Assert in the test as well: `assert_eq!(price(2), 4)`.",
+                "{} ({}:{}) checks only by a call that may check nothing: what is named as an assertion was not found or not followed, is a `debug_assert!`, which a release build leaves out, or not every arm of a macro checks something. Assert in the test as well: `assert_eq!(price(2), 4)`.",
                 t.name, t.file, t.line
             ));
         }
@@ -2234,6 +2382,16 @@ fn evaluate_single_requirement(
                 t.name, t.file, t.line
             ));
         }
+    }
+
+    // Where each test has a result of its own, that says it.
+    let go = active_tests.iter().filter(|t| t.file.ends_with(".go"));
+    let mut dirs: BTreeSet<&Path> = go.filter_map(|t| Path::new(&t.file).parent()).collect();
+    dirs.retain(|_| !per_test_confirmed);
+    for (file, line) in dirs.iter().filter_map(|d| beside.unsure_mains.get(*d)) {
+        limitations.push(format!(
+            "`TestMain` ({file}:{line}) may end with 0 although a test failed: CodeProof cannot tell whether what it does with the result of `m.Run` always ends otherwise. End it with `os.Exit(m.Run())`, or run `go test -v`, whose output names each test."
+        ));
     }
 
     // The other entries go on to match, and hide that a test is gone. Without
@@ -2536,7 +2694,17 @@ fn evaluate_thresholds(
             inconclusive.push("Baseline test command timed out".to_string());
         }
         RuntimeEvidenceStatus::ZeroTests => {
-            inconclusive.push("Baseline test command exited 0 but executed 0 tests".to_string());
+            let mut gate = "Baseline test command exited 0 but executed 0 tests".to_string();
+            if let Some(tr) = test_run {
+                if tr.failures.seen.only_plans {
+                    gate.push_str(": every part of it only lists or plans them, or prints its help, as it is given or as its configuration has it (`--co`, `--setup-only`, `--dry-run`, `--help`). Let it run the tests");
+                }
+                if !tr.refused_results.is_empty() {
+                    let why = tr.refused_results.join("; ");
+                    gate.push_str(&format!(". Results that were not read: {why}"));
+                }
+            }
+            inconclusive.push(gate);
         }
         RuntimeEvidenceStatus::NotExecuted => {
             if !config.requirements.is_empty() {

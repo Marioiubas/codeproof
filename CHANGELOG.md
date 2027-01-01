@@ -1,5 +1,77 @@
 # Changelog
 
+## [1.0.0-rc.14] - 2026-12-31
+
+Twelfth audit closure. The follow-up audit of rc.13, over the same four areas and with every finding re-checked by an independent verifier, confirmed three high-severity defects. **rc.13 did not meet the first 1.0 criterion.** All three are fixed with regression tests; the medium and low findings are fixed or documented. One of the three came with rc.13. Findings, method and what is not covered: [docs/AUDIT_1.0_RC13.md](docs/AUDIT_1.0_RC13.md). The fixes are new code, so the criterion stays open until an audit of rc.14 finds no high-severity issue. The soak and the external review have not started.
+
+### Changed
+These can change a verdict or an exit code. **After the upgrade, make a new baseline report for `codeproof compare`,** for a test that is newly refused or in doubt can show as a regression although nothing changed.
+
+**A project in which no test ran**
+- **`verify` is `INCONCLUSIVE` where it saw no test run, also without `[[requirements]]`.** A pull request that deleted or emptied `codeproof.toml` passed, and a strict gate accepted it. This holds as well for a silent `make test`, tox, nox, sbt or `zig build test` in a project without requirements. **Action needed** there: let the command print its summary, or name its results file under `[project] results`. `scan` and `verify --skip-tests` still judge the source alone.
+- **A strict gate leaves a report unresolved in which no test ran,** where a rule or `require_all_checks_pass` relies on it; any other gate warns. A rule that wants no more says `kinds = ["static"]`.
+- **Protect `codeproof.toml`.** The policies in the documentation do so now, with the files that configure pytest, npm and make. **Action needed** if you copied one: add the new lines ([list](docs/EVIDENCE_INTEGRITY.md#what-to-protect)). A strict gate warns when a change edits a `codeproof.toml` that nothing protects.
+- **In the GitHub Action,** `verify` mode stays green on `INCONCLUSIVE` unless you set `fail-on: inconclusive`.
+
+**Evidence for the commit**
+- **A report that was made with uncommitted changes does not speak for its commit.** A strict gate leaves it unresolved, any other warns, and a remediation is inconclusive. **Action needed** where a step of the pipeline rewrites tracked files before `verify` (a lock file, generated code, `chmod +x`): commit them. A tracked file of test results that the run rewrites is such an edit too: `git rm --cached` it and let git ignore it.
+- **What was edited before the tests ran counts** although the test script takes it back, and so does another commit that it leaves checked out.
+- **A source file that git ignores,** and that was there when the tests ran, is named as a limitation.
+- **A data set report about other data** than what was measured on is unresolved under a strict gate, and a warning otherwise.
+
+**Dry runs and lost assertions**
+- **A run that is told in its settings to plan or list the tests is no run,** also if it writes a results file: `--setup-only`, `--dry-run` in `.rspec`, `SPEC_OPTS`, `.mocharc.*` or `package.json`, Robot Framework's `--dryrun`. The strict gate accepted such a file.
+- **Assertions that a run leaves out** (`python -O` with plain assertions, `debug_assert!` in a build without them) keep the level at `traced`.
+- **Go:** a `TestMain` that prints the failure and then ends with 0 is `CP003` in more forms; for others that may be right, `limitations` say so.
+
+**Contracts of agents**
+- **A tool call that a trace shows in an unusual form is not passed over.** One whose span has only a `*.span.kind` was counted under the name of the span, and a contract that forbids the tool passed. Now also events and log records that name a tool are asked what a call is asked. Where the name is not certain, the contract is inconclusive with the reason. **Action needed** then: record the tool as `gen_ai.tool.name`.
+- **Health checks do not fill up the trials.** A contract is judged with and without the traces of a single request, query or connection, and the worse verdict counts. Forty-nine health checks beside one run were fifty trials. **Action needed** where completion or an `output_schema` fails because of them: filter them out of the export. Identical runs without a `trial` number get a limitation.
+- **Log records that belong to no trace** are named, and leave the contract inconclusive if one shows a call.
+
+**Whose result it is**
+- **JavaScript: titles that a loop makes from a list** are only known when nothing in the file may change the list. A test of the loop could speak for one that did not run. **Action needed** where a run is inconclusive now: give the list a name of its own, and use `for (const … of …)`.
+
+**Static analysis**
+- **A caught failure that is kept is followed to what becomes of it.** When it is only printed, returned to nobody or left, the assertion earns nothing. When it is given to another function, the test is `traced` at most unless that function asserts. **Action needed:** raise the error again.
+- **An `async` function that nobody awaits is always true.** `assert.ok(isAllowed("root"))`, `expect(load(2)).not.toBe(5)` and, in Python, `assert allowed("root")` are findings if the function is one of the project.
+- **A helper counts by the definitions that the run has.** An emptied one kept its credit when its old text stood in a file or a branch that is not built (`#[cfg(any())]`, `//go:build ignore`).
+- **"Not yet implemented" and the like** are known as unwritten code in every language, where a function does nothing else.
+- **Rust: a caught panic** counts only where its result is judged, not where it is dropped (`.ok();`), logged or left in a variable.
+- **Ruby and Python:** more forms of a test that is replaced further down.
+- **One false finding less:** an f-string that contains a value of the code under test (`assert f"{refund(5, 3)}" == "2"`) counts like `str(…)`.
+- **Rust:** beside a check that a `#[cfg]` may leave out, a `debug_assert!` does not vouch for the test in a build without debug assertions (`--release`).
+
+**Other**
+- **SQLite contracts** refuse every function whose name ends in `_query`: `sha1_query` could read an outside file. A column or a table may have such a name.
+- **`pack verify`** opens nothing that the lock file names outside the pack, and no link or pipe there. If `.codeproof` itself is a link, it ends with 2.
+- **`attest eval-run`** refuses a report that was changed after it was sealed.
+- **`fleet`** reads `*.JSON` too, and names a subdirectory that has newer reports; the repository then counts as inconclusive.
+
+### Added
+- `scan --diff` prints a note when a change takes one of several tests from a requirement. It changes no exit code.
+- Requirement CP-81: the fixes of this audit, with its tests in `tests/v100_rc14_{accept,agents,runs,match,static,tags}_tests.rs`.
+
+### Fixed
+- Time that grew with the square for very many Rust modules (new in rc.13), for calls in a `TestMain`, and for the tool calls of a long agent trace.
+- **A report of JUnit 5 could end the run with an internal error** (exit code 2): one that has only the repetitions of a `@RepeatedTest` of a class without their test, where a tag is on a row of another test of that class. Since 1.0.0-rc.10. Nothing was accepted by it.
+- The name of a contract could forge a line in the output of `doctor`.
+- `mocha --dry-run=false` was taken for a dry run.
+- A sentence in the entry for rc.13, on remediations that are about models only.
+- **Install instructions:** the README, the documentation and the examples for the GitHub Action, GitLab and pre-commit named v0.39.0, which was never released. They name v1.0.0-rc.14.
+- **"What to protect" names 15 more kinds of files** that a runner or its tools load by themselves (`vite.config.*`, `build.rs`, `junit-platform.properties` and others), and the printed policies protect those of Python and Node. **If you copied the older list, extend yours.** It has the files known to us and is not complete. The guide now also says to start pytest as `pytest`, not as `python3 -m pytest`.
+
+### Known limits
+- **Code that deceives its own test run.** CodeProof does not protect against code written to deceive its own test run. The code under test, the tests and their helpers run together with the test runner, usually in the same process, and can change what it reports, also at the level `tested`. Isolated mode does not prevent this. Review changes from people you do not trust, also when the gate accepts them. This was so in every release and is now stated.
+- **A results file** that a test writes itself is believed where the runner is alone in the command and prints no sum (as in rc.13).
+- **An approval** covers a state of the protected files, not one change: until it expires it can be used again. Keep `--valid-for` short.
+- **A dry run** inside a script, a Makefile, `.mocharc.js` or `conftest.py` is not seen. Protect these files.
+- **Agents:** tracers were tested with traces written from memory, not with their real output.
+- **Some valid tests earn `traced` only,** such as those that give a caught failure to a helper that raises another error, or those of a base class behind `del Base` (since rc.13; write the base without `TestCase`, and extend both).
+- All others are in [docs/AUDIT_1.0_RC13.md](docs/AUDIT_1.0_RC13.md#known-limitations).
+
+Test suite growth: 731 to 2078 tests (+184.3%) in 121 binaries, almost all of it regression tests for the twelve audits and the reviews of their fixes.
+
 ## [1.0.0-rc.13] - 2026-12-30
 
 Eleventh audit closure. The follow-up audit of rc.12, over the same four areas and with every finding re-checked by an independent verifier, confirmed five high-severity defects. **rc.12 did not meet the first 1.0 criterion.** All five are fixed with regression tests; the medium and low findings are fixed or documented. None of the five came with rc.12. Findings, method and what is not covered: [docs/AUDIT_1.0_RC12.md](docs/AUDIT_1.0_RC12.md). The fixes are new code, so the criterion stays open until an audit of rc.13 finds no high-severity issue. The soak and the external review have not started.
@@ -21,7 +93,7 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - **Test files that an ignore file or a leading dot hides** are read when results are told apart, if git tracks them.
 
 **The gate and evaluation**
-- **A signed remediation counts for the commit whose code it judged.** A report about a model, an agent, a data set or infrastructure that stood first in it could make it count for another change. Under a strict gate, a remediation that is about models only stays unresolved at another commit, and a rule with `subject = "model"` on `remediation.*` does not match a report of mixed decisions any more. **Action needed:** gate each kind of evidence by a rule of its own.
+- **A signed remediation counts for the commit whose code it judged.** A report about a model, an agent, a data set or infrastructure that stood first in it could make it count for another change. A remediation that is about models only counts at another commit as well (corrected in 1.0.0-rc.14: this said the opposite), and a rule with `subject = "model"` on `remediation.*` does not match a report of mixed decisions any more. **Action needed:** gate each kind of evidence by a rule of its own.
 - **`codeproof monitor` needs more items near 100 %.** With reports of `eval trials` it called a release good several times as often as it promises. With as many items on both sides it takes 5 to 22 % more; the message says when the baseline is what has too few.
 - **Failed requests no longer lower a latency or a cost** in `eval model` and `eval serving`, and the report counts them.
 - **Copies in a data set are counted:** the new `distinct_items`, with a limitation that the gate shows when much of the set is copies.

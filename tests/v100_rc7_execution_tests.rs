@@ -1260,7 +1260,9 @@ fn a_long_output_hides_no_zero() {
         ("sh noise.sh", false),
     ] {
         let (code, out) = run(script);
-        assert_eq!(code, if none { 3 } else { 0 }, "{script}: {out}");
+        // Nothing in the last shows a test: no zero, and no pass since rc.14.
+        let is_open = none || script == "sh noise.sh";
+        assert_eq!(code, if is_open { 3 } else { 0 }, "{script}: {out}");
         assert_eq!(out.contains("ZERO TESTS"), none, "{script}: {out}");
         if !none {
             assert!(out.contains("the middle was not kept"), "{script}: {out}");
@@ -1342,8 +1344,9 @@ fn a_long_output_says_what_a_short_one_does() {
             );
             let (code, out) = r.run(&["verify", ".", "--no-artifact"]);
             // What a cached run said is not shown: that is no zero, and no pass
-            // since rc.11.
-            let is_open = none || middle.contains("suppressing logs");
+            // since rc.11. A count that is none shows no test (rc.14).
+            let is_open =
+                none || middle.contains("suppressing logs") || middle.contains("run: many");
             assert_eq!(
                 code,
                 if is_open { 3 } else { 0 },

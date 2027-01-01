@@ -309,6 +309,7 @@ pub fn render_discovered_toml(
 ) -> String {
     use crate::config::toml_string;
     let mut out = String::new();
+    out.push_str("# This file says which tests run and what they have to show. A gate that judges\n# changes needs it under `[protect] paths` of its policy: docs/EVIDENCE_INTEGRITY.md\n");
     out.push_str(&format!(
         "[project]\nname = {}\n",
         toml_string(project_name)

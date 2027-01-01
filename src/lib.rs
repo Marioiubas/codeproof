@@ -57,6 +57,7 @@ pub mod schemas;
 #[doc(hidden)]
 pub mod signer;
 mod source_map;
+pub(crate) mod unasserted;
 pub mod verifier;
 #[doc(hidden)]
 pub mod workspace;

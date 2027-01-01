@@ -59,6 +59,14 @@ fn type_name(text: &str) -> &str {
     &name[..end]
 }
 
+/// Ruby: the module that Minitest's tests have their assertions of. One of the
+/// project's may be called `Assertions` too.
+const ASSERTIONS: &str = "Minitest::Assertions";
+
+fn is_minitest(module: &str) -> bool {
+    matches!(module.trim_start_matches(':'), "Minitest" | "MiniTest")
+}
+
 fn is_type(name: &str) -> bool {
     name.starts_with(char::is_uppercase)
 }
@@ -114,6 +122,9 @@ impl Owners {
     ) -> (Self, BTreeMap<usize, String>) {
         let mut o = Self::default();
         let mut within = BTreeMap::new();
+        // `alias old_equal assert_equal`: what is written in its place may still
+        // do what that does.
+        let renames = source.contains("alias") || source.contains("instance_method");
         // The types of the file, each with the one around it.
         let mut types: Vec<(String, Option<usize>)> = Vec::new();
         let mut tested: BTreeSet<usize> = BTreeSet::new();
@@ -152,11 +163,26 @@ impl Owners {
                     let bases = o.bases.entry(name.clone()).or_default();
                     bases.extend(above);
                     bases.extend(at.map(|i| types[i].0.clone()));
+                    // What `Minitest::Test` includes, where the project opens
+                    // that again.
+                    let base = field(n, "superclass").map_or("", text);
+                    let base = base.trim_start_matches(['<', ' ', ':']);
+                    let of = base.split_once("::").map(|(of, _)| of);
+                    let rails = |of: &str| of.starts_with("Action") || of.starts_with("Active");
+                    if of.is_some_and(|of| is_minitest(of) || rails(of)) {
+                        bases.insert(ASSERTIONS.to_string());
+                    }
                     types.push((name, *at));
                     return Some(Some(types.len() - 1));
                 }
                 "module" if n.id() != root.id() && name.is_some() => {
-                    let name = type_name(name.unwrap_or("")).to_string();
+                    let name = name.unwrap_or("");
+                    let around = at.map_or("", |i| types[i].0.as_str());
+                    let around = name.rsplit_once("::").map_or(around, |(of, _)| of);
+                    let name = match type_name(name) {
+                        "Assertions" if is_minitest(around) && !renames => ASSERTIONS.to_string(),
+                        name => name.to_string(),
+                    };
                     o.bases.entry(name.clone()).or_default();
                     types.push((name, *at));
                     return Some(Some(types.len() - 1));
@@ -200,7 +226,11 @@ impl Owners {
                             None => at.map_or(NO_TYPE.to_string(), |i| types[i].0.clone()),
                         };
                         let of = text(of).trim_start_matches('(');
-                        o.bases.entry(into).or_default().extend(supertypes(of));
+                        let bases = o.bases.entry(into).or_default();
+                        bases.extend(supertypes(of));
+                        if of.contains("nitest::Assertions") || of.contains("niTest::Assertions") {
+                            bases.insert(ASSERTIONS.to_string());
+                        }
                     }
                 }
                 _ => o.read_variable(n, source),
@@ -422,6 +452,15 @@ impl Owners {
             out.of.insert(word.to_string(), of);
         }
         out
+    }
+
+    /// Ruby: leaves out what a file that no other one requires says of
+    /// Minitest's own assertions.
+    pub(crate) fn close_minitest(&mut self) {
+        for owners in self.of.values_mut() {
+            owners.remove(ASSERTIONS);
+        }
+        self.of.retain(|_, owners| !owners.is_empty());
     }
 
     pub(super) fn is_empty(&self) -> bool {

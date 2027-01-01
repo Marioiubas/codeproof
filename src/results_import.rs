@@ -1061,6 +1061,9 @@ fn title_of(tag: &str, by_node: bool) -> String {
     }
 }
 
+/// The attributes of the suite that pytest writes, in their order.
+const PYTEST_SUITE: &str = "name errors failures skipped tests time timestamp hostname";
+
 /// Whether one run of a runner wrote a JUnit report as a whole.
 ///
 /// Reports can be merged, and then the paths in one start in several
@@ -1128,10 +1131,7 @@ impl OneRun {
         if let ([suite], [] | [_]) = (&self.suites[..], &self.root[..]) {
             let mut seen = BTreeSet::new();
             return self.root.iter().all(|k| k == "name")
-                && each(
-                    "name errors failures skipped tests time timestamp hostname",
-                    "classname name file line time",
-                )
+                && each(PYTEST_SUITE, "classname name file line time")
                 && suite.cases.iter().all(|c| seen.insert((&c.1, &c.2, &c.3)));
         }
         if self.total != listed as u64 {
@@ -1206,6 +1206,9 @@ fn parse_junit(text: &str) -> Parsed {
         results_before: usize,
         cases_before: u64,
         failures_before: u64,
+        by_pytest: bool,
+        /// How many of its cases did not fail.
+        stand: u64,
         ran_at: Option<jiff::Timestamp>,
     }
     struct Case {
@@ -1233,6 +1236,7 @@ fn parse_junit(text: &str) -> Parsed {
     let mut flaky = 0;
     let mut block = 0;
     let mut contradiction = None;
+    let mut only_planned = None;
     let mut short = None;
     let mut says_some_passed = false;
     let mut by_node = false;
@@ -1266,6 +1270,8 @@ fn parse_junit(text: &str) -> Parsed {
                         results_before: results.len(),
                         cases_before: cases,
                         failures_before: failures,
+                        by_pytest: keys(tag).iter().eq(PYTEST_SUITE.split(' ')),
+                        stand: 0,
                         ran_at: attr(tag, "timestamp").and_then(|t| time_of(&t)),
                     });
                 }
@@ -1398,6 +1404,9 @@ fn parse_junit(text: &str) -> Parsed {
                         failures += c.failures.max(1);
                     }
                     let outcome = if c.todo { Outcome::Ignored } else { c.outcome };
+                    if let Some(s) = suites.last_mut().filter(|_| outcome != Outcome::Failed) {
+                        s.stand += 1;
+                    }
                     skips += c.skips.max(u64::from(outcome == Outcome::Ignored));
                     if !c.name.is_empty() {
                         results.push(Reported {
@@ -1420,6 +1429,17 @@ fn parse_junit(text: &str) -> Parsed {
                         contradiction = Some(format!(
                             "it counts {} failure(s) and lists {failed}",
                             s.failed
+                        ));
+                    }
+                    // pytest counts a test when it is called, skipped or
+                    // fails, and lists each that it set up (`--setup-only`,
+                    // also from a `conftest.py`). Only of pytest: Surefire
+                    // 3.5.4 writes `tests="0"` over the tests of a class
+                    // with `@Nested` ones, which ran.
+                    if s.by_pytest && s.stand > s.total {
+                        only_planned = Some(format!(
+                            "it lists {} test(s) that did not fail and counts {}: pytest set the others up and did not call them",
+                            s.stand, s.total
                         ));
                     }
                     if s.total > listed {
@@ -1445,7 +1465,7 @@ fn parse_junit(text: &str) -> Parsed {
         results,
         counts_more: contradiction.is_some(),
         flaky,
-        contradiction: read.err().or(contradiction),
+        contradiction: read.err().or(contradiction).or(only_planned),
         short,
         hides_skips,
         says_some_passed,

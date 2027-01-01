@@ -358,7 +358,7 @@ fn a_keyring_grants_roles_inside_a_validity_window() {
     let ring = dir.path().join("keyring.toml");
     let write = |t: &str| std::fs::write(&ring, t).unwrap();
     write(&format!(
-        "[[key]]\npublic_key = \"a.pub.pem\"\nroles = [\"evidence\", \"layer:*\"]\nid = \"{}\"\nnot_before = \"2026-01-01T00:00:00Z\"\nnot_after = \"2027-01-01T00:00:00Z\"\n\n[[key]]\npublic_key = \"b.pub.pem\"\nroles = [\"layer:team\"]\n",
+        "[[key]]\npublic_key = \"a.pub.pem\"\nroles = [\"evidence\", \"layer:*\"]\nid = \"{}\"\nnot_before = \"2026-01-01T00:00:00Z\"\nnot_after = \"2126-01-01T00:00:00Z\"\n\n[[key]]\npublic_key = \"b.pub.pem\"\nroles = [\"layer:team\"]\n",
         id(&pubkey)
     ));
     let k = keys::Keyring::load(&ring).unwrap();
@@ -373,14 +373,15 @@ fn a_keyring_grants_roles_inside_a_validity_window() {
     );
     assert!(k.check(&a, "decision", mid).is_err(), "role not granted");
     assert!(k.check(&a, "evidence", t("2025-12-31T23:59:59Z")).is_err());
-    assert!(k.check(&a, "evidence", t("2027-01-01T00:00:01Z")).is_err());
+    assert!(k.check(&a, "evidence", t("2126-01-01T00:00:01Z")).is_err());
     assert!(k.check(&b, "layer:team", mid).is_ok());
     assert!(
         k.check(&b, "layer:org", mid).is_err(),
         "a team key cannot sign the org layer"
     );
     assert!(k.check("00112233", "evidence", mid).is_err(), "unknown key");
-    // A private key file names the same key (window ends 2027-01-01).
+    // A private key file names the same key. This asks about the real time, so
+    // the window has to be open whenever the test runs.
     assert!(k.check_file(&key, "layer:x").is_ok());
     assert!(k.check_file(&key, "approval").is_err());
 

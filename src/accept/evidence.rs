@@ -6,6 +6,7 @@
 //! judgment evidence is an assessment with measured agreement, and only
 //! formal evidence may claim a property holds for all inputs.
 
+use crate::accept::policy::VERIFICATION;
 use crate::limitations;
 use crate::model::{
     ContractOutcome, EvidenceLevel, EvidenceStatus, RuntimeEvidenceStatus, VerificationReport,
@@ -392,7 +393,9 @@ impl AcceptanceReport {
     /// and that the commit it names does not hold.
     pub fn has_uncommitted(&self) -> bool {
         let scanned = self.scanned.as_ref();
+        let moved = |l: &String| l.starts_with(crate::artifact::HEAD_MOVED);
         scanned.is_some_and(|s| s.uncommitted.as_ref().is_some_and(|u| !u.is_empty()))
+            || self.limitations.iter().any(moved)
     }
 
     pub fn new(subject: Subject, checks: Vec<Check>) -> Self {
@@ -420,6 +423,24 @@ impl AcceptanceReport {
             "sha256:{}",
             sha256_hex(serde_json::to_string(&copy)?.as_bytes())
         ))
+    }
+
+    /// Refuses the report at `path`, whose text is `raw`, if it was changed
+    /// since it was sealed: nothing may sign it for what it says now.
+    pub fn refuse_broken_seal(&self, raw: &str, path: &Path) -> Result<()> {
+        let Some(seal) = &self.seal else {
+            return Ok(());
+        };
+        if self.content_digest()? != seal.digest {
+            anyhow::bail!(
+                "{} was modified after it was sealed: make the report again, or, if the change is meant, remove its `seal` first",
+                path.display()
+            );
+        }
+        if let Some(why) = crate::schemas::unsigned_part("acceptance-report", raw)? {
+            anyhow::bail!("{}: {why}", path.display());
+        }
+        Ok(())
     }
 
     /// Seals the report and, with a key, signs the seal.
@@ -762,10 +783,26 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport {
     let mut checks = Vec::new();
 
+    // A run in which nobody saw a test. A report from before 1.0.0-rc.14 does
+    // not say so, but its command may be one that starts nothing.
+    let unseen = report.test_run.as_ref().is_some_and(|run| {
+        crate::verifier::saw_no_test(report)
+            || report.requirements.is_empty()
+                && crate::listing::starts_nothing(&run.command)
+                && !crate::zero_tests::shows_a_test(&run.stdout_tail, &run.stderr_tail)
+    });
+    let mut contracts = report.contract_results.iter().map(|c| c.outcome);
+    let observed = report.test_run.is_some() && !unseen
+        || contracts.any(|o| matches!(o, ContractOutcome::Passed | ContractOutcome::Failed));
     let overall = Check::new(
-        "software.verification",
+        VERIFICATION,
         format!("CodeProof verification of {}", report.project_name),
-        EvidenceKind::Observed,
+        // Without a run it rests on the source: see `policy::without_a_run`.
+        if observed {
+            EvidenceKind::Observed
+        } else {
+            EvidenceKind::Static
+        },
     )
     .verdict(match report.verdict {
         crate::model::Verdict::Pass => CheckVerdict::Pass,
@@ -792,7 +829,11 @@ pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport
         let failed = crate::run_outcome::gate_in(&report.inconclusive_gates);
         let mut c = Check::new("tests.suite", "Test suite run", EvidenceKind::Observed)
             .verdict(
-                if run.timed_out || run.zero_tests_detected || failed.is_some() {
+                if run.timed_out
+                    || run.zero_tests_detected
+                    || failed.is_some()
+                    || unseen && run.passed
+                {
                     CheckVerdict::Inconclusive
                 } else if run.passed {
                     CheckVerdict::Pass

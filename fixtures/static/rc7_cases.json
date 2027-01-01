@@ -4294,6 +4294,9 @@
     "tests/a.rs": "use x::total;\n#[cfg(unix)]\nfn check(a: i32, b: i32) { assert_eq!(a, b); }\n#[cfg(not(unix))]\nfn check(_a: i32, _b: i32) {}\n#[test]\nfn t_total() { check(total(1, 2), 3); }\n"
    },
    "findings": [],
+   "findings_not_unix": [
+    "assertionless_test:t_total"
+   ],
    "tests": 1
   },
   "rs-cfg-macro-twin": {
@@ -4303,6 +4306,9 @@
     "tests/a.rs": "use x::total;\n#[cfg(unix)]\nmacro_rules! check { ($a:expr, $b:expr) => { assert_eq!($a, $b) } }\n#[cfg(not(unix))]\nmacro_rules! check { ($a:expr, $b:expr) => { let _ = ($a, $b); } }\n#[test]\nfn t_total() { check!(total(1, 2), 3); }\n"
    },
    "findings": [],
+   "findings_not_unix": [
+    "assertionless_test:t_total"
+   ],
    "tests": 1
   },
   "rs-cfg-mod-twin": {
@@ -4312,6 +4318,9 @@
     "tests/a.rs": "use x::total;\n#[cfg(unix)]\nmod sys { pub fn check(a: i32, b: i32) { assert_eq!(a, b); } }\n#[cfg(not(unix))]\nmod sys { pub fn check(_a: i32, _b: i32) {} }\n#[test]\nfn t_total() { sys::check(total(1, 2), 3); }\n"
    },
    "findings": [],
+   "findings_not_unix": [
+    "assertionless_test:t_total"
+   ],
    "tests": 1
   },
   "rs-cfg-twin-method": {
@@ -4321,6 +4330,9 @@
     "tests/a.rs": "use x::total;\nstruct C;\nimpl C {\n#[cfg(unix)]\nfn check(&self, a: i32, b: i32) { assert_eq!(a, b); }\n#[cfg(not(unix))]\nfn check(&self, _a: i32, _b: i32) {}\n}\n#[test]\nfn t_total() { let c = C; c.check(total(1, 2), 3); }\n"
    },
    "findings": [],
+   "findings_not_unix": [
+    "assertionless_test:t_total"
+   ],
    "tests": 1
   },
   "rs-two-impl-generic": {
