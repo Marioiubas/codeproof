@@ -415,16 +415,62 @@ fn reused_ids<'a>(all: impl Iterator<Item = &'a Call>) -> HashSet<String> {
     reused
 }
 
+/// The places of calls in a list, by tool and arguments, so that a call is
+/// compared with those it can be and not with all of them.
+#[derive(Default)]
+struct Places {
+    /// By [`Call::key`]: arguments that are alike have one spelling.
+    read: HashMap<String, Vec<usize>>,
+    /// Those with arguments that could not be read, and all, by tool.
+    unread: HashMap<String, Vec<usize>>,
+    named: HashMap<String, Vec<usize>>,
+}
+
+impl Places {
+    fn add(&mut self, at: usize, c: &Call) {
+        self.named.entry(c.name.clone()).or_default().push(at);
+        match c.key() {
+            Some(key) => self.read.entry(key).or_default().push(at),
+            None => self.unread.entry(c.name.clone()).or_default().push(at),
+        }
+    }
+
+    /// The call at `at` has the arguments of `c`, which were not read before.
+    fn complete(&mut self, at: usize, c: &Call) {
+        if let Some(key) = c.key() {
+            let all = self.read.entry(key).or_default();
+            if let Err(n) = all.binary_search(&at) {
+                all.insert(n, at);
+            }
+        }
+    }
+
+    /// Those that `c` can be, the first of them first.
+    fn of(&self, c: &Call) -> Vec<usize> {
+        let of = |all: Option<&Vec<usize>>| all.cloned().unwrap_or_default();
+        let Some(key) = c.key() else {
+            return of(self.named.get(&c.name));
+        };
+        let mut all = of(self.read.get(&key));
+        all.extend(self.unread.get(&c.name).into_iter().flatten());
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+}
+
 fn all_calls(group: &[Span], said: &[Read]) -> Calls {
     let tree = Tree::new(group);
     let silent = read::silent_adk(group);
     let mut spans: Vec<(usize, Call)> = Vec::new();
+    let mut places = Places::default();
     for (i, sp) in group.iter().enumerate() {
         let Some(c) = read::tool_call(sp, silent) else {
             continue;
         };
         // A client's span and the server's under it are one call.
-        let again = spans.iter_mut().find(|(j, d)| {
+        let again = places.of(&c).into_iter().find(|&n| {
+            let (j, d) = &spans[n];
             d.name == c.name
                 && (d.id == c.id || d.id.is_empty() || c.id.is_empty())
                 && tree.within(i, *j)
@@ -434,8 +480,14 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
                 }
         });
         match again {
-            Some((_, d)) => d.complete(c),
-            None => spans.push((i, c)),
+            Some(n) => {
+                spans[n].1.complete(c);
+                places.complete(n, &spans[n].1);
+            }
+            None => {
+                places.add(spans.len(), &c);
+                spans.push((i, c));
+            }
         }
     }
     let model: Vec<bool> = group.iter().map(read::is_model).collect();
@@ -461,6 +513,7 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
     let ids_differ = |a: &Call, b: &Call| !b.id.is_empty() && a.id != b.id && sure(a);
 
     let mut asked: Vec<Asked> = Vec::new();
+    let mut places = Places::default();
     for (i, s) in said.iter().enumerate() {
         // Each of the calls made before accounts for one here.
         let mut left: Vec<Vec<&Call>> = before.iter().map(|b| b.iter().collect()).collect();
@@ -478,7 +531,8 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
             // An agent's span repeats what the model's span under it said.
             // Two requests to a model never repeat each other.
             let c_sure = sure(c);
-            let again = asked.iter_mut().find(|a| {
+            let again = places.of(c).into_iter().find(|&n| {
+                let a = &asked[n];
                 let d = &a.call;
                 c.name == d.name
                     && (!c_sure || d.id.is_empty() || c.id == d.id)
@@ -489,15 +543,19 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
                     && c.may_be(d)
             });
             match again {
-                Some(a) => {
-                    a.call.complete(c.clone());
-                    a.by.push(i);
+                Some(n) => {
+                    asked[n].call.complete(c.clone());
+                    asked[n].by.push(i);
+                    places.complete(n, &asked[n].call);
                 }
-                None => asked.push(Asked {
-                    call: c.clone(),
-                    by: vec![i],
-                    done: None,
-                }),
+                None => {
+                    places.add(asked.len(), c);
+                    asked.push(Asked {
+                        call: c.clone(),
+                        by: vec![i],
+                        done: None,
+                    });
+                }
             }
         }
     }

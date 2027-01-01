@@ -1124,3 +1124,30 @@ fn a_tagged_test_that_a_change_takes_away_is_noted() {
     git(&["add", "-A"]);
     assert_eq!(noted(), None);
 }
+
+// A Java class whose report has only the repetitions of another test was asked
+// for the cases that it does not have, and the run ended with an internal error.
+// @req(CP-81)
+#[cfg(unix)]
+#[test]
+fn a_report_with_repetitions_alone_is_read_for_a_tagged_row() {
+    let test = "package pay;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport org.junit.jupiter.api.RepeatedTest;\nimport org.junit.jupiter.params.ParameterizedTest;\nimport org.junit.jupiter.params.provider.CsvSource;\n\nclass PayTest {\n    @ParameterizedTest\n    @CsvSource({\n        \"1, 2\", // @req(R1)\n        \"2, 4\"\n    })\n    void doubles(int a, int b) { assertEquals(b, a * 2); }\n\n    @RepeatedTest(2)\n    void again() { assertEquals(4, 2 * 2); }\n}\n";
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "src/test/java/pay/PayTest.java", test);
+    write(
+        d.path(),
+        "ci.sh",
+        "mkdir -p out\ncat > out/TEST-pay.PayTest.xml <<'X'\n<testsuite name=\"pay.PayTest\" tests=\"2\" skipped=\"0\" failures=\"0\" errors=\"0\">\n<testcase name=\"repetition 1 of 2\" classname=\"pay.PayTest\" time=\"0.01\"/>\n<testcase name=\"repetition 2 of 2\" classname=\"pay.PayTest\" time=\"0.01\"/>\n</testsuite>\nX\n# gradle test\n",
+    );
+    write(
+        d.path(),
+        "codeproof.toml",
+        "[project]\nname = \"p\"\ntest_command = \"sh ci.sh\"\nresults = [\"out/*.xml\"]\n[[requirements]]\nid = \"R1\"\ntitle = \"doubles\"\n",
+    );
+    let mut o = codeproof::verifier::VerifyOptions::for_path(d.path().to_path_buf());
+    o.use_cache = false;
+    o.write_artifact = false;
+    let report = codeproof::verifier::verify_project(&o).unwrap();
+    let level = report.requirements[0].evidence_level.label().to_lowercase();
+    assert!(level == "none" || level == "traced", "{level}");
+}
