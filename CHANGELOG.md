@@ -34,7 +34,6 @@ These can change a verdict or an exit code. **After the upgrade, make a new base
 - Requirement CP-82, with its tests in `tests/v100_rc15_{exec,match,static,accept,forms,gate,outputs}_tests.rs`.
 
 ### Fixed
-- **A report of JUnit 5 could end the run with an internal error** (exit code 2): one that has only the repetitions of a `@RepeatedTest` of a class without their test, where a tag is on a row of another test of that class. Since 1.0.0-rc.10. Nothing was accepted by it.
 - **Fewer false findings:** AVA's `test.macro`, a `StepVerifier` in a variable that is verified later, an assertion of a promise in JavaScript that is awaited by its name, and a test helper under `#[cfg(test)]` that returns a `Result`.
 - A signed report said among its `limitations` that it has no signature. The signature itself was right.
 - `render --from` of a workspace report says on the terminal and in Markdown that nothing checks it: such a report has no digest. The reports of the members have one.
