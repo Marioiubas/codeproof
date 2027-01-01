@@ -761,7 +761,7 @@ impl<'t> Idle<'t> {
         let all = self.vague.iter().filter(|(name, _)| nothing_else(name));
         dead.extend(all.map(|(_, s)| *s));
         let mut in_scope = std::mem::take(&mut self.handles.in_scope);
-        self.handles.finish(leaves, &mut dead);
+        self.handles.finish(leaves, source, &mut dead);
         // The scope waits for what a thread of it starts, though nobody looks
         // at how that thread itself ended.
         let lost: HashSet<Span> = dead.iter().copied().collect();
@@ -822,10 +822,18 @@ impl<'t> Idle<'t> {
         }
         if !self.statements.is_empty() {
             // `softly.assertThat(…)`, with a field: asked of few files.
-            let soft = |(head, at): &(&str, Span)| {
-                let text = source.get(at.0 + head.len()..at.1).unwrap_or("");
-                head.starts_with(|c: char| c.is_lowercase() || c == '_')
-                    && text.trim_start().starts_with(".assertThat")
+            let of = |at: &Span| {
+                let text = source.get(at.0..at.1).unwrap_or("");
+                let text = text
+                    .strip_prefix("this")
+                    .map_or(text, |t| t.trim_start().strip_prefix('.').unwrap_or(text));
+                let end = text.find(|c: char| !(c.is_alphanumeric() || c == '_'));
+                text.split_at(end.unwrap_or(text.len()))
+            };
+            let soft = |(_, at): &(&str, Span)| {
+                let (name, rest) = of(at);
+                name.starts_with(|c: char| c.is_lowercase() || c == '_')
+                    && rest.trim_start().starts_with(".assertThat")
             };
             let fields = match self.statements.iter().any(soft) {
                 true => soft_fields(source),
@@ -836,7 +844,7 @@ impl<'t> Idle<'t> {
                 if self.soft.contains(&name) {
                     continue;
                 }
-                let own = self.statements.iter().filter(|(head, _)| *head == name);
+                let own = self.statements.iter().filter(|(_, at)| of(at).0 == name);
                 dead.extend(own.map(|(_, s)| *s));
             }
         }
@@ -1123,9 +1131,16 @@ impl<'t> Handles<'t> {
         }
     }
 
-    fn finish(mut self, leaves: &HashMap<&'t str, Vec<usize>>, dead: &mut Vec<Span>) {
+    fn finish(mut self, leaves: &HashMap<&'t str, Vec<usize>>, source: &str, dead: &mut Vec<Span>) {
         // Named where it is bound, and nowhere else.
-        let unseen = |name: &str| leaves.get(name).is_none_or(|at| at.len() <= 1);
+        let put_away = |at: usize| {
+            let before = source[..at].trim_end();
+            before.ends_with("drop(") || before.ends_with("forget(")
+        };
+        let unseen = |name: &str| {
+            let at = leaves.get(name).map_or(&[][..], |at| &at[..]);
+            at.iter().skip(1).all(|at| put_away(*at))
+        };
         let listed = self.listed.iter().filter(|(name, _)| unseen(name));
         dead.extend(listed.map(|(_, s)| *s));
         if self.ignored.is_empty() && self.loops.is_empty() {

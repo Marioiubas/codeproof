@@ -296,7 +296,9 @@ pub(crate) fn names_each(tests: &[&TestCase], run: Option<&RunSkips>, runners: &
                     "vitest run --reporter=default --reporter=junit --outputFile.junit=junit.xml",
                 ),
                 Some(By::Jest) => Way::File("jest --reporters=default --reporters=jest-junit"),
-                Some(By::Mocha) => Way::File("mocha --reporter mocha-junit-reporter"),
+                Some(By::Mocha) => {
+                    Way::File("mocha --reporter xunit --reporter-option output=junit.xml")
+                }
                 Some(By::Playwright) => Way::File(
                     "PLAYWRIGHT_JUNIT_OUTPUT_NAME=junit.xml playwright test --reporter=list,junit",
                 ),

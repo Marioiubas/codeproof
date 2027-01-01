@@ -26,6 +26,7 @@ pub mod policy;
 pub mod policy_layers;
 pub mod remediation;
 pub mod remote;
+mod runner_files;
 pub mod stats;
 pub mod translog;
 pub mod trust;

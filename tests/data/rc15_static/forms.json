@@ -1,0 +1,510 @@
+{
+ "about": "Forms of a test, and whether the report has to find fault with it. Each is scanned alone, beside the files of its language.",
+ "beside": {
+  "java": {
+   "pom.xml": "<project/>",
+   "src/main/java/shop/Pay.java": "package shop; public class Pay { public int refund(int x) { return x; } }"
+  },
+  "kt": {
+   "build.gradle.kts": "",
+   "src/main/kotlin/shop/Pay.kt": "package shop\nclass Pay { fun refund(x: Int) = x }"
+  },
+  "go": {
+   "go.mod": "module ex.com/pay\n\ngo 1.24\n\nrequire github.com/stretchr/testify v1.9.0\n",
+   "pay.go": "package pay\nfunc Refund(x int) int { return x }\n"
+  },
+  "cs": {
+   "Pay.cs": "public class Pay { public int Refund(int x) => x; }"
+  },
+  "rs": {
+   "Cargo.toml": "[package]\nname = \"pay\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+  },
+  "py": {
+   "shop/__init__.py": "",
+   "shop/calc.py": "def refund(n, m):\n    return n - m\n"
+  },
+  "js": {
+   "package.json": "{\"name\":\"pay\",\"devDependencies\":{\"ava\":\"6\",\"jest\":\"29\"}}",
+   "pay.js": "exports.refund = (x) => x;\nexports.later = async (x) => x;\n"
+  },
+  "rb": {
+   "lib/pay.rb": "class Pay\n  def self.refund(x) = x\nend\n"
+  }
+ },
+ "cases": [
+  {
+   "name": "soft_field",
+   "checks": false,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    private final SoftAssertions softly = new SoftAssertions();\n    @Test void total() { softly.assertThat(new Pay().refund(3)).isEqualTo(3); }\n}\n"
+  },
+  {
+   "name": "soft_field_all",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    private final SoftAssertions softly = new SoftAssertions();\n    @Test void total() { softly.assertThat(new Pay().refund(3)).isEqualTo(3); softly.assertAll(); }\n}\n"
+  },
+  {
+   "name": "soft_field_after",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    private final SoftAssertions softly = new SoftAssertions();\n    @Test void total() { softly.assertThat(new Pay().refund(3)).isEqualTo(3); }\n    @org.junit.jupiter.api.AfterEach void done() { softly.assertAll(); }\n}\n"
+  },
+  {
+   "name": "soft_field_ext",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\n@org.junit.jupiter.api.extension.ExtendWith(org.assertj.core.api.junit.jupiter.SoftAssertionsExtension.class)\nclass PayTest {\n    @org.assertj.core.api.junit.jupiter.InjectSoftAssertions private SoftAssertions softly;\n    @Test void total() { softly.assertThat(new Pay().refund(3)).isEqualTo(3); }\n}\n"
+  },
+  {
+   "name": "except_named",
+   "checks": false,
+   "file": "tests/test_a.py",
+   "text": "from shop.calc import refund\nimport pytest\nERRS = (AssertionError, ValueError)\n\ndef test_x():\n    try:\n        assert refund(3, 1) == 2\n    except ERRS:\n        pass\n"
+  },
+  {
+   "name": "except_named_other",
+   "checks": true,
+   "file": "tests/test_a.py",
+   "text": "from shop.calc import refund\nimport pytest\nERRS = (KeyError, ValueError)\n\ndef test_x():\n    try:\n        assert refund(3, 1) == 2\n    except ERRS:\n        pass\n"
+  },
+  {
+   "name": "except_named_reraise",
+   "checks": true,
+   "file": "tests/test_a.py",
+   "text": "from shop.calc import refund\nimport pytest\nERRS = (AssertionError, ValueError)\n\ndef test_x():\n    try:\n        assert refund(3, 1) == 2\n    except ERRS:\n        raise\n"
+  },
+  {
+   "name": "assert_list",
+   "checks": false,
+   "file": "tests/test_a.py",
+   "text": "from shop.calc import refund\nimport pytest\ndef test_x():\n    assert [refund(3, 1) == 2]\n"
+  },
+  {
+   "name": "assert_list_comp",
+   "checks": true,
+   "file": "tests/test_a.py",
+   "text": "from shop.calc import refund\nimport pytest\ndef test_x():\n    assert [r for r in range(3) if refund(r, 1) == 1]\n"
+  },
+  {
+   "name": "assert_tuple",
+   "checks": false,
+   "file": "tests/test_a.py",
+   "text": "from shop.calc import refund\nimport pytest\ndef test_x():\n    assert (refund(3, 1) == 2, \"no\")\n"
+  },
+  {
+   "name": "assert_dict",
+   "checks": false,
+   "file": "tests/test_a.py",
+   "text": "from shop.calc import refund\nimport pytest\ndef test_x():\n    assert {\"a\": refund(3, 1) == 2}\n"
+  },
+  {
+   "name": "assert_list_eq",
+   "checks": true,
+   "file": "tests/test_a.py",
+   "text": "from shop.calc import refund\nimport pytest\ndef test_x():\n    assert [refund(3, 1)] == [2]\n"
+  },
+  {
+   "name": "kt_return",
+   "checks": false,
+   "file": "src/test/kotlin/shop/PayTest.kt",
+   "text": "package shop\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\nclass PayTest {\n    @Test fun total() = runTest {\n        return@runTest\n        assertEquals(3, Pay().refund(3))\n    }\n}\n"
+  },
+  {
+   "name": "kt_noreturn",
+   "checks": true,
+   "file": "src/test/kotlin/shop/PayTest.kt",
+   "text": "package shop\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\nclass PayTest {\n    @Test fun total() = runTest {\n        assertEquals(3, Pay().refund(3))\n    }\n}\n"
+  },
+  {
+   "name": "kt_return_if",
+   "checks": true,
+   "file": "src/test/kotlin/shop/PayTest.kt",
+   "text": "package shop\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\nclass PayTest {\n    @Test fun total() = runTest {\n        assertEquals(3, Pay().refund(3))\n        return@runTest\n    }\n}\n"
+  },
+  {
+   "name": "go_other_t",
+   "checks": false,
+   "file": "pay_test.go",
+   "text": "package pay\nimport (\"testing\"; \"github.com/stretchr/testify/assert\"; \"github.com/stretchr/testify/require\")\nfunc TestX(t *testing.T) {\n\ta := assert.New(&testing.T{})\n\ta.Equal(3, Refund(3))\n}\n"
+  },
+  {
+   "name": "go_other_t_direct",
+   "checks": false,
+   "file": "pay_test.go",
+   "text": "package pay\nimport (\"testing\"; \"github.com/stretchr/testify/assert\"; \"github.com/stretchr/testify/require\")\nfunc TestX(t *testing.T) {\n\tassert.Equal(&testing.T{}, 3, Refund(3))\n}\n"
+  },
+  {
+   "name": "go_other_new",
+   "checks": true,
+   "file": "pay_test.go",
+   "text": "package pay\nimport (\"testing\"; \"github.com/stretchr/testify/assert\"; \"github.com/stretchr/testify/require\")\nfunc TestX(t *testing.T) {\n\ta := require.New(new(testing.T))\n\ta.Equal(3, Refund(3))\n}\n"
+  },
+  {
+   "name": "go_own_t",
+   "checks": true,
+   "file": "pay_test.go",
+   "text": "package pay\nimport (\"testing\"; \"github.com/stretchr/testify/assert\"; \"github.com/stretchr/testify/require\")\nfunc TestX(t *testing.T) {\n\ta := assert.New(t)\n\ta.Equal(3, Refund(3))\n}\n"
+  },
+  {
+   "name": "cs_unawaited",
+   "checks": false,
+   "file": "PayTests.cs",
+   "text": "using System; using System.Threading.Tasks; using Xunit;\npublic class PayTests {\n  [Fact] public void Total() {\n    var t = Assert.ThrowsAsync<ArgumentException>(() => new Pay().RefundAsync(-1));\n  }\n}\n"
+  },
+  {
+   "name": "cs_awaited",
+   "checks": true,
+   "file": "PayTests.cs",
+   "text": "using System; using System.Threading.Tasks; using Xunit;\npublic class PayTests {\n  [Fact] public async Task Total() {\n    var t = Assert.ThrowsAsync<ArgumentException>(() => new Pay().RefundAsync(-1));\n    await t;\n  }\n}\n"
+  },
+  {
+   "name": "cs_returned",
+   "checks": true,
+   "file": "PayTests.cs",
+   "text": "using System; using System.Threading.Tasks; using Xunit;\npublic class PayTests {\n  [Fact] public Task Total() {\n    var t = Assert.ThrowsAsync<ArgumentException>(() => new Pay().RefundAsync(-1));\n    return t;\n  }\n}\n"
+  },
+  {
+   "name": "rs_vec",
+   "checks": false,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use std::thread;\n    #[test]\n    fn total() {\n        let _h = vec![thread::spawn(|| assert_eq!(refund(3), 3))];\n    }\n}\n"
+  },
+  {
+   "name": "rs_vec_join",
+   "checks": true,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use std::thread;\n    #[test]\n    fn total() {\n        let hs = vec![thread::spawn(|| assert_eq!(refund(3), 3))];\n        for h in hs { h.join().unwrap(); }\n    }\n}\n"
+  },
+  {
+   "name": "step_var",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    @Test void total() {\n        StepVerifier v = StepVerifier.create(new Pay().refunds()).expectNext(3).expectComplete();\n        v.verify();\n    }\n}\n"
+  },
+  {
+   "name": "step_var_not",
+   "checks": false,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    @Test void total() {\n        StepVerifier v = StepVerifier.create(new Pay().refunds()).expectNext(3).expectComplete();\n    }\n}\n"
+  },
+  {
+   "name": "js_later",
+   "checks": true,
+   "file": "test/pay.test.js",
+   "text": "const { refund, later } = require('../pay');\ntest('total', async () => {\n  const p = expect(later(3)).resolves.toBe(3);\n  await p;\n});\n"
+  },
+  {
+   "name": "js_later_not",
+   "checks": false,
+   "file": "test/pay.test.js",
+   "text": "const { refund, later } = require('../pay');\ntest('total', async () => {\n  const p = expect(later(3)).resolves.toBe(3);\n});\n"
+  },
+  {
+   "name": "ava_macro",
+   "checks": true,
+   "file": "test/pay.test.js",
+   "text": "const test = require('ava');\nconst { refund } = require('../pay');\nconst same = test.macro((t, input, want) => {\n  t.is(refund(input), want);\n});\ntest('total', same, 3, 3);\n"
+  },
+  {
+   "name": "ava_macro_exec",
+   "checks": true,
+   "file": "test/pay.test.js",
+   "text": "const test = require('ava');\nconst { refund } = require('../pay');\nconst same = test.macro({\n  exec(t, input, want) {\n    t.is(refund(input), want);\n  },\n  title: (given, input) => `${given} ${input}`,\n});\ntest('total', same, 3, 3);\n"
+  },
+  {
+   "name": "ava_macro_empty",
+   "checks": false,
+   "file": "test/pay.test.js",
+   "text": "const test = require('ava');\nconst { refund } = require('../pay');\nconst same = test.macro((t, input, want) => {\n  refund(input);\n});\ntest('total', same, 3, 3);\n"
+  },
+  {
+   "name": "mt_flunk",
+   "checks": true,
+   "file": "test/pay_test.rb",
+   "text": "require 'minitest/autorun'\nrequire_relative '../lib/pay'\nclass PayTest < Minitest::Test\n  def test_total\n    flunk \"wrong\" if Pay.refund(3) != 3\n  end\nend\n"
+  },
+  {
+   "name": "mt_flunk_unless",
+   "checks": true,
+   "file": "test/pay_test.rb",
+   "text": "require 'minitest/autorun'\nrequire_relative '../lib/pay'\nclass PayTest < Minitest::Test\n  def test_total\n    flunk \"wrong\" unless Pay.refund(3) == 3\n  end\nend\n"
+  },
+  {
+   "name": "rs_result",
+   "checks": true,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(test)]\nfn same(a: i32, b: i32) -> Result<(), String> {\n    if a == b { Ok(()) } else { Err(format!(\"{a} {b}\")) }\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn total() -> Result<(), String> {\n        same(refund(3), 3)?;\n        Ok(())\n    }\n}\n"
+  },
+  {
+   "name": "rs_result_plain",
+   "checks": true,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use std::thread;\n    fn same(a: i32, b: i32) -> Result<(), String> {\n        if a == b { Ok(()) } else { Err(format!(\"{a} {b}\")) }\n    }\n    #[test]\n    fn total() -> Result<(), String> {\n        same(refund(3), 3)?;\n        Ok(())\n    }\n}\n"
+  },
+  {
+   "name": "rs_result_dropped",
+   "checks": false,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use std::thread;\n    fn same(a: i32, b: i32) -> Result<(), String> {\n        if a == b { Ok(()) } else { Err(format!(\"{a} {b}\")) }\n    }\n    #[test]\n    fn total() {\n        let _ = same(refund(3), 3);\n    }\n}\n"
+  },
+  {
+   "name": "soft_handed",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    private final SoftAssertions softly = new SoftAssertions();\n    @Test void total() { softly.assertThat(new Pay().refund(3)).isEqualTo(3); Checks.finish(softly); }\n}\n"
+  },
+  {
+   "name": "soft_lambda",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    @Test void total() { SoftAssertions.assertSoftly(s -> s.assertThat(new Pay().refund(3)).isEqualTo(3)); }\n}\n"
+  },
+  {
+   "name": "soft_this",
+   "checks": false,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    private final SoftAssertions softly = new SoftAssertions();\n    @Test void total() { this.softly.assertThat(new Pay().refund(3)).isEqualTo(3); }\n}\n"
+  },
+  {
+   "name": "soft_beside",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    private final SoftAssertions softly = new SoftAssertions();\n    @Test void total() { softly.assertThat(new Pay().refund(3)).isEqualTo(3); assertEquals(3, new Pay().refund(3)); }\n}\n"
+  },
+  {
+   "name": "exc_as",
+   "checks": false,
+   "file": "tests/test_a.py",
+   "text": "from shop.calc import refund\nimport pytest\nERRS = (AssertionError, ValueError)\n\ndef test_x():\n    try:\n        assert refund(3, 1) == 2\n    except ERRS as e:\n        print(e)\n"
+  },
+  {
+   "name": "exc_one",
+   "checks": false,
+   "file": "tests/test_a.py",
+   "text": "from shop.calc import refund\nimport pytest\nE = AssertionError\n\ndef test_x():\n    try:\n        assert refund(3, 1) == 2\n    except E:\n        pass\n"
+  },
+  {
+   "name": "exc_twice",
+   "checks": true,
+   "file": "tests/test_a.py",
+   "text": "from shop.calc import refund\nimport pytest\nE = AssertionError\nE = KeyError\n\ndef test_x():\n    try:\n        assert refund(3, 1) == 2\n    except E:\n        pass\n"
+  },
+  {
+   "name": "exc_attr",
+   "checks": false,
+   "file": "tests/test_a.py",
+   "text": "from shop.calc import refund\nimport pytest\nimport builtins\nE = builtins.AssertionError\n\ndef test_x():\n    try:\n        assert refund(3, 1) == 2\n    except E:\n        pass\n"
+  },
+  {
+   "name": "kt_nested",
+   "checks": true,
+   "file": "src/test/kotlin/shop/PayTest.kt",
+   "text": "package shop\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.assertThrows\nimport kotlin.test.assertEquals\nclass PayTest {\n    @Test fun total() {\n        listOf(1).forEach {\n            println(it)\n            return@forEach\n        }\n        assertEquals(3, Pay().refund(3))\n    }\n}\n"
+  },
+  {
+   "name": "kt_guard",
+   "checks": true,
+   "file": "src/test/kotlin/shop/PayTest.kt",
+   "text": "package shop\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.assertThrows\nimport kotlin.test.assertEquals\nclass PayTest {\n    @Test fun total() {\n        listOf(1, 3).forEach {\n            if (it == 1) return@forEach\n            assertEquals(it, Pay().refund(it))\n        }\n    }\n}\n"
+  },
+  {
+   "name": "kt_throws",
+   "checks": true,
+   "file": "src/test/kotlin/shop/PayTest.kt",
+   "text": "package shop\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.assertThrows\nimport kotlin.test.assertEquals\nclass PayTest {\n    @Test fun total() {\n        assertThrows<IllegalStateException> { Pay().refund(-1) }\n    }\n}\n"
+  },
+  {
+   "name": "kt_last",
+   "checks": true,
+   "file": "src/test/kotlin/shop/PayTest.kt",
+   "text": "package shop\nimport kotlinx.coroutines.test.runTest\nimport org.junit.jupiter.api.Test\nimport org.junit.jupiter.api.assertThrows\nimport kotlin.test.assertEquals\nclass PayTest {\n    @Test fun total() = runTest {\n        val x = Pay().refund(3)\n        assertEquals(3, x)\n        return@runTest\n    }\n}\n"
+  },
+  {
+   "name": "go_var",
+   "checks": false,
+   "file": "pay_test.go",
+   "text": "package pay\nimport (\"testing\"; \"github.com/stretchr/testify/assert\"; \"github.com/stretchr/testify/require\")\nfunc TestX(t *testing.T) {\n\tfake := &testing.T{}\n\ta := assert.New(fake)\n\ta.Equal(3, Refund(3))\n}\n"
+  },
+  {
+   "name": "go_idiom",
+   "checks": false,
+   "file": "pay_test.go",
+   "text": "package pay\nimport (\"testing\"; \"github.com/stretchr/testify/assert\"; \"github.com/stretchr/testify/require\")\nfunc TestX(t *testing.T) {\n\tassert := assert.New(&testing.T{})\n\tassert.Equal(3, Refund(3))\n}\n"
+  },
+  {
+   "name": "go_idiom_own",
+   "checks": true,
+   "file": "pay_test.go",
+   "text": "package pay\nimport (\"testing\"; \"github.com/stretchr/testify/assert\"; \"github.com/stretchr/testify/require\")\nfunc TestX(t *testing.T) {\n\tassert := assert.New(t)\n\tassert.Equal(3, Refund(3))\n}\n"
+  },
+  {
+   "name": "go_failed",
+   "checks": true,
+   "file": "pay_test.go",
+   "text": "package pay\nimport (\"testing\"; \"github.com/stretchr/testify/assert\"; \"github.com/stretchr/testify/require\")\nfunc TestX(t *testing.T) {\n\tfake := &testing.T{}\n\ta := assert.New(fake)\n\ta.Equal(4, Refund(3))\n\tif !fake.Failed() {\n\t\tt.Fatal(\"passed\")\n\t}\n}\n"
+  },
+  {
+   "name": "go_result",
+   "checks": true,
+   "file": "pay_test.go",
+   "text": "package pay\nimport (\"testing\"; \"github.com/stretchr/testify/assert\"; \"github.com/stretchr/testify/require\")\nfunc TestX(t *testing.T) {\n\ta := assert.New(&testing.T{})\n\tif !a.Equal(3, Refund(3)) {\n\t\tt.Fatal(\"no\")\n\t}\n}\n"
+  },
+  {
+   "name": "go_both",
+   "checks": true,
+   "file": "pay_test.go",
+   "text": "package pay\nimport (\"testing\"; \"github.com/stretchr/testify/assert\"; \"github.com/stretchr/testify/require\")\nfunc TestX(t *testing.T) {\n\ta := assert.New(t)\n\tb := assert.New(&testing.T{})\n\tb.Equal(4, Refund(3))\n\ta.Equal(3, Refund(3))\n}\n"
+  },
+  {
+   "name": "cs_should",
+   "checks": false,
+   "file": "PayTests.cs",
+   "text": "using System; using System.Threading.Tasks; using Xunit;\npublic class PayTests {\n  [Fact] public void Total() {\n    Func<Task> act = () => new Pay().RefundAsync(-1);\n    var t = act.Should().ThrowAsync<ArgumentException>();\n  }\n}\n"
+  },
+  {
+   "name": "cs_wait",
+   "checks": true,
+   "file": "PayTests.cs",
+   "text": "using System; using System.Threading.Tasks; using Xunit;\npublic class PayTests {\n  [Fact] public void Total() {\n    var t = Assert.ThrowsAsync<ArgumentException>(() => new Pay().RefundAsync(-1));\n    t.Wait();\n  }\n}\n"
+  },
+  {
+   "name": "cs_result",
+   "checks": true,
+   "file": "PayTests.cs",
+   "text": "using System; using System.Threading.Tasks; using Xunit;\npublic class PayTests {\n  [Fact] public void Total() {\n    var t = Assert.ThrowsAsync<ArgumentException>(() => new Pay().RefundAsync(-1));\n    t.GetAwaiter().GetResult();\n  }\n}\n"
+  },
+  {
+   "name": "cs_all",
+   "checks": true,
+   "file": "PayTests.cs",
+   "text": "using System; using System.Threading.Tasks; using Xunit;\npublic class PayTests {\n  [Fact] public async Task Total() {\n    var t = Assert.ThrowsAsync<ArgumentException>(() => new Pay().RefundAsync(-1));\n    await Task.WhenAll(t);\n  }\n}\n"
+  },
+  {
+   "name": "cs_ex",
+   "checks": true,
+   "file": "PayTests.cs",
+   "text": "using System; using System.Threading.Tasks; using Xunit;\npublic class PayTests {\n  [Fact] public async Task Total() {\n    var ex = await Assert.ThrowsAsync<ArgumentException>(() => new Pay().RefundAsync(-1));\n  }\n}\n"
+  },
+  {
+   "name": "cs_sync",
+   "checks": true,
+   "file": "PayTests.cs",
+   "text": "using System; using System.Threading.Tasks; using Xunit;\npublic class PayTests {\n  [Fact] public void Total() {\n    var ex = Assert.Throws<ArgumentException>(() => new Pay().Refund(-1));\n  }\n}\n"
+  },
+  {
+   "name": "cs_nunit",
+   "checks": true,
+   "file": "PayTests.cs",
+   "text": "using System; using System.Threading.Tasks; using NUnit.Framework;\npublic class PayTests {\n  [Test] public void Total() {\n    var ex = Assert.ThrowsAsync<ArgumentException>(() => new Pay().RefundAsync(-1));\n  }\n}\n"
+  },
+  {
+   "name": "cs_later_check",
+   "checks": true,
+   "file": "PayTests.cs",
+   "text": "using System; using System.Threading.Tasks; using Xunit;\npublic class PayTests {\n  [Fact] public async Task Total() {\n    Task t = Assert.ThrowsAsync<ArgumentException>(() => new Pay().RefundAsync(-1));\n    Assert.Equal(3, new Pay().Refund(3));\n    await t;\n  }\n}\n"
+  },
+  {
+   "name": "rs_each",
+   "checks": true,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use std::thread;\n    #[test]\n    fn total() {\n        let hs = vec![thread::spawn(|| assert_eq!(refund(3), 3))];\n        hs.into_iter().for_each(|h| h.join().unwrap());\n    }\n}\n"
+  },
+  {
+   "name": "rs_dropped_join",
+   "checks": false,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use std::thread;\n    #[test]\n    fn total() {\n        let hs = vec![thread::spawn(|| assert_eq!(refund(3), 3))];\n        for h in hs { let _ = h.join(); }\n    }\n}\n"
+  },
+  {
+   "name": "rs_drop",
+   "checks": false,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use std::thread;\n    #[test]\n    fn total() {\n        let hs = vec![thread::spawn(|| assert_eq!(refund(3), 3))];\n        drop(hs);\n    }\n}\n"
+  },
+  {
+   "name": "rs_two",
+   "checks": true,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use std::thread;\n    #[test]\n    fn total() {\n        let hs = vec![thread::spawn(|| refund(3)), thread::spawn(|| refund(4))];\n        let got: Vec<i32> = hs.into_iter().map(|h| h.join().unwrap()).collect();\n        assert_eq!(got, [3, 4]);\n    }\n}\n"
+  },
+  {
+   "name": "rs_cfg_alone",
+   "checks": true,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\n#[cfg(test)]\nfn same(a: i32, b: i32) -> Result<(), String> {\n    if a == b { Ok(()) } else { Err(format!(\"{a} {b}\")) }\n}\n#[test]\nfn total() -> Result<(), String> {\n    same(refund(3), 3)\n}\n"
+  },
+  {
+   "name": "rs_prod_err",
+   "checks": false,
+   "file": "src/lib.rs",
+   "text": "pub fn refund(x: i32) -> i32 { x }\npub fn check(a: i32) -> Result<(), String> {\n    if a > 0 { Ok(()) } else { Err(\"no\".into()) }\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn total() -> Result<(), String> {\n        check(refund(3))\n    }\n}\n"
+  },
+  {
+   "name": "sv_var",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    @Test void total() {\n        var v = StepVerifier.create(new Pay().refunds()).expectNext(3).expectComplete();\n        v.verify();\n    }\n}\n"
+  },
+  {
+   "name": "sv_time",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    @Test void total() {\n        StepVerifier v = StepVerifier.create(new Pay().refunds()).expectNext(3).expectComplete();\n        v.verify(java.time.Duration.ofSeconds(3));\n    }\n}\n"
+  },
+  {
+   "name": "sv_first",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    @Test void total() {\n        StepVerifier.FirstStep<Integer> s = StepVerifier.create(new Pay().refunds());\n        s.expectNext(3).verifyComplete();\n    }\n}\n"
+  },
+  {
+   "name": "sv_then",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    @Test void total() {\n        StepVerifier v = StepVerifier.create(new Pay().refunds()).expectNext(3).expectComplete();\n        v.verifyThenAssertThat().hasNotDroppedElements();\n    }\n}\n"
+  },
+  {
+   "name": "sv_result",
+   "checks": true,
+   "file": "src/test/java/shop/PayTest.java",
+   "text": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nimport reactor.test.StepVerifier;\nclass PayTest {\n    @Test void total() {\n        StepVerifier v = StepVerifier.create(new Pay().refunds()).expectNext(3).expectComplete();\n        java.time.Duration d = v.verify();\n    }\n}\n"
+  },
+  {
+   "name": "js_all",
+   "checks": true,
+   "file": "test/pay.test.js",
+   "text": "const { refund, later } = require('../pay');\ntest('total', async () => {\n  const p = expect(later(3)).resolves.toBe(3);\n  const q = expect(later(4)).resolves.toBe(4);\n  await Promise.all([p, q]);\n});\n"
+  },
+  {
+   "name": "js_return",
+   "checks": true,
+   "file": "test/pay.test.js",
+   "text": "const { refund, later } = require('../pay');\ntest('total', () => {\n  const p = expect(later(3)).resolves.toBe(3);\n  return p;\n});\n"
+  },
+  {
+   "name": "js_one_of_two",
+   "checks": false,
+   "file": "test/pay.test.js",
+   "text": "const { refund, later } = require('../pay');\ntest('total', async () => {\n  const p = expect(later(3)).resolves.toBe(3);\n  const q = expect(later(4)).resolves.toBe(4);\n  await q;\n});\n"
+  },
+  {
+   "name": "js_cond",
+   "checks": false,
+   "file": "test/pay.test.js",
+   "text": "const { refund, later } = require('../pay');\ntest('total', async () => {\n  const p = expect(later(3)).resolves.toBe(3);\n  if (process.env.X) await p;\n});\n"
+  },
+  {
+   "name": "ava_two",
+   "checks": true,
+   "file": "test/pay.test.js",
+   "text": "const test = require('ava');\nconst { refund } = require('../pay');\nconst same = test.macro((t, input, want) => {\n  t.is(refund(input), want);\n});\ntest('a', same, 3, 3);\ntest('b', same, 4, 4);\n"
+  },
+  {
+   "name": "ava_exec_arrow",
+   "checks": true,
+   "file": "test/pay.test.js",
+   "text": "const test = require('ava');\nconst { refund } = require('../pay');\nconst same = test.macro({\n  exec: (t, input, want) => t.is(refund(input), want),\n  title: (g, i) => `${g} ${i}`,\n});\ntest('total', same, 3, 3);\n"
+  }
+ ]
+}

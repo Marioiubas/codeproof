@@ -2,9 +2,9 @@
 //! (CP-82).
 //!
 //! Each test holds a table: the text of a test, and what the report says of it.
-//! Every test of a table was run with pytest 9 on Python 3.13 (`BROKEN` below
-//! says how): those that are `Quiet` fail when the code is broken, the others
-//! pass all the same.
+//! Every test of a table was run with pytest 9 on Python 3.13 , with
+//! the code as it is and with broken code: those that are `Quiet` fail on the
+//! broken code, the others pass all the same.
 
 use Want::{Is, Quiet};
 use serde_json::Value;
