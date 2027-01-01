@@ -192,6 +192,7 @@ pub fn calibrate(
     let mut queue = Vec::new();
     let mut human_pairs = Vec::new();
     let mut unjudged = 0usize;
+    let mut unlabelled = Vec::new();
     for (id, labels) in &by_human {
         let hl: Vec<String> = labels.iter().map(|(_, l)| l.clone()).collect();
         if labels.len() >= 2 {
@@ -217,10 +218,22 @@ pub fn calibrate(
                     });
                 }
             }
-            (Some(_), None) => unjudged += 1,
+            (Some(m), None) => {
+                unjudged += 1;
+                unlabelled.push((String::new(), m.clone()));
+            }
         }
     }
-    let kappa = cohen_kappa(&pairs);
+    // An item that the judge gave no label is one it did not agree on: left
+    // out, a judge that fails on the hard items looks better than it is.
+    let labelled_kappa = cohen_kappa(&pairs);
+    let kappa = match labelled_kappa {
+        Some(k) if unjudged > 0 => {
+            let all = pairs.iter().cloned().chain(unlabelled);
+            cohen_kappa(&all.collect::<Vec<_>>()).map(|a| a.min(k))
+        }
+        k => k,
+    };
     let min_n = cfg.min_calibration_n.unwrap_or(DEFAULT_MIN_CALIBRATION_N);
     let human_classes: std::collections::BTreeSet<&str> =
         pairs.iter().map(|(_, h)| h.as_str()).collect();
@@ -347,7 +360,10 @@ pub fn calibrate(
 
     if unjudged > 0 {
         cal = cal.reason(format!(
-            "{unjudged} item(s) that people labelled have no label of the judge: the agreement is of the others only, and a judge that failed on hard items looks better than it is"
+            "{unjudged} item(s) that people labelled have no label of the judge and count as not agreed{}",
+            labelled_kappa
+                .map(|k| format!(" (κ={k:.3} without them)"))
+                .unwrap_or_default()
         ));
     }
 

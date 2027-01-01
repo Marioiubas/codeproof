@@ -23,6 +23,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use tree_sitter::Node;
 
+use super::subtest_handed::Starters;
+
+pub(crate) use super::subtest_handed::Handed;
+
 /// A requirement that a tag in the body of a test gives to its subtests.
 #[derive(Debug, Clone)]
 pub(crate) struct Focus {
@@ -55,6 +59,8 @@ pub(crate) enum Row {
     /// The tag is on a fuzz target of Go's, on this line, which checks nothing
     /// without an input; and whether it surely has one.
     Inputs(usize, bool),
+    /// The tag is on a line that leaves it to a function to start the subtest.
+    Handed(Arc<Handed>),
     #[default]
     Unknown,
 }
@@ -141,10 +147,21 @@ struct Mark {
     span: Span,
 }
 
+/// A tag that may be about a subtest which another function starts.
+struct HandedMark {
+    test: usize,
+    line: usize,
+    ids: Vec<String>,
+    written: Arc<Vec<Path>>,
+    calls: super::subtest_handed::Calls,
+}
+
 /// The tags of a file, and what is needed to judge their subtests.
 #[derive(Default)]
 struct Marked<'s> {
     marks: Vec<Mark>,
+    /// The tags on a line that calls something, and has no subtest itself.
+    handed: Vec<HandedMark>,
     /// The bodies of the subtests of the file.
     bodies: Vec<Body<'s>>,
     file: FileCode<'s>,
@@ -231,15 +248,25 @@ pub(crate) fn read(
             rows.entry(tests[f.test].file.as_str()).or_default().push(i);
         }
     }
+    // One of these can call a function of another that starts subtests.
+    let mut with_some: Vec<Language> = Vec::new();
+    for f in files {
+        if !with_some.contains(&f.language) && starts_subtests(f.language, &f.source) {
+            with_some.push(f.language);
+        }
+    }
+    let related = super::subtest_handed::related;
     let open: Vec<(usize, &ScannedFile, &Vec<usize>)> = files
         .iter()
         .enumerate()
         .filter(|(_, f)| {
-            has_subtests(f.language, &f.source) || rows.contains_key(f.rel_path.as_str())
+            with_some.iter().any(|l| related(*l, f.language))
+                || rows.contains_key(f.rel_path.as_str())
         })
         .filter_map(|(i, f)| Some((i, f, by_file.get(f.rel_path.as_str())?)))
         .collect();
-    let found = super::par_map(&open, jobs, |(_, f, of)| of_file(f, tests, of));
+    let mut found = super::par_map(&open, jobs, |(_, f, of)| of_file(f, tests, of));
+    out.extend(handed(files, &open, &mut found));
     let with: Vec<(usize, &ScannedFile)> = open
         .iter()
         .zip(&found)
@@ -375,8 +402,51 @@ pub(crate) fn read(
     out
 }
 
-/// Whether a file can have subtests: a look at its text, before it is parsed.
-fn has_subtests(language: Language, source: &str) -> bool {
+/// The tags that are about a subtest which another function starts.
+fn handed(
+    files: &[ScannedFile],
+    open: &[(usize, &ScannedFile, &Vec<usize>)],
+    found: &mut [Marked<'_>],
+) -> Vec<Focus> {
+    let mut out = Vec::new();
+    let mut starters: Vec<(Language, Starters)> = Vec::new();
+    let of_language = |language: Language| -> BTreeSet<usize> {
+        let own = open.iter().zip(&*found);
+        own.filter(|((_, f, _), m)| f.language == language && !m.handed.is_empty())
+            .map(|((i, ..), _)| *i)
+            .collect()
+    };
+    for (_, f, _) in open {
+        if !starters.iter().any(|(l, _)| *l == f.language) {
+            let own = of_language(f.language);
+            if !own.is_empty() {
+                starters.push((f.language, Starters::read(files, f.language, &own)));
+            }
+        }
+    }
+    for ((i, f, _), marked) in open.iter().zip(found) {
+        let Some((_, starters)) = starters.iter().find(|(l, _)| *l == f.language) else {
+            continue;
+        };
+        for m in marked.handed.drain(..) {
+            let Some(of) = starters.handed(files, *i, m.line, &m.calls) else {
+                continue;
+            };
+            let row = Row::Handed(Arc::new(of));
+            out.extend(m.ids.into_iter().map(|id| Focus {
+                test: m.test,
+                id,
+                of: Arc::new([]),
+                row: row.clone(),
+                written: m.written.clone(),
+            }));
+        }
+    }
+    out
+}
+
+/// Whether a text can have subtests: a look at it, before it is parsed.
+pub(super) fn starts_subtests(language: Language, source: &str) -> bool {
     let any = |words: &[&str]| words.iter().any(|w| source.contains(w));
     match language {
         Language::Go => any(&[".Run("]),
@@ -428,10 +498,28 @@ fn of_file<'s>(file: &'s ScannedFile, tests: &[TestCase], of_tests: &[usize]) ->
         let mine = known
             .entry(t)
             .or_insert_with(|| of_test(&subtests, first, last));
+        let node = nodes.get(&row).copied();
+        if let Some(n) = node
+            && let Some(whole) = function_around(n, first)
+            && let Some(calls) = super::subtest_handed::calls(
+                file.language,
+                n,
+                table_around(n, source),
+                whole,
+                source,
+            )
+        {
+            out.handed.push(HandedMark {
+                test: of_tests[t],
+                line: row + 1,
+                ids: ids.clone(),
+                written: mine.written.clone(),
+                calls,
+            });
+        }
         if mine.all.is_empty() {
             continue;
         }
-        let node = nodes.get(&row).copied();
         let at = Asked {
             subtests: &subtests,
             all: mine.all.clone(),
@@ -465,6 +553,15 @@ fn of_file<'s>(file: &'s ScannedFile, tests: &[TestCase], of_tests: &[usize]) ->
     }
     out.bodies = subtests.into_iter().map(|s| s.body).collect();
     out
+}
+
+/// What holds `n` and starts on `row`, or below it: its test.
+fn function_around(n: Node<'_>, row: usize) -> Option<Node<'_>> {
+    let mut at = n;
+    while let Some(p) = at.parent().filter(|p| p.start_position().row >= row) {
+        at = p;
+    }
+    (at.id() != n.id()).then_some(at)
 }
 
 fn of_test(subtests: &[Found<'_>], first: usize, last: usize) -> OfTest {
@@ -1078,7 +1175,7 @@ fn lists_what_it_is_given(args: Node<'_>, source: &str) -> bool {
 }
 
 /// The variable that holds a table.
-fn table_name<'s>(table: Node<'_>, source: &'s str) -> Option<&'s str> {
+pub(super) fn table_name<'s>(table: Node<'_>, source: &'s str) -> Option<&'s str> {
     let mut at = table.parent();
     while let Some(p) = at {
         // `List.of(…)` has a name of its own.
@@ -1114,7 +1211,7 @@ fn table_name<'s>(table: Node<'_>, source: &'s str) -> Option<&'s str> {
 
 /// From where the statement of a function's body starts that runs the
 /// subtest at `span`, to the subtest; `near` is in the same function.
-fn statement_around(near: Node<'_>, span: Span, source: &str) -> Option<Span> {
+pub(super) fn statement_around(near: Node<'_>, span: Span, source: &str) -> Option<Span> {
     // Up to the block that holds both, and down to its statement.
     let mut at = Some(near);
     while let Some(p) = at {

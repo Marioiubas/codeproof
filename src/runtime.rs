@@ -475,8 +475,9 @@ fn collect_node_per_test_v8_coverage(
                     Some("js" | "mjs" | "cjs" | "ts" | "mts")
                 )
         })
-        .take(MAX_PER_TEST_RUNS)
         .collect();
+    let all = node_tests.len();
+    let node_tests: Vec<&TestCase> = node_tests.into_iter().take(MAX_PER_TEST_RUNS).collect();
 
     if node_tests.is_empty() {
         anyhow::bail!(
@@ -626,6 +627,11 @@ fn collect_node_per_test_v8_coverage(
     if !not_run.is_empty() {
         summary.limitations.push(nothing_measured);
     }
+    if all > MAX_PER_TEST_RUNS {
+        summary.limitations.push(format!(
+            "Each test is run on its own to measure it, and only the first {MAX_PER_TEST_RUNS} of {all} were: nothing was measured for the others. `[project].coverage_command` can measure them"
+        ));
+    }
 
     Ok(LoadedRuntimeCoverage {
         summary,
@@ -677,18 +683,21 @@ fn load_coverage_from(
     Ok(loaded)
 }
 
-/// Leaves out the lines a report says were run beyond the last one of a file:
-/// they are of another file, or of another version of it. Such lines that
-/// were *not* run still count, so a report never gets better by being old.
+/// Leaves out the lines a report says were run beyond the last one of a file,
+/// or in one that is not there: they are of another file, or of another
+/// version of it. Such lines that were *not* run still count, so a report
+/// never gets better by being old.
 fn drop_lines_past_the_end(root: &Path, summary: &mut RuntimeEvidenceSummary) {
-    let mut dropped = Vec::new();
+    let (mut dropped, mut gone) = (Vec::new(), Vec::new());
     for f in &mut summary.files {
         let past = |l: &[usize], last: usize| l.iter().filter(|l| **l > last).count();
-        let Ok(source) = crate::analyzer::read_source_lossy(&root.join(&f.file)) else {
-            continue;
+        let path = root.join(&f.file);
+        let last = match crate::analyzer::read_source_lossy(&path) {
+            // The empty line after the last line break counts for some tools.
+            Ok(source) => source.split('\n').count(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(_) => continue,
         };
-        // The empty line after the last line break counts for some tools.
-        let last = source.split('\n').count();
         let (run, missed) = (past(&f.executed_lines, last), past(&f.missed_lines, last));
         if run + missed == 0 {
             continue;
@@ -696,9 +705,15 @@ fn drop_lines_past_the_end(root: &Path, summary: &mut RuntimeEvidenceSummary) {
         f.executed_lines.retain(|l| *l <= last);
         f.lines_executed = f.executed_lines.len();
         f.lines_instrumented = f.executed_lines.len() + f.missed_lines.len();
-        dropped.push(format!("{} ({run} run, {missed} missed)", f.file));
+        let named = format!("{} ({run} run, {missed} missed)", f.file);
+        if last == 0 {
+            f.branches_executed = 0;
+            gone.push(named);
+        } else {
+            dropped.push(named);
+        }
     }
-    if dropped.is_empty() {
+    if dropped.is_empty() && gone.is_empty() {
         return;
     }
     let mut again = finalize_runtime_summary(
@@ -708,10 +723,18 @@ fn drop_lines_past_the_end(root: &Path, summary: &mut RuntimeEvidenceSummary) {
         std::mem::take(&mut summary.files),
         std::mem::take(&mut summary.limitations),
     );
-    again.limitations.push(format!(
-        "The report has lines past the end of a file, so it may be of another version of it; those it calls run are not counted: {}.",
-        dropped.join(", ")
-    ));
+    if !dropped.is_empty() {
+        again.limitations.push(format!(
+            "The report has lines past the end of a file, so it may be of another version of it; those it calls run are not counted: {}.",
+            dropped.join(", ")
+        ));
+    }
+    if !gone.is_empty() {
+        again.limitations.push(format!(
+            "The report has files that are not there; the lines of them that it calls run are not counted: {}.",
+            gone.join(", ")
+        ));
+    }
     *summary = again;
 }
 
@@ -1165,10 +1188,11 @@ fn parse_per_test_json(
             let executed_lines: Vec<usize> = agg.exec.into_iter().collect();
             let missed_lines: Vec<usize> = agg.missed.into_iter().collect();
             let lines_executed = executed_lines.len();
+            // A total that is less than what is listed is no total of it.
             let lines_instrumented = agg
                 .instrumented_override
-                .unwrap_or(lines_executed + missed_lines.len())
-                .max(lines_executed);
+                .unwrap_or(0)
+                .max(lines_executed + missed_lines.len());
             FileCoverage {
                 file,
                 lines_instrumented,
@@ -1316,11 +1340,8 @@ pub fn parse_lcov(
                     missed_lines.push(*ln);
                 }
             }
-            let lines_instrumented = if !m.da.is_empty() {
-                m.da.len()
-            } else {
-                m.lf_sum.unwrap_or(0)
-            };
+            // `LF:` counts lines that are not listed, too.
+            let lines_instrumented = m.da.len().max(m.lf_sum.unwrap_or(0));
             // `LH:` without a line that was hit is a claim, not a measurement.
             let lines_executed = executed_lines.len();
 

@@ -4574,6 +4574,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         crate::analyzer::inert::Reach::new(tests, source, super::assertion::Family::Python, &own);
     let reach =
         crate::analyzer::inert::Reach::new(bodies, source, super::assertion::Family::Python, &own);
+    let lost = crate::analyzer::pools::lost(root, source);
     let mut called_plainly = BTreeSet::new();
     let mut judged = BTreeMap::new();
     let module = super::py_base_tests::Module::new(root, source);
@@ -4674,8 +4675,11 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                                 }
                             }
                             let family = super::assertion::Family::Python;
-                            let given = super::references::given(c, source, family);
-                            gives.extend(given.into_iter().map(|r| (r.name, r.to, r.nth)));
+                            // What fails in it, nobody hears of.
+                            if !lost.contains(&(c.start_byte(), c.end_byte())) {
+                                let given = super::references::given(c, source, family);
+                                gives.extend(given.into_iter().map(|r| (r.name, r.to, r.nth)));
+                            }
                             if let Some(f) = c.child_by_field_name("function") {
                                 by_itself |= imported.contains(node_text(f, source).trim());
                                 asserts |= imported.contains(node_text(f, source).trim());

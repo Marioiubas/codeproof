@@ -581,16 +581,18 @@ fn semantic_check(
     let unusable = corpus.len() - corpus_n.len();
     c = c.measure("unusable_corpus_vectors", unusable as f64);
 
-    let mut by_id: BTreeMap<String, &Embedding> = BTreeMap::new();
+    // All that an id has: which of several is the item's is not known.
+    let mut by_id: BTreeMap<String, Vec<&Embedding>> = BTreeMap::new();
     let mut dup_vectors = 0usize;
+    let mut nameless = 0usize;
     for e in &item_vecs {
         match &e.id {
             Some(id) => {
-                if by_id.insert(id.clone(), e).is_some() {
-                    dup_vectors += 1;
-                }
+                let of = by_id.entry(id.clone()).or_default();
+                dup_vectors += usize::from(!of.is_empty());
+                of.push(e);
             }
-            None => dup_vectors += 1,
+            None => nameless += 1,
         }
     }
     let mut missing = 0usize;
@@ -604,27 +606,34 @@ fn semantic_check(
             missing += 1;
             continue;
         };
-        let Some(e) = by_id.get(&id) else {
+        let Some(all) = by_id.get(&id) else {
             missing += 1;
             continue;
         };
         matched_ids.insert(id.clone());
-        match &e.text_sha256 {
-            Some(d) if *d != sha256_hex(item_text(item).as_bytes()) => {
-                stale += 1;
-                continue;
-            }
-            Some(_) => {}
-            None => unbound += 1,
+        let text = sha256_hex(item_text(item).as_bytes());
+        let own = all
+            .iter()
+            .filter(|e| e.text_sha256.as_ref().is_none_or(|d| *d == text));
+        let own: Vec<&&Embedding> = own.collect();
+        if own.is_empty() {
+            stale += 1;
+            continue;
         }
-        let Some(v) = normalised(&e.vector) else {
+        unbound += own.iter().filter(|e| e.text_sha256.is_none()).count();
+        let vectors: Vec<Vec<f64>> = own.iter().filter_map(|e| normalised(&e.vector)).collect();
+        if vectors.len() < own.len() {
             missing += 1;
             continue;
-        };
-        let (best, best_id) = corpus_n
-            .iter()
-            .map(|(cid, cv)| (v.iter().zip(cv).map(|(a, b)| a * b).sum::<f64>(), *cid))
-            .fold(
+        }
+        let near = vectors.iter().flat_map(|v| {
+            corpus_n.iter().map(move |(cid, cv)| {
+                let same = v.iter().zip(cv).map(|(a, b)| a * b).sum::<f64>();
+                (same, *cid)
+            })
+        });
+        let (best, best_id) =
+            near.fold(
                 (f64::NEG_INFINITY, None),
                 |acc, x| if x.0 > acc.0 { x } else { acc },
             );
@@ -651,7 +660,12 @@ fn semantic_check(
     }
     if dup_vectors > 0 {
         c = c.reason(format!(
-            "{dup_vectors} item vector(s) repeat an id or have none and were ignored"
+            "{dup_vectors} item vector(s) repeat an id: all of an item's were compared, and the closest counts"
+        ));
+    }
+    if nameless > 0 {
+        c = c.reason(format!(
+            "{nameless} item vector(s) have no id and were ignored"
         ));
     }
     if extra > 0 {

@@ -1,7 +1,7 @@
 //! What the results say of the subtests that a tag is about.
 
 use super::{Outcome, Own, Seen, is_subtest, is_unknown_subtest, squeeze};
-use crate::analyzer::subtests::{Checks, Focus, Path, Row, Subtest, Unread, go_name};
+use crate::analyzer::subtests::{Checks, Focus, Handed, Path, Row, Subtest, Unread, go_name};
 use crate::analyzer::table_rows::{Case, Table, last_parts, words};
 use crate::language::Language;
 use crate::model::TestCase;
@@ -468,6 +468,7 @@ pub(super) fn judge(
         });
         let said = match (&f.row, unchecked(f)) {
             (Row::Inputs(line, seeded), _) => says_of_inputs((*line, *seeded), known),
+            (Row::Handed(of), _) => says_of_handed(of, known, language == Some(Language::Go)),
             (_, Some(why)) => Some((Observation::Ambiguous, why)),
             (_, None) => says(f, known, language),
         };
@@ -498,6 +499,69 @@ fn says_of_inputs((line, seeded): (usize, bool), of: &Children) -> Option<(Obser
         ),
         (false, _) => (Observation::Ambiguous, no_input(line)),
     })
+}
+
+/// What the results say of a subtest that is started by the function which the
+/// line of a tag calls. Only those can be it that the test does not write
+/// itself.
+fn says_of_handed(of: &Handed, all: &Children, go: bool) -> Option<(Observation, String)> {
+    let line = of.line;
+    let others = || all.of.iter().zip(&all.written).filter(|(_, own)| !**own);
+    let ran = |c: &Reported| c.outcome == Outcome::Passed && !c.hollow;
+    let is_called = |c: &Reported| {
+        let path = if go {
+            without_numbers(&c.path)
+        } else {
+            c.path.clone()
+        };
+        of.names.iter().any(|name| {
+            let name = reported_as(name, go);
+            let near = letters(&name);
+            path.split(SEP)
+                .any(|p| p == name || !near.is_empty() && letters(p) == near)
+        })
+    };
+    let named: Vec<&Reported> = others().map(|(c, _)| c).filter(|c| is_called(c)).collect();
+    let advice = "Start the subtest in the test itself, or make it a test of its own";
+    if !named.is_empty() {
+        let count = named.iter().filter(|c| ran(c)).count();
+        return match count {
+            0 => Some((
+                Observation::Ignored,
+                format!(
+                    "the subtest `{}` that is started from line {line}, which the tag is about, did not run",
+                    crate::exec::redact_secrets(&named[0].path)
+                ),
+            )),
+            _ if count == named.len() => None,
+            _ => Some((
+                Observation::Ambiguous,
+                format!(
+                    "the results name several subtests that line {line}, which the tag is about, can have started, and not all of them ran. {advice}"
+                ),
+            )),
+        };
+    }
+    let unclear = |what: &str| {
+        let why = format!(
+            "line {line}, which the tag is about, leaves it to a function to start the subtest, and {what}. {advice}"
+        );
+        Some((Observation::Ambiguous, why))
+    };
+    if let Some((c, _)) = others().find(|(c, _)| !ran(c)) {
+        return unclear(&format!(
+            "the subtest `{}`, which can be that one, did not run",
+            crate::exec::redact_secrets(&c.path)
+        ));
+    }
+    if others().next().is_some() {
+        return None;
+    }
+    match all.all {
+        true if of.surely => unclear("the results name none that it can have started"),
+        false if of.may_skip => unclear("the results do not say whether it ran"),
+        _ => None,
+    }
 }
 
 fn no_input(line: usize) -> String {
@@ -924,7 +988,7 @@ fn says(
         Row::Named(name) if go && name.is_empty() => (NAMELESS, vec![""]),
         Row::Named(name) => (&**name, vec![&**name]),
         Row::Has(names) => ("", names.iter().map(String::as_str).collect()),
-        Row::Case(_) | Row::Inputs(..) | Row::Unknown => ("", Vec::new()),
+        Row::Case(_) | Row::Inputs(..) | Row::Handed(_) | Row::Unknown => ("", Vec::new()),
     };
     for s in checked() {
         for text in &names {

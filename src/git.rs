@@ -3,9 +3,10 @@
 //! The repository under verification controls its own `.git/config` and
 //! `.gitattributes`. Running plain `git status` or `git diff` there can execute
 //! repository-chosen commands: `core.fsmonitor`, clean/smudge/process filter
-//! drivers, external diff and textconv drivers, hooks, and lazy-fetch remote
-//! helpers. Every git call CodeProof makes goes through [`hardened_git`], which
-//! neutralises each of those before git runs.
+//! drivers, external diff and textconv drivers, hooks, lazy-fetch remote
+//! helpers, and the program that checks signatures. Every git call CodeProof
+//! makes goes through [`hardened_git`], which neutralises each of those before
+//! git runs.
 //!
 //! A submodule has a configuration of its own, and `git status` or `git diff`
 //! in the superproject starts another git inside it that inherits none of the
@@ -32,6 +33,9 @@ const BASE_OVERRIDES: &[&str] = &[
     "diff.external=",
     "core.quotePath=false",
     "diff.ignoreSubmodules=dirty",
+    // `git log` checks signatures with the program that `gpg.program` names
+    // (1.0.0-rc.15).
+    "log.showSignature=false",
 ];
 
 /// Required on every `git status` and `git diff`: keeps git from starting
