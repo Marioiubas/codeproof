@@ -1,7 +1,7 @@
 # CodeProof for GitLab CI. Include it from .gitlab-ci.yml:
 #
 #   include:
-#     - remote: https://raw.githubusercontent.com/Marioiubas/codeproof/v1.0.0-rc.14/integrations/gitlab/codeproof.gitlab-ci.yml
+#     - remote: https://raw.githubusercontent.com/Marioiubas/codeproof/v1.0.0-rc.15/integrations/gitlab/codeproof.gitlab-ci.yml
 #
 # and set CODEPROOF_VERSION to the release you pin. The scan job reports
 # findings as a Code Quality report (shown in merge requests) and fails on
@@ -17,7 +17,7 @@
 # back: rebase such a branch first.
 
 variables:
-  CODEPROOF_VERSION: "v1.0.0-rc.14"
+  CODEPROOF_VERSION: "v1.0.0-rc.15"
   CODEPROOF_FAIL_ON: "high"
   CODEPROOF_VERIFY: "false"
 

@@ -1613,6 +1613,17 @@ fn decide_inner(
                 few(&changed)
             ));
         }
+        // And what a runner loads by itself can report what it likes.
+        let open = opts.changed_paths.iter().flatten();
+        let open = open.map(|p| p.trim_start_matches("./"));
+        let open = open.filter(|p| !protection.protected_changes.iter().any(|c| c == p));
+        let open = super::runner_files::among(&open.collect::<Vec<_>>());
+        if !open.is_empty() {
+            warnings.push(format!(
+                "the change touches {}, which a test runner or a build tool loads by itself and which can change what the tests report, and no path of `[protect]` covers it: review it, and add what your runner loads to `[protect] paths` (docs/EVIDENCE_INTEGRITY.md, \"What to protect\")",
+                few(&open)
+            ));
+        }
     }
     // Nor may what a strict gate refuses pass through a remediation, where the
     // policy asks for one.

@@ -126,13 +126,15 @@ The same holds for the files that configure the runner. `**/` before a name cove
 | pytest | `**/conftest.py`, `**/pytest.ini`, `**/.pytest.ini`, `**/pytest.toml`, `**/.pytest.toml`, `**/pyproject.toml`, `**/tox.ini`, `**/setup.cfg`, `**/pytest.py`, `**/*.egg-info/**`, `**/tests/__init__.py` (and that of a test directory with another name) |
 | unittest | `**/unittest.py`, `**/tests/__init__.py` (likewise) |
 | Node | `**/package.json`, `**/.npmrc`, `**/.mocharc.*`, `**/jest.config.*`, `**/babel.config.*`, `**/.babelrc*`, `**/vitest.config.*`, `**/vite.config.*`, `**/postcss.config.*`, `**/playwright.config.*`, `**/karma.conf.*`, `**/angular.json` |
-| Ruby | `**/.rspec`, `**/.rspec-local`, `**/Rakefile`, `**/spec_helper.rb`, `**/rails_helper.rb`, `**/test_helper.rb` |
-| JVM | `**/pom.xml`, `**/.mvn/**`, `**/*.gradle`, `**/*.gradle.kts`, `**/gradle.properties`, `**/junit-platform.properties`, `**/META-INF/services/**` |
+| Ruby | `**/.rspec`, `**/.rspec-local`, `**/Rakefile`, `**/Gemfile`, `**/spec_helper.rb`, `**/rails_helper.rb`, `**/test_helper.rb` |
+| JVM | `**/pom.xml`, `**/.mvn/**`, `**/mvnw*`, `**/*.gradle`, `**/*.gradle.kts`, `**/gradle.properties`, `**/buildSrc/**`, `**/gradle/wrapper/**`, `**/gradlew*`, `**/junit-platform.properties`, `**/META-INF/services/**` |
 | Cargo | `**/Cargo.toml`, `**/.cargo/config*`, `**/build.rs`, `**/rust-toolchain`, `**/rust-toolchain.toml` |
-| Go | `**/go.mod` |
-| .NET | `**/*.csproj`, `**/*.csproj.user`, `**/Directory.Build.*`, `**/Directory.Packages.props`, `**/*.runsettings` |
+| Go | `**/go.mod`, `**/go.work` |
+| .NET | `**/*.csproj`, `**/*.csproj.user`, `**/Directory.Build.*`, `**/Directory.Packages.props`, `**/*.runsettings`, `**/global.json`, `**/nuget.config` |
 
-The table has the files known to us and is not complete: look up what else your runner loads by itself. Lock files, `Gemfile`, `buildSrc`, the files of the Gradle wrapper, `go.work`, `global.json` and `nuget.config` were not tried.
+The table has the files known to us and is not complete: look up what else your runner loads by itself. `Gemfile`, `buildSrc`, the scripts and settings of the Maven and Gradle wrappers, `global.json` and `nuget.config` are in it for what their tools document (they choose or build what runs), not because a forged result was tried with them (1.0.0-rc.15). Lock files are not in it: they say where a dependency comes from, the runner included, and change with every update. Protect them if an update is reviewed anyway.
+
+A strict gate warns when a change touches a file of this table that no path of `[protect]` covers (1.0.0-rc.15). It is a warning and not a refusal: such files change for honest reasons too. It knows the names of the table only, not the scripts that `test_command` calls.
 
 **Python: start pytest as `pytest`, not as `python3 -m pytest`.** With `-m`, Python looks for modules in the directory where it is started before its own, so a file of the change can take the place of any module that the runner loads, and no list has all of these names. `python3 -P -m pytest` (Python 3.11 or later) does not look there either. If the tests import code from that directory, name it in the settings of pytest (`pythonpath = .` under `[pytest]` in `pytest.ini`).
 

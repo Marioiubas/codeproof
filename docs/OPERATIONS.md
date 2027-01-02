@@ -385,7 +385,7 @@ codeproof fleet report --repos repos.txt --format markdown
 
 | Where | How |
 |---|---|
-| GitHub Actions | `uses: Marioiubas/codeproof@v1.0.0-rc.14`. Annotates findings on the PR (`annotations: true`, the default). Also writes SARIF and a sticky comment. |
+| GitHub Actions | `uses: Marioiubas/codeproof@v1.0.0-rc.15`. Annotates findings on the PR (`annotations: true`, the default). Also writes SARIF and a sticky comment. |
 | Any GitHub job | `codeproof scan . --format github` prints workflow commands. |
 | GitLab CI | `include` `integrations/gitlab/codeproof.gitlab-ci.yml`. It writes a Code Quality report (`--format gitlab`). |
 | Buildkite | the plugin in `integrations/buildkite`. Its settings are read under whatever name the agent derives from the plugin's reference, and an unknown setting stops the step (1.0.0-rc.4). `base` is a branch, a full ref or, best, a commit id. The hook asks the server which commit has exactly that name and fetches that commit; `origin/X` (since 1.0.0-rc.9) and `refs/remotes/origin/X` are the server's branch `X`. A ref of another remote (`refs/remotes/upstream/X`), and any other ref that the clone has beside branches and tags, is taken from the clone alone: a step or hook before must have fetched it. A name that the server has as a branch and as a tag at different commits stops the step (1.0.0-rc.7). If only a tag has the name, it is that tag, as with `v1.2.0`: to insist on a branch, write `refs/heads/X` |

@@ -1,14 +1,14 @@
 //! What the results say of the subtests that a tag is about.
 
 use super::{Outcome, Own, Seen, is_subtest, is_unknown_subtest, squeeze};
-use crate::analyzer::subtests::{Checks, Focus, Path, Row, Subtest, Unread, go_name};
+use crate::analyzer::subtests::{Checks, Focus, Handed, Path, Row, Subtest, Unread, go_name};
 use crate::analyzer::table_rows::{Case, Table, last_parts, words};
 use crate::language::Language;
 use crate::model::TestCase;
 use crate::observed::Observation;
 use regex::Regex;
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 /// Between the names of a path.
@@ -69,6 +69,10 @@ struct Children {
     written: Vec<bool>,
     /// How often the source writes a name.
     times: HashMap<String, usize>,
+    /// Their places by each part of their path, and by its letters.
+    parts: OnceCell<HashMap<String, Vec<usize>>>,
+    /// The first that the source does not name and that did not run.
+    lost: OnceCell<Option<usize>>,
     /// Those at the paths that were asked for.
     asked: RefCell<HashMap<(Path, bool), Vec<usize>>>,
 }
@@ -200,6 +204,26 @@ impl Children {
                 self.written[i] = true;
             }
         }
+    }
+
+    fn parts(&self, go: bool) -> &HashMap<String, Vec<usize>> {
+        self.parts.get_or_init(|| {
+            let mut out: HashMap<String, Vec<usize>> = HashMap::new();
+            for (i, c) in self.of.iter().enumerate() {
+                let path = match go {
+                    true => without_numbers(&c.path),
+                    false => c.path.clone(),
+                };
+                for p in path.split(SEP) {
+                    out.entry(p.to_string()).or_default().push(i);
+                    let near = letters(p);
+                    if near != p {
+                        out.entry(near).or_default().push(i);
+                    }
+                }
+            }
+            out
+        })
     }
 
     /// Those at a path of which a part is computed; `new` leaves out those
@@ -476,6 +500,7 @@ pub(super) fn judge(
         });
         let said = match (&f.row, unchecked(f)) {
             (Row::Inputs(line, seeded), _) => says_of_inputs((*line, *seeded), known),
+            (Row::Handed(of), _) => says_of_handed(of, known, language == Some(Language::Go)),
             (_, Some(why)) => Some((Observation::Ambiguous, why)),
             (_, None) => says(f, known, language),
         };
@@ -506,6 +531,83 @@ fn says_of_inputs((line, seeded): (usize, bool), of: &Children) -> Option<(Obser
         ),
         (false, _) => (Observation::Ambiguous, no_input(line)),
     })
+}
+
+/// What the results say of a subtest that is started by the function which the
+/// line of a tag calls. Only those can be it that the test does not write
+/// itself.
+fn says_of_handed(of: &Handed, all: &Children, go: bool) -> Option<(Observation, String)> {
+    let line = of.line;
+    let others = || all.of.iter().zip(&all.written).filter(|(_, own)| !**own);
+    let ran = |c: &Reported| c.outcome == Outcome::Passed && !c.hollow;
+    // By a part of their path that is one of the names.
+    let mut at: BTreeSet<usize> = BTreeSet::new();
+    for name in &of.names {
+        let name = reported_as(name, go);
+        let near = letters(&name);
+        let parts = all.parts(go);
+        at.extend(parts.get(&name).into_iter().flatten());
+        at.extend(
+            parts
+                .get(&near)
+                .filter(|_| !near.is_empty())
+                .into_iter()
+                .flatten(),
+        );
+    }
+    let named: Vec<&Reported> = at
+        .into_iter()
+        .filter(|i| !all.written[*i])
+        .map(|i| &all.of[i])
+        .collect();
+    let advice = "Start the subtest in the test itself, or make it a test of its own";
+    if !named.is_empty() {
+        let count = named.iter().filter(|c| ran(c)).count();
+        return match count {
+            0 => Some((
+                Observation::Ignored,
+                format!(
+                    "the subtest `{}` that is started from line {line}, which the tag is about, did not run",
+                    crate::exec::redact_secrets(&named[0].path)
+                ),
+            )),
+            _ if count == named.len() || of.perhaps => None,
+            _ => Some((
+                Observation::Ambiguous,
+                format!(
+                    "the results name several subtests that line {line}, which the tag is about, can have started, and not all of them ran. {advice}"
+                ),
+            )),
+        };
+    }
+    // That it starts one at all is not known, and nothing says so.
+    if of.perhaps {
+        return None;
+    }
+    let unclear = |what: &str| {
+        let why = format!(
+            "line {line}, which the tag is about, leaves it to a function to start the subtest, and {what}. {advice}"
+        );
+        Some((Observation::Ambiguous, why))
+    };
+    let lost = all.lost.get_or_init(|| {
+        let mut all = all.of.iter().zip(&all.written);
+        all.position(|(c, own)| !own && !ran(c))
+    });
+    if let Some(c) = lost.map(|i| &all.of[i]) {
+        return unclear(&format!(
+            "the subtest `{}`, which can be that one, did not run",
+            crate::exec::redact_secrets(&c.path)
+        ));
+    }
+    if others().next().is_some() {
+        return None;
+    }
+    match all.all {
+        true if of.surely => unclear("the results name none that it can have started"),
+        false if of.may_skip => unclear("the results do not say whether it ran"),
+        _ => None,
+    }
 }
 
 fn no_input(line: usize) -> String {
@@ -932,7 +1034,7 @@ fn says(
         Row::Named(name) if go && name.is_empty() => (NAMELESS, vec![""]),
         Row::Named(name) => (&**name, vec![&**name]),
         Row::Has(names) => ("", names.iter().map(String::as_str).collect()),
-        Row::Case(_) | Row::Inputs(..) | Row::Unknown => ("", Vec::new()),
+        Row::Case(_) | Row::Inputs(..) | Row::Handed(_) | Row::Unknown => ("", Vec::new()),
     };
     for s in checked() {
         for text in &names {

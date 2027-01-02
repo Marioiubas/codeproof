@@ -3320,6 +3320,52 @@ fn base_name(callee: &str) -> &str {
     callee.rsplit(['.', ':']).next().unwrap_or(callee).trim()
 }
 
+/// Whether a call of a Java method always runs, and fails the method when it
+/// fails: it is a statement or a value at its top, or in a `try` without a
+/// `catch`.
+pub(crate) fn is_always_run(call: Node<'_>) -> bool {
+    let mut at = call.parent();
+    while let Some(p) = at {
+        let has = |kind: &str| {
+            let mut w = p.walk();
+            p.named_children(&mut w).any(|c| c.kind() == kind)
+        };
+        match p.kind() {
+            "method_declaration" => return !may_have_ended(p, call.start_byte()),
+            "try_statement" | "try_with_resources_statement" if !has("catch_clause") => {}
+            "expression_statement"
+            | "block"
+            | "local_variable_declaration"
+            | "variable_declarator"
+            | "assignment_expression"
+            | "resource"
+            | "resource_specification"
+            | "finally_clause" => {}
+            _ => return false,
+        }
+        at = p.parent();
+    }
+    false
+}
+
+/// Whether a Java method may return before `at`: `if (!enabled) return;`.
+fn may_have_ended(method: Node<'_>, at: usize) -> bool {
+    let mut returns = false;
+    crate::walk::preorder(method, |n, _| {
+        returns |= n.kind() == "return_statement" && n.end_byte() <= at;
+        // No statement is in one of these but those of a lambda or a class.
+        let other = matches!(
+            n.kind(),
+            "expression_statement" | "local_variable_declaration"
+        );
+        match returns || other || n.start_byte() >= at {
+            true => crate::walk::Visit::Skip,
+            false => crate::walk::Visit::Descend,
+        }
+    });
+    returns
+}
+
 /// The variables of a Java file that check something when called (see
 /// [`FileHelpers::checkers`]).
 fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
@@ -3332,6 +3378,9 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
     let mut method = (0, 0);
     // What runs after each test.
     let mut teardown: Vec<&str> = Vec::new();
+    // The variables that hold a `StepVerifier`, those that hold something
+    // else, and those of which a `verify` may not run or may not fail the test.
+    let (mut stepped, mut others, mut unsure) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let text = |n: Node<'_>| -> &str {
         source
             .get(n.byte_range())
@@ -3364,6 +3413,12 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
                     || (ty == "var" && matches!(made, Some("inOrder" | "mockStatic")));
                 // JUnit's rule, which fails the test at its end.
                 let collector = ty == "ErrorCollector";
+                // Reactor's, which asks for what it was told when it runs.
+                let steps = ty == "StepVerifier"
+                    || (ty == "var"
+                        && value
+                            .map(text)
+                            .is_some_and(|v| v.starts_with("StepVerifier.")));
                 let mut w = n.walk();
                 let names = n
                     .children_by_field_name("declarator", &mut w)
@@ -3374,6 +3429,10 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
                         let ways = ["addError", "checkSucceeds", "checkThat", "checkThrows"];
                         out.extend(ways.iter().map(|w| format!("{name}.{w}")));
                     }
+                    match steps {
+                        true => stepped.insert(name),
+                        false => others.insert(name),
+                    };
                     if checker {
                         out.insert(name.to_string());
                     } else {
@@ -3399,7 +3458,12 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
                         let first = told.entry(of).or_default().entry(within);
                         first.or_insert(n.start_byte());
                     }
-                    "verify" => asked.push((of, within, n.start_byte())),
+                    "verify" => {
+                        if !is_always_run(n) {
+                            unsure.insert(of.clone());
+                        }
+                        asked.push((of, within, n.start_byte()));
+                    }
                     _ => {}
                 }
             }
@@ -3425,6 +3489,12 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
         }
         crate::walk::Visit::Descend
     });
+    // By name alone it is not known which of two variables is meant.
+    for name in stepped {
+        if !others.contains(name) && !unsure.contains(name) {
+            out.insert(format!("{name}.verify"));
+        }
+    }
     // One that was told of nothing it should expect has nothing to verify,
     // and nor has one that is told afterwards.
     let expecting: BTreeSet<&str> = asked
@@ -4574,6 +4644,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         crate::analyzer::inert::Reach::new(tests, source, super::assertion::Family::Python, &own);
     let reach =
         crate::analyzer::inert::Reach::new(bodies, source, super::assertion::Family::Python, &own);
+    let lost = crate::analyzer::pools::lost(root, source);
     let mut called_plainly = BTreeSet::new();
     let mut judged = BTreeMap::new();
     let module = super::py_base_tests::Module::new(root, source);
@@ -4674,8 +4745,11 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                                 }
                             }
                             let family = super::assertion::Family::Python;
-                            let given = super::references::given(c, source, family);
-                            gives.extend(given.into_iter().map(|r| (r.name, r.to, r.nth)));
+                            // What fails in it, nobody hears of.
+                            if !lost.contains(&(c.start_byte(), c.end_byte())) {
+                                let given = super::references::given(c, source, family);
+                                gives.extend(given.into_iter().map(|r| (r.name, r.to, r.nth)));
+                            }
                             if let Some(f) = c.child_by_field_name("function") {
                                 by_itself |= imported.contains(node_text(f, source).trim());
                                 asserts |= imported.contains(node_text(f, source).trim());

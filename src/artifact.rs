@@ -17,6 +17,17 @@ use tempfile::NamedTempFile;
 pub const AUTHENTICITY_UNSIGNED: &str = "unsigned_sha256_integrity_only";
 pub const AUTHENTICITY_ED25519_SIGNED: &str = "ed25519_signed_sha256";
 
+/// What a report says among its limitations of its own digest.
+pub(crate) fn digest_note(authenticity: &str) -> String {
+    if authenticity == AUTHENTICITY_ED25519_SIGNED {
+        "Report proof_hash is signed with Ed25519 (`signature` field); verify with `codeproof check-proof --verify-key <PUB.pem>`.".to_string()
+    } else {
+        format!(
+            "Integrity digest (`proof_hash`) uses `{authenticity}`; it detects accidental edits but is not a cryptographic signature."
+        )
+    }
+}
+
 /// Result of verifying a saved `.codeproof/report.json` integrity digest, freshness, and optional Ed25519 signature.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProofCheckResult {
@@ -924,7 +935,12 @@ pub fn sign_report_ed25519(report: &mut VerificationReport, private_key_path: &P
     let signer = crate::signer::SignerRef::parse(private_key_path)?;
     // Fail on an unusable key before changing the report.
     signer.public_key_pem()?;
+    // What a report says of its digest was written before it was signed.
+    let unsigned = digest_note(&report.manifest.authenticity);
     report.manifest.authenticity = AUTHENTICITY_ED25519_SIGNED.to_string();
+    for note in report.limitations.iter_mut().filter(|n| **n == unsigned) {
+        *note = digest_note(AUTHENTICITY_ED25519_SIGNED);
+    }
     report.signature = None;
     seal_report(report)?;
     let (key_id, sig_bytes) = signer.sign(report.proof_hash.as_bytes())?;

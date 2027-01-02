@@ -39,11 +39,13 @@
 
 use super::decl::{encloses, outermost};
 use super::node_text;
+use super::per_file::{Last, of_file, placed_words};
 use super::rejected::{self, Does};
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
 use crate::walk::{Visit, preorder, preorder_with};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -1481,8 +1483,111 @@ impl<'s> Reader<'s, '_> {
             Family::Ruby => handler.child_by_field_name("exceptions"),
             _ => None,
         };
+        // Python: `ERRORS = (AssertionError, KeyError)`, by that name.
+        let python = node.filter(|_| self.family == Family::Python);
+        if let Some(types) = python.and_then(|n| types_by_name(n, self.source)) {
+            return Some(types);
+        }
         node.map(|n| node_text(n, self.source).trim())
     }
+}
+
+/// Python: what the file gives the name `n`, or the name in `n as e`, where
+/// that is a list of types, or one, and nothing else has the name: no
+/// function gives it another meaning.
+fn types_by_name<'s>(n: Node<'_>, source: &'s str) -> Option<&'s str> {
+    let n = match n.kind() {
+        "as_pattern" => n.named_child(0)?,
+        _ => n,
+    };
+    let name = node_text(n, source);
+    // `except AssertionError` says it itself.
+    if n.kind() != "identifier" || name.ends_with("Error") || name.ends_with("Exception") {
+        return None;
+    }
+    thread_local!(static LAST: Last<HashMap<String, (usize, usize)>> = const { RefCell::new(None) });
+    let known = LAST.with(|last| of_file(last, source, read_types));
+    known.get(name).map(|&(from, to)| &source[from..to])
+}
+
+/// The names that a file gives a list of types, or one, at its top, and where
+/// that is.
+fn read_types(source: &str) -> HashMap<String, (usize, usize)> {
+    let blank = [' ', '\t'];
+    let value = |at: usize| {
+        let after = source[at..].trim_start_matches(blank);
+        // `ERRORS: tuple = …`
+        let after = match after.strip_prefix(':') {
+            Some(typed) => {
+                let line = typed.split('\n').next().unwrap_or("");
+                &typed[line.find('=')?..]
+            }
+            None => after,
+        };
+        let after = after.strip_prefix('=')?;
+        (!after.starts_with('=')).then(|| source.len() - after.len())
+    };
+    let mut given: HashMap<&str, Option<usize>> = HashMap::new();
+    for (at, name) in placed_words(source) {
+        if (at == 0 || source[..at].ends_with('\n'))
+            && let Some(from) = value(at + name.len())
+        {
+            let first = !given.contains_key(name);
+            given.insert(name, first.then_some(from));
+        }
+    }
+    if given.is_empty() {
+        return HashMap::new();
+    }
+    // What follows one of these on its line is a parameter, or what a loop or
+    // an import gives.
+    let (mut before, mut gives) = (0, false);
+    for (at, name) in placed_words(source) {
+        gives &= !source[before..at].contains('\n');
+        before = at;
+        if matches!(name, "def" | "lambda" | "for" | "from" | "import") {
+            gives = true;
+            continue;
+        }
+        let Some(from) = given.get_mut(name).filter(|from| from.is_some()) else {
+            continue;
+        };
+        let sets = value(at + name.len()).is_some();
+        let at_top = at == 0 || source[..at].ends_with('\n');
+        if (gives || sets && !at_top) && !source[..at].ends_with('.') {
+            *from = None;
+        }
+    }
+    let plain = |c: char| {
+        c.is_alphanumeric() || c.is_whitespace() || matches!(c, '_' | '.' | ',' | '(' | ')')
+    };
+    let types = |from: usize| {
+        let (mut at, mut open) = (from, 0usize);
+        for line in source[from..].split_inclusive('\n').take(200) {
+            let (code, comment) = line.split_once('#').unwrap_or((line, ""));
+            // A comment is no list, and must not read like one.
+            if !code.chars().all(plain) || open > 0 && comment.contains('E') {
+                return None;
+            }
+            open += code.matches('(').count();
+            open = open.saturating_sub(code.matches(')').count());
+            if open == 0 {
+                let (to, text) = (at + code.len(), source[from..at + code.len()].trim());
+                let to = to - (code.len() - code.trim_end().len());
+                let from = to.checked_sub(text.len())?;
+                return (!text.is_empty()).then_some((from, to));
+            }
+            at += line.len();
+        }
+        None
+    };
+    let all: HashMap<String, (usize, usize)> = given
+        .into_iter()
+        .filter_map(|(name, from)| Some((name.to_string(), types(from?)?)))
+        .collect();
+    // `ALIAS = ERRORS`
+    let of = |at: (usize, usize)| *all.get(&source[at.0..at.1]).unwrap_or(&at);
+    all.iter().map(|(n, at)| (n.clone(), of(*at))).collect()
 }
 
 /// Whether an assertion says only that there is an error, or that it is of
@@ -2873,7 +2978,8 @@ impl<'s> Reach<'s> {
 fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
     let source = r.source;
     let kind = n.kind();
-    if is_block(kind) {
+    // A lambda of Kotlin has its statements itself: `return@runTest`.
+    if is_block(kind) || (r.family == Family::Kotlin && kind == "lambda_literal") {
         let (mut ended, mut attributed) = (false, false);
         for c in named(n) {
             if ended && !is_declaration(c.kind()) {

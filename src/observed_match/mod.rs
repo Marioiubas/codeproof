@@ -334,7 +334,8 @@ impl Matches {
 }
 
 /// Whether a line of `unittest -v` or `minitest -v` shows that `test` passed
-/// for `spec`. It says nothing of the subtest that a tag is about.
+/// for `spec`. It says nothing of the subtest that a tag is about, unless a
+/// function starts that which cannot skip it: then the call is what ran.
 pub(crate) fn is_shown(
     can: &CanSkip,
     focuses: &[Focus],
@@ -342,7 +343,8 @@ pub(crate) fn is_shown(
     test: &TestCase,
     spec: &RequirementSpec,
 ) -> bool {
-    can.shown(test) && of_requirement(focuses, tests, test, spec).next().is_none()
+    let runs = |f: &Focus| matches!(&f.row, crate::analyzer::subtests::Row::Handed(of) if !of.may_skip || of.perhaps);
+    can.shown(test) && of_requirement(focuses, tests, test, spec).all(runs)
 }
 
 /// The requirements that a tag gives to subtests that check nothing, for an

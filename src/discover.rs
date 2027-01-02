@@ -370,19 +370,19 @@ pub fn render_discovered_terminal(items: &[DiscoveredRequirement]) -> String {
             "  {:<10} [{}]  {}  ({})\n",
             item.id.bold(),
             badge,
-            item.title,
-            item.files.join(", ").dimmed()
+            crate::term::sanitize(&item.title),
+            crate::term::sanitize(&item.files.join(", ")).dimmed()
         ));
         if !item.public_symbols.is_empty() {
             out.push_str(&format!(
                 "             symbols: {}\n",
-                item.public_symbols.join(", ").dimmed()
+                crate::term::sanitize(&item.public_symbols.join(", ")).dimmed()
             ));
         }
         if !item.suggested_tests.is_empty() {
             out.push_str(&format!(
                 "             tests  : {}\n",
-                item.suggested_tests.join(", ")
+                crate::term::sanitize(&item.suggested_tests.join(", "))
             ));
         }
     }

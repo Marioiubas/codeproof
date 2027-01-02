@@ -1,8 +1,7 @@
 use crate::analyzer::expected::{self, Failure};
 use crate::analyzer::{Over, ScannedFile, analyze_repo};
 use crate::artifact::{
-    AUTHENTICITY_ED25519_SIGNED, compute_source_tree_hash, seal_report, sign_report_ed25519,
-    write_report_artifact,
+    compute_source_tree_hash, seal_report, sign_report_ed25519, write_report_artifact,
 };
 use crate::config::{CodeProofConfig, RequirementSpec};
 use crate::contracts::{ContractRunConfig, run_requirement_contracts};
@@ -3015,14 +3014,7 @@ fn build_report_limitations(
     mutation: Option<&MutationSummary>,
     runtime_cov: Option<&RuntimeEvidenceSummary>,
 ) -> Vec<String> {
-    let digest_note = if manifest.authenticity == AUTHENTICITY_ED25519_SIGNED {
-        "Report proof_hash is signed with Ed25519 (`signature` field); verify with `codeproof check-proof --verify-key <PUB.pem>`.".to_string()
-    } else {
-        format!(
-            "Integrity digest (`proof_hash`) uses `{}`; it detects accidental edits but is not a cryptographic signature.",
-            manifest.authenticity
-        )
-    };
+    let digest_note = crate::artifact::digest_note(&manifest.authenticity);
     let mut notes = vec![
         digest_note,
         "Heuristic trust_score (0-100) is a weighted summary indicator, not a calibrated probability of software correctness.".to_string(),

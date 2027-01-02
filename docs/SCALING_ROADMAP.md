@@ -1151,6 +1151,23 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **Behaviour that is stricter than in rc.13** is listed under "Changed" in the changelog.
 - **Follow-up audit of rc.14, soak and external review:** not started.
 
+### v1.0.0-rc.15: Testing the audits
+
+**Theme.** Find out what the internal audits are worth before running another one.
+
+**Deliverables**
+- A planted-defects test: 20 defects in a private copy, and the usual auditors, who did not know of them.
+- A forged-results campaign: tests and code that try to forge the result of their own run, against the strict gate.
+- Every defect of CodeProof that either of them brought to light fixed with a regression test, or documented.
+
+**Acceptance criteria.** Requirement CP-82. The audit of rc.15 follows, with a changed method.
+
+**Status: shipped.** Deviations:
+- **The auditors found 3 of the 20.** The defects are not published, for a later audit may use the like. The twelve audits before were made by the same method, so "no confirmed high" in one of them is weak evidence.
+- **Three serious defects turned up besides, all older than rc.14.** Two forms of one of them stood among the known limitations of rc.4 and rc.8, rated lower.
+- **The audit of rc.14 was skipped** in favour of one of rc.15.
+- **Follow-up audit of rc.15, soak and external review:** not started.
+
 ### 1.0 criterion → version
 
 | 1.0 criterion | Work in |

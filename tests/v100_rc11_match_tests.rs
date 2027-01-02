@@ -1181,7 +1181,7 @@ fn the_advice_names_the_runner_that_the_test_is_for() {
             "a.test.js",
             &plain,
             "mocha",
-            "mocha-junit-reporter",
+            "mocha --reporter xunit --reporter-option output=",
             "node --test",
         ),
         (

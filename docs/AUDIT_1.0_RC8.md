@@ -240,7 +240,8 @@ unless a finding above closes them. New or more exactly known:
 - Two gates that write to one path are not told apart.
 - A key named in a field CodeProof does not know is reported, not refused.
 
-**Static analysis.** Still credited, though the test cannot fail:
+**Static analysis.** Still credited, though the test cannot fail. (1.0.0-rc.15 closes the
+local check under `gather(return_exceptions=True)`.)
 
 - a subtest that only compares values it wrote itself, compares a value with
   itself through a helper (`n != n` too), or checks only behind an environment

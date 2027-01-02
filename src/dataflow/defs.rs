@@ -542,6 +542,9 @@ struct Reader<'s> {
     /// The functions given to calls whose result the test waits for, by those
     /// calls: see [`super::waited`].
     waited: HashMap<usize, Vec<ByName>>,
+    /// Python: the calls that keep what fails in what they are given, where
+    /// nobody asks for it.
+    lost: HashSet<(usize, usize)>,
 }
 
 /// What a decorator, an annotation or an attribute is called: `gen.coroutine`
@@ -780,6 +783,10 @@ impl Defs {
             uses: BTreeMap::new(),
             inline: HashSet::new(),
             at_once: HashSet::new(),
+            lost: match family {
+                Family::Python => crate::analyzer::pools::lost(root, source),
+                _ => HashSet::new(),
+            },
             waited: super::waited::waited(root, source, family)
                 .into_iter()
                 .map(|(call, given)| {
@@ -1382,6 +1389,8 @@ impl<'s> Reader<'s> {
     }
 
     fn call(&mut self, n: Node<'_>, callee: Option<String>, args: u8, hands: Vec<String>, at: &At) {
+        let lost = self.lost.contains(&(n.start_byte(), n.end_byte()));
+        let hands = if lost { Vec::new() } else { hands };
         self.hand(&hands, at.scope);
         if references::reads(self.family) {
             self.references(n, callee.as_deref().unwrap_or_default(), at.scope);
@@ -1603,6 +1612,9 @@ impl<'s> Reader<'s> {
         self.runs(references::called(callee), scope);
         (self.inline).extend(references::inline(n, self.source, self.family));
         let waited = self.waited.remove(&n.id()).unwrap_or_default();
+        if self.lost.contains(&(n.start_byte(), n.end_byte())) {
+            return;
+        }
         let spans: Vec<(u32, u32)> = waited.iter().map(|(span, _)| *span).collect();
         for (span, name) in waited {
             self.runs(&name, scope);

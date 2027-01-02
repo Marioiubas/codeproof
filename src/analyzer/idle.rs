@@ -9,11 +9,14 @@
 
 use super::inert::{Span, brief, callee, is, is_block, is_closure, named, said, short, span, tail};
 use super::node_text;
+use super::per_file::{Last, of_file, placed_words};
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::{FileHelpers, js_dealias};
 use crate::dataflow::py_names::canonical;
 use crate::walk::{Visit, preorder};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use tree_sitter::Node;
 
 /// What waits for work a test started elsewhere, in lower case.
@@ -91,6 +94,10 @@ pub(super) struct Idle<'t> {
     given: HashMap<&'t str, Option<Node<'t>>>,
     /// The assertions that say of a variable what holds for every coroutine.
     vague: Vec<(&'t str, Span)>,
+    /// Reactor's `StepVerifier`, by variable.
+    steps: Vec<(&'t str, Span)>,
+    /// The variables that a `v.verify();` is called on which always runs.
+    verified: HashSet<&'t str>,
     /// AssertJ's `SoftAssertions`, by variable.
     soft: Vec<&'t str>,
     /// What a variable that is never looked at would have said, by the
@@ -232,9 +239,20 @@ impl<'t> Idle<'t> {
                     .is_none_or(|s| s.1.0 != n.start_byte())
                 {
                     self.statements.push((head, span(n)));
+                    let text = node_text(n, source).get(head.len()..).unwrap_or("");
+                    if text.trim_start().starts_with(".verify")
+                        && crate::dataflow::helpers::is_always_run(n)
+                    {
+                        self.verified.insert(head);
+                    }
                 }
                 if head == "StepVerifier" && !node_text(n, source).contains(".verify") {
-                    self.dead.push(span(n));
+                    // `StepVerifier v = …; v.verify();`
+                    let made = named(n).into_iter().find_map(|d| binding(d, source));
+                    match made {
+                        Some((name, _)) => self.steps.push((name, span(n))),
+                        None => self.dead.push(span(n)),
+                    }
                 }
             }
             if let Some((name, value)) = binding(n, source) {
@@ -252,7 +270,7 @@ impl<'t> Idle<'t> {
             Family::Rust => self.handles.read(n, statement, source, &mut self.dead),
             Family::CSharp => {
                 let dropped = statement || discarded.is_some();
-                self.unread_result(n, dropped, source);
+                self.unread_result(n, dropped, helpers.records_failures, source);
                 self.scoped(n, statement, source);
                 // xUnit's gives what went wrong to who awaits it; NUnit
                 // records it.
@@ -271,7 +289,7 @@ impl<'t> Idle<'t> {
 
     /// C#: an exception recorded, or a task started, that the test never
     /// looks at again.
-    fn unread_result(&mut self, n: Node<'t>, dropped: bool, source: &'t str) {
+    fn unread_result(&mut self, n: Node<'t>, dropped: bool, recorded: bool, source: &'t str) {
         let of = |v: Node<'_>| callee(v).and_then(|f| short(f, source)).unwrap_or("");
         let records = |v| matches!(of(v), "Record.Exception" | "Record.ExceptionAsync");
         if dropped {
@@ -286,11 +304,24 @@ impl<'t> Idle<'t> {
             self.dead.extend(call.filter(|c| records(*c)).map(span));
         }
         if let Some((name, value)) = binding(n, source) {
+            let waited = value.kind() == "await_expression";
             let value = match value.kind() {
                 "await_expression" => value.named_child(0).unwrap_or(value),
                 _ => value,
             };
-            if records(value) || matches!(of(value), "Task.Run" | "Task.Factory.StartNew") {
+            // `var t = Assert.ThrowsAsync<E>(…)`: a task, but for NUnit's.
+            let checks = || {
+                let name = of(value).split('<').next().unwrap_or("");
+                let last = name.rsplit('.').next().unwrap_or("");
+                value.kind() == "invocation_expression"
+                    && last.ends_with("Async")
+                    && (name.starts_with("Assert.") && !recorded
+                        || tail(callee(value).unwrap_or(value), source).contains(".Should()."))
+            };
+            if records(value)
+                || matches!(of(value), "Task.Run" | "Task.Factory.StartNew")
+                || !waited && checks()
+            {
                 self.unread.push((name, span(value)));
             }
         }
@@ -724,6 +755,11 @@ impl<'t> Idle<'t> {
                 .filter(|(name, _)| uses(name) == 1)
                 .map(|(_, s)| *s),
         );
+        for (name, s) in &self.steps {
+            if !self.verified.contains(name) {
+                dead.push(*s);
+            }
+        }
         let mut vague: HashMap<&str, usize> = HashMap::new();
         for (name, _) in &self.vague {
             *vague.entry(name).or_default() += 1;
@@ -732,7 +768,7 @@ impl<'t> Idle<'t> {
         let all = self.vague.iter().filter(|(name, _)| nothing_else(name));
         dead.extend(all.map(|(_, s)| *s));
         let mut in_scope = std::mem::take(&mut self.handles.in_scope);
-        self.handles.finish(leaves, &mut dead);
+        self.handles.finish(leaves, source, &mut dead);
         // The scope waits for what a thread of it starts, though nobody looks
         // at how that thread itself ended.
         let lost: HashSet<Span> = dead.iter().copied().collect();
@@ -791,9 +827,93 @@ impl<'t> Idle<'t> {
                 }
             }
         }
+        if !self.statements.is_empty() {
+            // `softly.assertThat(…)`, with a field: asked of few files.
+            let of = |at: &Span| {
+                let text = source.get(at.0..at.1).unwrap_or("");
+                let text = text
+                    .strip_prefix("this")
+                    .map_or(text, |t| t.trim_start().strip_prefix('.').unwrap_or(text));
+                let end = text.find(|c: char| !(c.is_alphanumeric() || c == '_'));
+                text.split_at(end.unwrap_or(text.len()))
+            };
+            let soft = |(_, at): &(&str, Span)| {
+                let (name, rest) = of(at);
+                name.starts_with(|c: char| c.is_lowercase() || c == '_')
+                    && rest.trim_start().starts_with(".assertThat")
+            };
+            let fields = match self.statements.iter().any(soft) {
+                true => soft_fields(source),
+                false => Rc::default(),
+            };
+            if !fields.is_empty() {
+                // Not one of the test's own, of the same name.
+                let fields: HashSet<&str> = fields.iter().map(String::as_str).collect();
+                let is = |name: &str| fields.contains(name) && !self.soft.contains(&name);
+                let own = self.statements.iter().filter(|(_, at)| is(of(at).0));
+                dead.extend(own.map(|(_, s)| *s));
+            }
+        }
         self.tables.finish(leaves, helpers, &mut dead);
         dead
     }
+}
+
+/// The fields of a file that hold AssertJ's `SoftAssertions`, where nothing in
+/// the file ever asks for what they found and nothing else can: no extension or
+/// rule does it, they are private, and they are handed to nobody.
+fn soft_fields(source: &str) -> Rc<Vec<String>> {
+    thread_local!(static LAST: Last<Vec<String>> = const { RefCell::new(None) });
+    LAST.with(|last| of_file(last, source, read_soft_fields))
+}
+
+fn read_soft_fields(source: &str) -> Vec<String> {
+    let known = |w: &str| source.contains(w);
+    if !known("SoftAssert")
+        || [
+            "assertAll",
+            "rrorsCollected",
+            "wasSuccess",
+            "SoftAssertionsExtension",
+            "InjectSoftAssertions",
+        ]
+        .iter()
+        .chain(&[
+            "JUnitSoftAssertions",
+            "SoftlyExtension",
+            "SoftAssertionsRule",
+        ])
+        .any(|w| known(w))
+    {
+        return Vec::new();
+    }
+    let mut out: Vec<&str> = Vec::new();
+    for line in source.lines().filter(|l| l.contains("private ")) {
+        let Some((declared, made)) = line.split_once('=') else {
+            continue;
+        };
+        let made = made.trim_start();
+        let made = made.strip_prefix("new ").unwrap_or(made).trim_start();
+        let soft = ["SoftAssertions(", "BDDSoftAssertions(", "SoftAssert("];
+        if !soft.iter().any(|s| made.starts_with(s)) {
+            continue;
+        }
+        let name = declared.split(':').next().unwrap_or("").trim_end();
+        let name = name.rsplit([' ', '\t']).next().unwrap_or("");
+        if !name.is_empty() {
+            out.push(name);
+        }
+    }
+    let mut handed: HashSet<&str> = HashSet::new();
+    if !out.is_empty() {
+        let given = |(at, w): &(usize, &str)| {
+            let after = source[at + w.len()..].trim_start();
+            after.starts_with([',', ')', ';'])
+        };
+        handed.extend(placed_words(source).filter(given).map(|(_, w)| w));
+    }
+    out.retain(|name| !handed.contains(name));
+    out.into_iter().map(str::to_string).collect()
 }
 
 /// Rust: the handles of the threads and tasks a test starts, by the variable
@@ -806,6 +926,9 @@ struct Handles<'t> {
     spawned: Vec<Span>,
     /// The variable, and what the threads whose handles it holds run.
     held: Vec<(&'t str, Span)>,
+    /// The variables that hold a `vec![spawn(…)]`, whose tokens nobody reads
+    /// as calls.
+    listed: Vec<(&'t str, Span)>,
     /// Variables bound to many: `(0..3).map(|i| spawn(…)).collect()`.
     collected: Vec<(&'t str, Span)>,
     /// `let mut set = JoinSet::new();`
@@ -933,6 +1056,14 @@ impl<'t> Handles<'t> {
             _ => false,
         };
         if many {
+            // A scope raises what its threads do, and who waits for a message
+            // that a thread sends after its checks notices that none comes.
+            let scoped = |s: &&str| text.contains(&format!("{s}.spawn("));
+            let noticed = self.scopes.iter().any(scoped) || text.contains(".send(");
+            if value.kind() == "macro_invocation" && text.contains("spawn(") && !noticed {
+                self.held.push((name, span(value)));
+                self.listed.push((name, span(value)));
+            }
             self.collected.push((name, span(value)));
             for (_, at) in listed(value, source) {
                 self.moved.insert(at, name);
@@ -1018,7 +1149,18 @@ impl<'t> Handles<'t> {
         }
     }
 
-    fn finish(mut self, leaves: &HashMap<&'t str, Vec<usize>>, dead: &mut Vec<Span>) {
+    fn finish(mut self, leaves: &HashMap<&'t str, Vec<usize>>, source: &str, dead: &mut Vec<Span>) {
+        // Named where it is bound, and nowhere else.
+        let put_away = |at: usize| {
+            let before = source[..at].trim_end();
+            before.ends_with("drop(") || before.ends_with("forget(")
+        };
+        let unseen = |name: &str| {
+            let at = leaves.get(name).map_or(&[][..], |at| &at[..]);
+            at.iter().skip(1).all(|at| put_away(*at))
+        };
+        let listed = self.listed.iter().filter(|(name, _)| unseen(name));
+        dead.extend(listed.map(|(_, s)| *s));
         if self.ignored.is_empty() && self.loops.is_empty() {
             return;
         }

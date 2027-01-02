@@ -1562,9 +1562,11 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             // A workspace report has its own shape and only a Markdown view.
             if let Ok(ws) = serde_json::from_str::<codeproof::workspace::WorkspaceReport>(&raw) {
                 let rendered = match format {
-                    OutputFormat::Terminal | OutputFormat::Markdown => {
+                    // Its members' own reports have a digest, and it has none.
+                    OutputFormat::Terminal | OutputFormat::Markdown => format!(
+                        "{}\nShown as it is in the file: a workspace report carries no digest, so an edit of it is not noticed. `codeproof check-proof` checks the report of each member.\n",
                         codeproof::workspace::render_workspace(&ws)
-                    }
+                    ),
                     OutputFormat::Json => format!("{}\n", serde_json::to_string_pretty(&ws)?),
                     OutputFormat::Sarif | OutputFormat::Html => anyhow::bail!(
                         "a workspace report renders as terminal, markdown or json only; render each member's own report for SARIF or HTML"

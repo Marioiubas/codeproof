@@ -12,12 +12,12 @@ Every tagged release from v0.39.0 on publishes, next to the archives:
 
 GitHub also stores, for the same files, a SLSA build provenance attestation (archives, SBOMs, `install.sh` and `SHA256SUMS.txt`) and a CycloneDX SBOM attestation (each archive bound to its SBOM). All signatures come from short-lived Sigstore certificates issued to the `release.yml` workflow of `Marioiubas/codeproof` running on the release tag; there is no long-lived signing key to steal or rotate.
 
-The steps below use `v1.0.0-rc.14` and `x86_64-unknown-linux-musl`; substitute your tag and target. Steps 1 and 2 are enough to trust a download; steps 3 to 5 add provenance, the SBOM and an independent rebuild.
+The steps below use `v1.0.0-rc.15` and `x86_64-unknown-linux-musl`; substitute your tag and target. Steps 1 and 2 are enough to trust a download; steps 3 to 5 add provenance, the SBOM and an independent rebuild.
 
 ## 1. Download and check the SHA-256
 
 ```bash
-TAG=v1.0.0-rc.14
+TAG=v1.0.0-rc.15
 TARGET=x86_64-unknown-linux-musl
 gh release download "$TAG" --repo Marioiubas/codeproof \
   --pattern "codeproof-$TAG-$TARGET.*" --pattern 'SHA256SUMS.txt*'

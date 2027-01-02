@@ -716,7 +716,12 @@ pub fn import(path: &Path, opts: &PolicyImportOptions) -> Result<AcceptanceRepor
                     path.display()
                 ),
             };
-            let from_cluster = reports.iter().any(|r| r.pointer("/metadata/uid").is_some());
+            // One of a cluster says nothing of those beside it.
+            let has_uid = |r: &&Value| {
+                let uid = r.pointer("/metadata/uid").and_then(Value::as_str);
+                uid.is_some_and(|uid| !uid.trim().is_empty())
+            };
+            let from_cluster = reports.iter().all(has_uid);
             let kind = forced.unwrap_or(if from_cluster {
                 EvidenceKind::Observed
             } else {

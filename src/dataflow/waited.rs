@@ -217,6 +217,15 @@ impl<'t, 's> Reader<'t, 's> {
             | "array_creation_expression"
             | "collection_expression"
             | "expression_element" => (flow, Vec::new()),
+            // What `gather(…, return_exceptions=True)` and `wait(…)` keep is
+            // seen where the results are read.
+            "await"
+                if n.named_child(0).is_some_and(|of| {
+                    crate::analyzer::pools::keeps_failures(of, source).is_some()
+                }) =>
+            {
+                (flow, Vec::new())
+            }
             "await" | "await_expression" => (done(AWAITED), Vec::new()),
             "assignment" | "assignment_expression" => {
                 let names = part("left").map_or(Vec::new(), |l| bound(l, source));
@@ -376,12 +385,12 @@ impl<'t, 's> Reader<'t, 's> {
                         (nowhere, Vec::new())
                     }
                     "to_thread" => {
-                        self.pool(n, first(), AWAITED, &flow, within);
+                        self.pool(n, first(), AWAITED | ASKED, &flow, within);
                         (nowhere, Vec::new())
                     }
                     "run_in_executor" => {
                         let second = args.get(1).copied().into_iter().collect();
-                        self.pool(n, second, AWAITED, &flow, within);
+                        self.pool(n, second, AWAITED | ASKED, &flow, within);
                         (nowhere, Vec::new())
                     }
                     "list" | "tuple" | "set" | "sorted" | "sum" | "deque" | "dict"
